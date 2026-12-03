@@ -84,6 +84,7 @@ fun StatusHeader(
         SessionManager.Phase.CONNECTING_TRANSPORT -> stringResource(R.string.status_connecting) to HamSedaColors.WarmAlert
         SessionManager.Phase.HANDSHAKE -> stringResource(R.string.status_handshake) to HamSedaColors.WarmAlert
         SessionManager.Phase.AWAITING_SAS_CONFIRM -> stringResource(R.string.status_verifying) to HamSedaColors.WarmAlert
+        SessionManager.Phase.ENTERING_SESSION -> stringResource(R.string.status_starting_audio) to HamSedaColors.WarmAlert
         SessionManager.Phase.IN_SESSION -> stringResource(R.string.status_in_session) to HamSedaColors.SuccessGreen
         SessionManager.Phase.ENDED -> stringResource(R.string.status_idle) to HamSedaColors.NavySoft
     }
