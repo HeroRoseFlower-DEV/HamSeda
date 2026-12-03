@@ -146,11 +146,6 @@ class FakeAudioPipeline : AudioPipeline {
         return true
     }
 
-
---------------------------------------------------------------------------------
-[1.7] FILE: app/src/test/java/com/hamseda/walkie/SessionSecurityTest.kt
---------------------------------------------------------------------------------
-
     override fun stopCapture() {
         captureCodec = null
         onFrame = null

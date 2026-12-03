@@ -204,11 +204,6 @@ class ProfilePhotoStore(private val appContext: Context) {
         private const val JPEG_QUALITY = 85
         private const val MIN_JPEG_QUALITY = 35
 
-
---------------------------------------------------------------------------------
-[2.3] FILE: app/src/main/java/com/hamseda/walkie/MainActivity.kt
---------------------------------------------------------------------------------
-
         /**
          * Serializes photo file mutations across ALL store instances
          * (engine + view models each build their own): a delete must never

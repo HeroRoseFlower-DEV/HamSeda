@@ -122,11 +122,6 @@ class VoiceService : Service() {
                 startedViaCommand = true
                 ensureForeground(sessionManager.phase.value)
             }
-
-
---------------------------------------------------------------------------------
-[3.3] FILE: app/src/main/java/com/hamseda/walkie/ui/screens/SettingsScreen.kt
---------------------------------------------------------------------------------
         }
         // NOT_STICKY: if the system kills the service, do not auto-resurrect
         // it with a null intent. The UI restarts the service explicitly when

@@ -1239,11 +1239,6 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         } else {
             silence
         }
-
-
---------------------------------------------------------------------------------
-[3.2] FILE: app/src/main/java/com/hamseda/walkie/service/VoiceService.kt
---------------------------------------------------------------------------------
         return try {
             if (writePcm(at, pcm, queueTracker, queueLimitFrames, workerGeneration)) plcCount + 1 else null
         } finally {

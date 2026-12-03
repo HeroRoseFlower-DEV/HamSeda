@@ -276,11 +276,6 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
                 .padding(appliedPadding)
                 .consumeWindowInsets(appliedPadding),
         ) {
-
-
---------------------------------------------------------------------------------
-[2.4] FILE: app/src/main/java/com/hamseda/walkie/ui/vm/ViewModels.kt
---------------------------------------------------------------------------------
             when (screen) {
                 Screen.HOME -> HomeScreen(
                     deps = deps,

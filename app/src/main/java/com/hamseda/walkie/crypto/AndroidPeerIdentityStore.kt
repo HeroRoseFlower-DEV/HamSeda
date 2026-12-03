@@ -129,11 +129,6 @@ class AndroidPeerIdentityStore(context: Context) : PeerIdentityStore {
         KeyPair(certificate.publicKey, privateKey)
     }
 
-
---------------------------------------------------------------------------------
-[3.6] FILE: docs/TECHNOLOGY_DECISIONS.md
---------------------------------------------------------------------------------
-
     companion object {
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val IDENTITY_KEY_ALIAS = "hamseda_tofu_identity_v1"

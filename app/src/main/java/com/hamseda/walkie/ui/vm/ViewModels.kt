@@ -212,11 +212,6 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
         }
     }
 
-
---------------------------------------------------------------------------------
-[2.5] FILE: app/src/main/java/com/hamseda/walkie/ui/screens/DiscoveryScreen.kt
---------------------------------------------------------------------------------
-
     /** Stops waiting/connecting and returns everything to idle. */
     fun cancelSession() {
         deps.manager.endSession()

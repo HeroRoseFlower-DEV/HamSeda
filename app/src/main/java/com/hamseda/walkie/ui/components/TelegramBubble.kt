@@ -125,11 +125,6 @@ fun TelegramBubble(
         },
     )
 
-
---------------------------------------------------------------------------------
-[3.5] FILE: app/src/main/java/com/hamseda/walkie/crypto/AndroidPeerIdentityStore.kt
---------------------------------------------------------------------------------
-
     // Telegram caps bubble width (~78% of the screen in portrait): the
     // bubble wraps its content instead of stretching to a fixed width, so
     // short messages get small bubbles like the real client.

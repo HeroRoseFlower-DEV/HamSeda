@@ -872,11 +872,6 @@ class MessagingEngine(
             dao.updatePeerName(peerId, profile.name)
         }
         refreshPeerProfile()
-
-
---------------------------------------------------------------------------------
-[2.2] FILE: app/src/main/java/com/hamseda/walkie/data/ProfilePhotoStore.kt
---------------------------------------------------------------------------------
     }
 
     private data class PhotoReassembly(
@@ -1011,11 +1006,6 @@ class MessagingEngine(
         val mgr = manager ?: return
         currentPeerId.value = resolvePeerId(mgr)
     }
-
-
---------------------------------------------------------------------------------
-[1.3] FILE: app/src/main/java/com/hamseda/walkie/transport/BluetoothTransport.kt
---------------------------------------------------------------------------------
 
     private fun peerDisplayName(peerId: String): String {
         val mgr = manager

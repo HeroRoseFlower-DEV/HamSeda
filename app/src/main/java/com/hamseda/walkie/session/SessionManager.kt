@@ -2308,11 +2308,6 @@ class SessionManager(
                 _voiceLevel.value = 0f
                 _error.value = SessionError.MIC_UNAVAILABLE
             }
-
-
---------------------------------------------------------------------------------
-[1.2] FILE: app/src/main/java/com/hamseda/walkie/messaging/MessagingEngine.kt
---------------------------------------------------------------------------------
         }
     }
 

@@ -287,11 +287,6 @@ fun SettingsScreen(
                                 // different value for the same peer.)
                                 text = peer.identityIdHex.lowercase(java.util.Locale.ROOT)
                                     .chunked(4).joinToString(" ").toFaDigits(),
-
-
---------------------------------------------------------------------------------
-[3.4] FILE: app/src/main/java/com/hamseda/walkie/ui/components/TelegramBubble.kt
---------------------------------------------------------------------------------
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

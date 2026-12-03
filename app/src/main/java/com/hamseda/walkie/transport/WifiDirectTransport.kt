@@ -1527,11 +1527,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                             }
                         }
                     }
-
-
---------------------------------------------------------------------------------
-[1.5] FILE: app/src/main/java/com/hamseda/walkie/ui/screens/DiscoveryScreen.kt
---------------------------------------------------------------------------------
                 }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                     AppLog.log(TAG, "p2p peers-changed broadcast received")

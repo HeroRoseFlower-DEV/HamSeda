@@ -906,11 +906,6 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             closeSocketLocked()
             stopAcceptLocked()
             _state.value = TransportState.IDLE
-
-
---------------------------------------------------------------------------------
-[1.4] FILE: app/src/main/java/com/hamseda/walkie/transport/WifiDirectTransport.kt
---------------------------------------------------------------------------------
         }
     }
 

@@ -154,11 +154,6 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 - **Not adopted:** Oboe/AAudio. Voice I/O uses `AudioRecord`/`AudioTrack`;
   only the `libopus 1.6.1` codec uses NDK/CMake (`app/src/main/cpp/`). Revisit
   native audio HAL I/O only with measured device benchmarks.
-
-
---------------------------------------------------------------------------------
-[3.7] FILE: docs/PROTOCOL.md
---------------------------------------------------------------------------------
 - **Sources:**
   - https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)
   - https://developer.android.com/reference/android/media/AudioManager#getAvailableCommunicationDevices()

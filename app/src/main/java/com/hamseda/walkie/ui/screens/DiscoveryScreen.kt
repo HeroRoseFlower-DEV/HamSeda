@@ -278,11 +278,6 @@ fun DiscoveryScreen(
         }
     }
 
-
---------------------------------------------------------------------------------
-[1.6] FILE: app/src/test/java/com/hamseda/walkie/TestFakes.kt
---------------------------------------------------------------------------------
-
     Scaffold(
         modifier = modifier,
         topBar = {
