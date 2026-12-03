@@ -99,7 +99,17 @@ class AndroidPeerIdentityStore(context: Context) : PeerIdentityStore {
 
     private fun identityKeyPair(): KeyPair = synchronized(KEY_LOCK) {
         val store = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
-        if (!store.containsAlias(IDENTITY_KEY_ALIAS)) {
+        var certificate = if (store.containsAlias(IDENTITY_KEY_ALIAS)) {
+            runCatching { store.getCertificate(IDENTITY_KEY_ALIAS) }.getOrNull()
+        } else null
+        var privateKey = if (certificate != null) {
+            runCatching { store.getKey(IDENTITY_KEY_ALIAS, null) as? java.security.PrivateKey }.getOrNull()
+        } else null
+
+        if (certificate == null || privateKey == null) {
+            if (store.containsAlias(IDENTITY_KEY_ALIAS)) {
+                runCatching { store.deleteEntry(IDENTITY_KEY_ALIAS) }
+            }
             val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEY_STORE)
             generator.initialize(
                 KeyGenParameterSpec.Builder(IDENTITY_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
@@ -111,13 +121,18 @@ class AndroidPeerIdentityStore(context: Context) : PeerIdentityStore {
             check(prefs.edit().remove(LOCAL_ID_KEY).commit()) {
                 "could not reset identity ID after Keystore key creation"
             }
+            certificate = store.getCertificate(IDENTITY_KEY_ALIAS)
+                ?: error("Android Keystore identity certificate is missing")
+            privateKey = store.getKey(IDENTITY_KEY_ALIAS, null) as? java.security.PrivateKey
+                ?: error("Android Keystore identity private key is missing")
         }
-        val certificate = store.getCertificate(IDENTITY_KEY_ALIAS)
-            ?: error("Android Keystore identity certificate is missing")
-        val privateKey = store.getKey(IDENTITY_KEY_ALIAS, null) as? java.security.PrivateKey
-            ?: error("Android Keystore identity private key is missing")
         KeyPair(certificate.publicKey, privateKey)
     }
+
+
+--------------------------------------------------------------------------------
+[3.6] FILE: docs/TECHNOLOGY_DECISIONS.md
+--------------------------------------------------------------------------------
 
     companion object {
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"

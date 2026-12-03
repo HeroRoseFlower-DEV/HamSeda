@@ -698,6 +698,12 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH)
                 return
             }
+            if (_state.value == TransportState.CONNECTED ||
+                _state.value == TransportState.CONNECTING
+            ) {
+                AppLog.log(TAG, "listen() ignored: state=${_state.value}")
+                return
+            }
             if (acceptThread?.isAlive == true) return
             updateDiscoverable()
             startAcceptLocked(a)
@@ -727,32 +733,34 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         }
         val server = serverSocket ?: return
         acceptThread = Thread({
-            while (!Thread.currentThread().isInterrupted) {
-                try {
-                    val socket: BluetoothSocket = server.accept()
-                    // Capture the generation SYNCHRONOUSLY on the accept
-                    // thread, immediately after accept() returns. disconnect()
-                    // or stop() may bump it before the coroutine below runs;
-                    // only the generation current right now may install this
-                    // socket. Validation happens inside onSocketReady's
-                    // single mutex critical section, so no window remains
-                    // between the check and the install.
-                    val gen = connectionGeneration.get()
-                    Log.i(TAG, "incoming RFCOMM connection accepted")
-                    scope.launch {
-                        try {
-                            adapter?.cancelDiscovery()
-                        } catch (_: SecurityException) {}
-                        onSocketReady(
-                            socket,
-                            expectedGeneration = gen,
-                            requireConnectingState = false,
-                        )
-                    }
-                } catch (e: IOException) {
-                    Log.i(TAG, "rfcomm accept ended: ${e.message}")
-                    break
+            try {
+                val socket: BluetoothSocket = server.accept()
+                // Capture the generation SYNCHRONOUSLY on the accept
+                // thread, immediately after accept() returns. disconnect()
+                // or stop() may bump it before the coroutine below runs;
+                // only the generation current right now may install this
+                // socket.
+                val gen = connectionGeneration.get()
+                Log.i(TAG, "incoming RFCOMM connection accepted")
+                scope.launch {
+                    try {
+                        adapter?.cancelDiscovery()
+                    } catch (_: SecurityException) {}
+                    onSocketReady(
+                        socket,
+                        expectedGeneration = gen,
+                        requireConnectingState = false,
+                    )
                 }
+            } catch (e: IOException) {
+                Log.i(TAG, "rfcomm accept ended: ${e.message}")
+            } finally {
+                // Close listening server socket immediately after accepting one
+                // 1-to-1 peer (or on failure) so no background acceptor stays
+                // open during a session or after teardown.
+                try { server.close() } catch (_: IOException) {}
+                if (serverSocket === server) serverSocket = null
+                if (acceptThread === Thread.currentThread()) acceptThread = null
             }
         }, "HamSeda-BtAccept").also { it.start() }
     }
@@ -896,7 +904,13 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             AppLog.log(TAG, "connection lost: $reason (was ${_state.value})")
             _error.value = TransportError.ConnectionLost(reason)
             closeSocketLocked()
+            stopAcceptLocked()
             _state.value = TransportState.IDLE
+
+
+--------------------------------------------------------------------------------
+[1.4] FILE: app/src/main/java/com/hamseda/walkie/transport/WifiDirectTransport.kt
+--------------------------------------------------------------------------------
         }
     }
 

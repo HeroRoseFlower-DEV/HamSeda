@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +90,8 @@ fun DiscoveryScreen(
     val transportError by vm.transportError.collectAsStateWithLifecycle()
     val availability by vm.availability.collectAsStateWithLifecycle()
     val phase by vm.phase.collectAsStateWithLifecycle()
+    val sessionRole by vm.sessionRole.collectAsStateWithLifecycle()
+    val starting by vm.starting.collectAsStateWithLifecycle()
     val discoverable by vm.discoverable.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -266,9 +269,19 @@ fun DiscoveryScreen(
         }
     }
 
+    val currentPhase by rememberUpdatedState(phase)
     DisposableEffect(Unit) {
-        onDispose { vm.stopScan() }
+        onDispose {
+            if (currentPhase == SessionManager.Phase.IDLE) {
+                vm.stopScan()
+            }
+        }
     }
+
+
+--------------------------------------------------------------------------------
+[1.6] FILE: app/src/test/java/com/hamseda/walkie/TestFakes.kt
+--------------------------------------------------------------------------------
 
     Scaffold(
         modifier = modifier,
@@ -367,32 +380,25 @@ fun DiscoveryScreen(
                     )
                 }
             }
+            val isWaitingRole = phase != SessionManager.Phase.IDLE &&
+                sessionRole == SessionManager.Role.INCOMING &&
+                transportState == TransportState.IDLE
             // ---- Mode A: wait for the peer to connect to this phone ----
             item {
                 WaitCard(
                     activeType = activeType,
-                    active = phase != SessionManager.Phase.IDLE,
-                    // Listening leaves the radio transport in IDLE until a peer
-                    // arrives. CONNECTING/AUTHENTICATING/CONNECTED are active
-                    // connection work, not a reason to offer "Start waiting".
-                    waiting = phase != SessionManager.Phase.IDLE &&
-                        transportState == TransportState.IDLE,
+                    active = phase != SessionManager.Phase.IDLE || starting,
+                    waiting = isWaitingRole,
                     onStartWaiting = { doListen() },
                     onStopWaiting = { vm.cancelSession() },
                 )
             }
             // ---- Mode B: scan and connect to a peer ----
-            // While this phone is explicitly waiting in IDLE transport state,
-            // hide the scan action. A single phone must not accidentally run
-            // both roles, and a connected/authenticating transport must not
-            // fall back to showing an enabled Search button.
-            if (phase == SessionManager.Phase.IDLE ||
-                transportState != TransportState.IDLE
-            ) {
+            if (phase == SessionManager.Phase.IDLE || !isWaitingRole) {
                 item {
                     ScanCard(
                         scanning = transportState == TransportState.DISCOVERING,
-                        connecting = phase != SessionManager.Phase.IDLE &&
+                        connecting = (phase != SessionManager.Phase.IDLE || starting) &&
                             transportState != TransportState.DISCOVERING,
                         activeType = activeType,
                         onScanToggle = { if (transportState == TransportState.DISCOVERING) vm.stopScan() else doScan() },
@@ -435,7 +441,7 @@ fun DiscoveryScreen(
                     items(peers, key = { it.id }) { peer ->
                         PeerCard(
                             peer = peer,
-                            connecting = transportState == TransportState.CONNECTING,
+                            connecting = starting || transportState == TransportState.CONNECTING,
                             onConnect = { doConnectPeer(peer) },
                         )
                     }

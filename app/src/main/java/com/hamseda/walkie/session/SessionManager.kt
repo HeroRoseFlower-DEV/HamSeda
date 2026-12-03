@@ -86,6 +86,8 @@ class SessionManager(
         IDLE, CONNECTING_TRANSPORT, HANDSHAKE, AWAITING_SAS_CONFIRM, IN_SESSION, ENDED
     }
 
+    enum class Role { NONE, OUTGOING, INCOMING }
+
     enum class SessionError {
         AUTH_MISMATCH, PEER_BUSY, TRANSPORT_LOST, PEER_TIMEOUT,
         PROTOCOL_ERROR, MIC_UNAVAILABLE, PLAYBACK_UNAVAILABLE, PEER_REJECTED,
@@ -133,6 +135,9 @@ class SessionManager(
     private val cleanupScope = CoroutineScope(cleanupJob + Dispatchers.IO)
     private val _phase = MutableStateFlow(Phase.IDLE)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
+
+    private val _role = MutableStateFlow(Role.NONE)
+    val role: StateFlow<Role> = _role.asStateFlow()
 
     private val _peerName = MutableStateFlow("")
     val peerName: StateFlow<String> = _peerName.asStateFlow()
@@ -242,8 +247,8 @@ class SessionManager(
     private class KeyCommitmentMismatchException : Exception("KEY_EXCHANGE commitment mismatch")
     private class PeerIdentityMismatchException : Exception("peer identity signature or pin mismatch")
     /** True once beginHandshake ran for the current attempt (re-entrancy guard). */
-    private var handshakeStarted = false
-    private var selfSasConfirmed = false
+    @Volatile private var handshakeStarted = false
+    @Volatile private var selfSasConfirmed = false
     private var activeCodecId: Byte = CodecId.OPUS
     private var codec: AudioCodec? = null
     /**
@@ -648,6 +653,9 @@ class SessionManager(
      * Returns false unless the session is live and the frame was accepted.
      * The plaintext is copied; the caller retains ownership of its buffer.
      */
+    fun outboundQueueFreeSlots(): Int =
+        (MAX_PENDING_OUTBOUND_MESSAGES - outboundQueue.size()).coerceAtLeast(0)
+
     fun sendMessagingFrame(type: Byte, plaintext: ByteArray): Boolean {
         if (_phase.value != Phase.IN_SESSION) return false
         val k = hs.keys ?: return false
@@ -738,6 +746,7 @@ class SessionManager(
     /** Outgoing session: connect the transport, then run the handshake. */
     fun startOutgoing(t: Transport, peer: PeerDevice, codecPref: Byte = CodecId.OPUS) {
         if (!claimSessionStart("startOutgoing")) return
+        _role.value = Role.OUTGOING
         AppLog.log(TAG, "outgoing session start via ${t.type}")
         hs.myCodecPref = resolveCodecPref(t, codecPref)
         attachTransport(t, peer.displayName)
@@ -767,6 +776,7 @@ class SessionManager(
         onListeningReady: (() -> Unit)? = null,
     ) {
         if (!claimSessionStart("acceptIncoming")) return
+        _role.value = Role.INCOMING
         AppLog.log(TAG, "listening for incoming via ${t.type}")
         hs.myCodecPref = resolveCodecPref(t, codecPref)
         attachTransport(t, "")
@@ -1000,20 +1010,22 @@ class SessionManager(
         cancelDeadlines()
         stopTransmit()
         stopSenderAndJoin() // flush-then-wipe: join the sender before hs.keys are wiped below
-        runOnAudioExecutor {
-            try { audio.stopPlayback() } catch (e: Exception) { Log.w(TAG, "teardown: stopPlayback failed: ${e.javaClass.simpleName}") }
-        }
-        // Barrier: the queued stopCapture/stopPlayback above must finish
-        // before wipeSecrets() closes the codecs below.
-        drainAudioExecutor()
         livenessJob?.cancel(); livenessJob = null
-        floor.reset()
-        jitter.reset()
-        replay.reset()
-        receivedAudioSeq = 0
-        // hs.wipe() inside wipeSecrets() already reset all handshake flags
-        // (sent markers, hello/codec state); do not duplicate them here.
-        wipeSecrets()
+        synchronized(sessionEntryLock) {
+            runOnAudioExecutor {
+                try { audio.stopPlayback() } catch (e: Exception) { Log.w(TAG, "teardown: stopPlayback failed: ${e.javaClass.simpleName}") }
+            }
+            // Barrier: the queued stopCapture/stopPlayback above must finish
+            // before wipeSecrets() closes the codecs below.
+            drainAudioExecutor()
+            floor.reset()
+            jitter.reset()
+            replay.reset()
+            receivedAudioSeq = 0
+            // hs.wipe() inside wipeSecrets() already reset all handshake flags
+            // (sent markers, hello/codec state); do not duplicate them here.
+            wipeSecrets()
+        }
         pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
         pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
         handshakeStarted = false
@@ -1029,6 +1041,7 @@ class SessionManager(
         } catch (e: Exception) { Log.w(TAG, "teardown: transport disconnect failed: ${e.javaClass.simpleName}") }
         detachTransport()
         _transportType.value = null
+        _role.value = Role.NONE
         AppLog.log(TAG, "session teardown complete: reason=${error?.name ?: "USER_HANGUP"}")
         synchronized(lifecycleLock) { _phase.value = Phase.IDLE }
     }
@@ -1089,11 +1102,13 @@ class SessionManager(
             pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
             pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
             handshakeStarted = false
+            selfSasConfirmed = false
             _sasCode.value = null
             _peerSasConfirmed.value = false
             _isTransmitting.value = false
             _floorHolder.value = FloorController.Holder.NONE
             _voiceLevel.value = 0f
+            _role.value = Role.NONE
         } catch (e: Exception) {
             Log.w(TAG, "close: sync prologue failed: ${e.javaClass.simpleName}")
         }
@@ -2286,10 +2301,18 @@ class SessionManager(
                 false
             }
             if (!ok) {
-                _isTransmitting.value = false
+                // releaseSelf() fires SelfReleased while _isTransmitting is still
+                // true so FLOOR_RELEASE is sent to the peer and UI resets cleanly.
                 floor.releaseSelf()
+                _isTransmitting.value = false
+                _voiceLevel.value = 0f
                 _error.value = SessionError.MIC_UNAVAILABLE
             }
+
+
+--------------------------------------------------------------------------------
+[1.2] FILE: app/src/main/java/com/hamseda/walkie/messaging/MessagingEngine.kt
+--------------------------------------------------------------------------------
         }
     }
 

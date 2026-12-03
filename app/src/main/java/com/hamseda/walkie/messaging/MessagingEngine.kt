@@ -174,8 +174,11 @@ class MessagingEngine(
                     sendProfile()
                     drainOutbox()
                 } else {
+                    currentPeerId.value = ""
                     _peerTyping.value = false
                     typingTimeoutJob?.cancel()
+                    reassembly.clear()
+                    photoReassembly.clear()
                 }
             }
         }
@@ -279,22 +282,27 @@ class MessagingEngine(
             val due = dao.dueOutbox(peerId, now, DRAIN_BATCH)
             val lastSeen = helloLastSeenSeq[peerId] ?: 0L
             for (item in due) {
-                // Re-validate the LIVE session per item (round-7 M3):
-                // a drain pass runs up to DRAIN_BATCH items × up to 16
-                // chunks, and the session can drop — and a new session
-                // to a DIFFERENT peer come up on the same manager —
-                // while it runs. The pre-loop snapshot cannot see that;
-                // without this check the remaining rows of the old peer
-                // would be sent on the new peer's live session.
                 if (manager !== mgr || !_online.value || currentPeerId.value != peerId) break
-                // Defense in depth: the query already filters by peer,
-                // but never let a row cross sessions even if it regresses.
                 if (item.peerId != peerId) continue
                 if (item.senderSeq <= lastSeen) {
-                    // This peer already saw it (its HELLO cursor); delivered.
                     dao.ackDelivered(item.msgId)
                     continue
                 }
+                // Wait briefly for the 64-slot outbound queue to drain instead
+                // of treating queue saturation from a large backlog as a
+                // permanent transport failure (which would burn MAX_ATTEMPTS).
+                var waited = 0
+                while (mgr.outboundQueueFreeSlots() < MIN_OUTBOX_QUEUE_HEADROOM &&
+                    waited < 10 &&
+                    manager === mgr &&
+                    _online.value &&
+                    currentPeerId.value == peerId
+                ) {
+                    delay(100)
+                    waited++
+                }
+                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) break
+                if (mgr.outboundQueueFreeSlots() < MIN_OUTBOX_QUEUE_HEADROOM) break
                 val ok = sendItem(mgr, item, peerId)
                 if (ok) {
                     // Guarded: a resend racing the ACK/read receipt must not
@@ -411,12 +419,14 @@ class MessagingEngine(
         frameProcessorStarted = true
         scope.launch {
             for (frame in frameChannel) {
-                // Session-swap guard: a frame delivered by a session that
-                // has since ended (or been replaced by another peer's) is
-                // stale — drop it instead of processing under the new
-                // session. If the SAME peer reconnected, the tag matches
-                // and processing is semantically correct.
-                if (frame.peerId != currentPeerId.value) {
+                // Session-swap guard: validate against the live SessionManager
+                // so async phase-collector lag or a rapid peer swap cannot
+                // drop initial frames or misattribute them to a prior peer.
+                val mgr = manager
+                if (mgr == null ||
+                    mgr.phase.value != SessionManager.Phase.IN_SESSION ||
+                    frame.peerId != resolvePeerId(mgr)
+                ) {
                     frame.plaintext.fill(0)
                     continue
                 }
@@ -426,15 +436,16 @@ class MessagingEngine(
     }
 
     private fun onFrame(type: Byte, plaintext: ByteArray) {
-        // Enqueue only — never blocks the session's reader thread. The
-        // peer tag is captured NOW: by processing time the live session
-        // may belong to someone else (round-7 I1).
-        val peerId = currentPeerId.value
-        if (peerId.isEmpty()) {
-            // No live session to attribute this frame to; it cannot be
-            // processed safely under any later session.
+        // Enqueue only — never blocks the session's reader thread. Resolve
+        // the peer tag synchronously from the live SessionManager.
+        val mgr = manager
+        if (mgr == null || mgr.phase.value != SessionManager.Phase.IN_SESSION) {
             plaintext.fill(0)
             return
+        }
+        val peerId = resolvePeerId(mgr)
+        if (currentPeerId.value != peerId) {
+            currentPeerId.value = peerId
         }
         if (!frameChannel.trySend(TaggedFrame(type, peerId, plaintext)).isSuccess) {
             // Queue full (consumer hopelessly behind): drop + wipe rather
@@ -692,23 +703,15 @@ class MessagingEngine(
      * 3 s; only sent while a chat is open (foreground) and the session is up.
      */
     fun setTyping(typing: Boolean) {
+        // Capture activePeer/manager synchronously before an immediate
+        // clearActivePeer() call on Main (e.g. ChatScreen onDispose) clears it.
+        val active = activePeer.value
+        val mgr = manager
+        if (active == null || active != currentPeerId.value || !_online.value || mgr == null) {
+            return
+        }
         scope.launch {
-            // Checks FIRST (round-7 L10): a typing frame concerns only
-            // the CONNECTED peer's own chat — typing in an offline
-            // conversation (A) while a session with B is up must not show
-            // B a typing indicator for a chat B is not part of. Running
-            // these checks after the rate limiter (as before) also let
-            // stop frames and other chats' typing stamp the timestamp,
-            // suppressing the first real typing frame of the connected
-            // chat for up to TYPING_MIN_INTERVAL_MS.
-            val active = activePeer.value
-            if (active == null || active != currentPeerId.value || !_online.value) {
-                return@launch
-            }
-            val mgr = manager ?: return@launch
             if (typing) {
-                // Only a typing=true frame that is actually sent consumes
-                // rate-limit budget; stop frames always pass through.
                 val send = typingMutex.withLock {
                     val now = System.currentTimeMillis()
                     if (now - lastTypingSentAt < TYPING_MIN_INTERVAL_MS) {
@@ -863,9 +866,17 @@ class MessagingEngine(
             // deleting first used to leave exactly that file orphaned.
             photoStore.removePeerPhoto(peerId)
         }
-        // Keep the denormalized names on past messages in sync.
-        dao.updatePeerName(peerId, profile.name)
+        // Keep the denormalized names on past messages in sync when the peer
+        // actually configured a profile name; avoid wiping transport names with "".
+        if (profile.name.isNotEmpty()) {
+            dao.updatePeerName(peerId, profile.name)
+        }
         refreshPeerProfile()
+
+
+--------------------------------------------------------------------------------
+[2.2] FILE: app/src/main/java/com/hamseda/walkie/data/ProfilePhotoStore.kt
+--------------------------------------------------------------------------------
     }
 
     private data class PhotoReassembly(
@@ -991,13 +1002,20 @@ class MessagingEngine(
 
     // ---------------------------------------------------------------- helpers
 
-    private fun refreshPeerId() {
-        val mgr = manager ?: return
-        val id = mgr.peerIdentityFingerprint.value?.takeIf { it.isNotEmpty() }
+    private fun resolvePeerId(mgr: SessionManager): String =
+        mgr.peerIdentityFingerprint.value?.takeIf { it.isNotEmpty() }
             ?: mgr.peerName.value.takeIf { it.isNotEmpty() }
             ?: "peer"
-        currentPeerId.value = id
+
+    private fun refreshPeerId() {
+        val mgr = manager ?: return
+        currentPeerId.value = resolvePeerId(mgr)
     }
+
+
+--------------------------------------------------------------------------------
+[1.3] FILE: app/src/main/java/com/hamseda/walkie/transport/BluetoothTransport.kt
+--------------------------------------------------------------------------------
 
     private fun peerDisplayName(peerId: String): String {
         val mgr = manager
@@ -1010,6 +1028,8 @@ class MessagingEngine(
         private const val TAG = "MessagingEngine"
         private const val DRAIN_BATCH = 20
         private const val MAX_ATTEMPTS = 12
+        /** Reserve headroom for up to 16 chunks plus live control/ACK frames. */
+        private const val MIN_OUTBOX_QUEUE_HEADROOM = 20
         /** Pacing for re-sending an unacked message (at-least-once). */
         private const val RESEND_DELAY_MS = 15_000L
         private const val RETRY_SWEEP_MS = 30_000L

@@ -45,6 +45,8 @@ class VoiceService : Service() {
 
     private lateinit var audioEngine: AudioEngine
     private var sessionCpuWakeLock: PowerManager.WakeLock? = null
+    @Volatile private var startedViaCommand = false
+    @Volatile private var sawActivePhase = false
     lateinit var sessionManager: SessionManager
         private set
     lateinit var messagingEngine: MessagingEngine
@@ -79,19 +81,16 @@ class VoiceService : Service() {
                 if (phase == SessionManager.Phase.IDLE) {
                     setSessionCpuAwake(false)
                     stopForegroundCompat()
+                    if (startedViaCommand && sawActivePhase) {
+                        startedViaCommand = false
+                        sawActivePhase = false
+                        stopSelf()
+                    }
                 } else if (phase == SessionManager.Phase.ENDED) {
-                    // The session is over; teardown emits IDLE next.
-                    // Taking the generic branch here re-posted the
-                    // "active" foreground notification for a dead
-                    // session during the endSession→teardown window
-                    // (round-7 L3, cosmetic flicker). Remove it, but do
-                    // NOT touch the wake lock: close()'s cleanup
-                    // callback releases it once teardown completes.
+                    sawActivePhase = true
                     stopForegroundCompat()
                 } else {
-                    // Listening/handshake phases must not hold the CPU awake
-                    // indefinitely. Audio processing needs the partial wake lock
-                    // only after both peers have confirmed the authenticated session.
+                    sawActivePhase = true
                     setSessionCpuAwake(phase == SessionManager.Phase.IN_SESSION)
                     ensureForeground(phase)
                 }
@@ -119,7 +118,15 @@ class VoiceService : Service() {
                     stopSelf(startId)
                 }
             }
-            ACTION_START -> ensureForeground(sessionManager.phase.value)
+            ACTION_START -> {
+                startedViaCommand = true
+                ensureForeground(sessionManager.phase.value)
+            }
+
+
+--------------------------------------------------------------------------------
+[3.3] FILE: app/src/main/java/com/hamseda/walkie/ui/screens/SettingsScreen.kt
+--------------------------------------------------------------------------------
         }
         // NOT_STICKY: if the system kills the service, do not auto-resurrect
         // it with a null intent. The UI restarts the service explicitly when

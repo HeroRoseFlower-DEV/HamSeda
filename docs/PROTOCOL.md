@@ -78,6 +78,14 @@ retained where possible and can displace queued audio at the total queue cap.
 | 0x31 | PONG | echoed PING payload — sealed (control key) |
 | 0x40 | DISCONNECT | `reason(1)` — sealed (control key) |
 | 0x41 | ERROR | reserved — sealed (control key) |
+| 0x50 | MSG | `msgId(16) || senderSeq(8) || timestamp(8) || textUtf8` — sealed (control key) |
+| 0x51 | MSG_ACK | `msgId(16)` — sealed (control key) |
+| 0x52 | MSG_READ | `msgId(16)` — sealed (control key) |
+| 0x53 | TYPING | `state(1)` (`0`/`1`) — sealed (control key) |
+| 0x54 | CHUNK | `msgId(16) || senderSeq(8) || timestamp(8) || index(4) || total(4) || bytes` — sealed (control key) |
+| 0x55 | MSG_HELLO | `lastSeenSeq(8)` — sealed (control key) |
+| 0x56 | PROFILE | `nameLen(1) || nameUtf8(0..64) || photoSha256(32)` — sealed (control key) |
+| 0x57 | PROFILE_PHOTO | `photoId(16) || index(4) || total(4) || jpegBytes` — sealed (control key) |
 
 Sealed payloads: `nonce(12) || ciphertext || tag(16)`; the 29-byte header
 plus the sender's role byte (0/1, derived by comparing public keys) is the

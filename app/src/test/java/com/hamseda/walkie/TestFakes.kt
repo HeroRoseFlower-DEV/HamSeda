@@ -134,15 +134,22 @@ class FakeAudioPipeline : AudioPipeline {
         private set
     /** When true, startPlayback returns false (HS-05 test hook). */
     var failPlayback: Boolean = false
+    var failCapture: Boolean = false
 
     override fun startCapture(
         codec: AudioCodec,
         onFrame: (encoded: ByteArray, level: Float) -> Unit,
     ): Boolean {
+        if (failCapture) return false
         captureCodec = codec
         this.onFrame = onFrame
         return true
     }
+
+
+--------------------------------------------------------------------------------
+[1.7] FILE: app/src/test/java/com/hamseda/walkie/SessionSecurityTest.kt
+--------------------------------------------------------------------------------
 
     override fun stopCapture() {
         captureCodec = null

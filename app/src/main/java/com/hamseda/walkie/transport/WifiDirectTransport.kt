@@ -342,9 +342,13 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
 
     override suspend fun stopDiscovery() {
         discoveryGeneration.incrementAndGet()
-        val stopFailure = stopP2pRadioModeAndAwait()
-        if (stopFailure != null) {
-            AppLog.log(TAG, "P2P mode stop returned: $stopFailure")
+        // Never kill an active incoming-listen session when DiscoveryScreen
+        // disposes (e.g. on rotation or navigation). Only stop active discovery.
+        if (p2pDiscoveryActive && !listeningRequested) {
+            val stopFailure = stopP2pRadioModeAndAwait()
+            if (stopFailure != null) {
+                AppLog.log(TAG, "P2P discovery stop returned: $stopFailure")
+            }
         }
         if (_state.value == TransportState.DISCOVERING ||
             _state.value == TransportState.FAILED ||
@@ -646,6 +650,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         val listenFailure = startP2pListenMode(attempt)
         if (attempt != operationGeneration.get() || !listeningRequested) return
         if (listenFailure != null) {
+            listeningRequested = false
             AppLog.log(TAG, "p2p wait/listen mode failed: $listenFailure")
             _error.value = TransportError.ConnectFailed("p2p listen failed: $listenFailure")
             _state.value = TransportState.FAILED
@@ -1470,15 +1475,23 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                                 mgr.requestP2pState(ch) { state ->
                                     val enabled = state == WifiP2pManager.WIFI_P2P_STATE_ENABLED
                                     p2pEnabled = enabled
-                                    val previousState = _state.value
-                                    if (!enabled && previousState != TransportState.IDLE) {
-                                        scope.launch {
-                                            handleGroupLost("wi-fi direct disabled")
-                                            // Discovery dying to a radio-off must be
-                                            // visible: otherwise the UI silently
-                                            // returns to IDLE with no explanation.
-                                            if (previousState == TransportState.DISCOVERING) {
-                                                _error.value = TransportError.RadioDisabled(TransportType.WIFI_DIRECT)
+                                    if (!enabled) {
+                                        p2pDiscoveryActive = false
+                                        p2pListenModeActive = false
+                                        val previousState = _state.value
+                                        val wasListening = listeningRequested
+                                        if (previousState != TransportState.IDLE || wasListening) {
+                                            scope.launch {
+                                                handleGroupLost("wi-fi direct disabled")
+                                                if (previousState == TransportState.DISCOVERING ||
+                                                    previousState == TransportState.CONNECTING ||
+                                                    wasListening
+                                                ) {
+                                                    _error.value = TransportError.RadioDisabled(TransportType.WIFI_DIRECT)
+                                                    if (previousState == TransportState.CONNECTING || wasListening) {
+                                                        _state.value = TransportState.FAILED
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1493,16 +1506,32 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                         p2pEnabled = intent.getIntExtra(
                             WifiP2pManager.EXTRA_WIFI_STATE, -1,
                         ) == WifiP2pManager.WIFI_P2P_STATE_ENABLED
-                        val previousState = _state.value
-                        if (!p2pEnabled && previousState != TransportState.IDLE) {
-                            scope.launch {
-                                handleGroupLost("wi-fi direct disabled")
-                                if (previousState == TransportState.DISCOVERING) {
-                                    _error.value = TransportError.RadioDisabled(TransportType.WIFI_DIRECT)
+                        if (!p2pEnabled) {
+                            p2pDiscoveryActive = false
+                            p2pListenModeActive = false
+                            val previousState = _state.value
+                            val wasListening = listeningRequested
+                            if (previousState != TransportState.IDLE || wasListening) {
+                                scope.launch {
+                                    handleGroupLost("wi-fi direct disabled")
+                                    if (previousState == TransportState.DISCOVERING ||
+                                        previousState == TransportState.CONNECTING ||
+                                        wasListening
+                                    ) {
+                                        _error.value = TransportError.RadioDisabled(TransportType.WIFI_DIRECT)
+                                        if (previousState == TransportState.CONNECTING || wasListening) {
+                                            _state.value = TransportState.FAILED
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+
+
+--------------------------------------------------------------------------------
+[1.5] FILE: app/src/main/java/com/hamseda/walkie/ui/screens/DiscoveryScreen.kt
+--------------------------------------------------------------------------------
                 }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                     AppLog.log(TAG, "p2p peers-changed broadcast received")

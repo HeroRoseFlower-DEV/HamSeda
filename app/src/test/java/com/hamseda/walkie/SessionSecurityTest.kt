@@ -64,6 +64,30 @@ class SessionSecurityTest {
     }
 
     @Test
+    fun `capture failure sends floor release to peer`() {
+        val rig = newRig()
+        rig.start()
+        rig.await("sas phase") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        }
+        rig.a.confirmSas(true)
+        rig.b.confirmSas(true)
+        rig.await("in session") {
+            rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+        }
+        rig.audioA.failCapture = true
+        rig.a.setPttPressed(true)
+        rig.await("error reported and peer floor freed") {
+            rig.a.error.value == SessionManager.SessionError.MIC_UNAVAILABLE &&
+                rig.a.floorHolder.value == FloorController.Holder.NONE &&
+                rig.b.floorHolder.value == FloorController.Holder.NONE
+        }
+        rig.close()
+    }
+
+    @Test
     fun `hs05 playback failure ends session cleanly`() {
         val rig = newRig()
         rig.audioA.failPlayback = true
