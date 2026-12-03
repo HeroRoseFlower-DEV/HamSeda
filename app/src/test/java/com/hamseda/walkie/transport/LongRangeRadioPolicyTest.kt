@@ -19,6 +19,16 @@ class LongRangeRadioPolicyTest {
     }
 
     @Test
+    fun wifiDirectRemainsAvailableOnAndroid8And9WithFrameworkSelectedBand() {
+        assertTrue(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(26, null))
+        assertTrue(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(27, 5180))
+        assertTrue(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(28, 2412))
+        assertTrue(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(29, 2412))
+        assertFalse(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(29, null))
+        assertFalse(LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(29, 5180))
+    }
+
+    @Test
     fun onlyThe24GhzFrequencyRangeIsAccepted() {
         assertTrue(LongRangeRadioPolicy.isWifi24GhzFrequency(2412))
         assertTrue(LongRangeRadioPolicy.isWifi24GhzFrequency(2484))
