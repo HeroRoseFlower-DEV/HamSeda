@@ -893,18 +893,18 @@ class SessionManager(
     }
 
     /** User compared the SAS codes shown on both devices. */
-    fun confirmSas(match: Boolean) {
-        if (_phase.value != Phase.AWAITING_SAS_CONFIRM) return
+    fun confirmSas(match: Boolean) = synchronized(handshakeFrameLock) {
+        if (_phase.value != Phase.AWAITING_SAS_CONFIRM) return@synchronized
         if (!match) {
             endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
                 disconnectReason = DisconnectReason.AUTH_MISMATCH)
-            return
+            return@synchronized
         }
         selfSasConfirmed = true
+        // Queue the final SAS confirmation and claim ENTERING_SESSION while
+        // serialized against inbound frames. A fast peer cannot send PROFILE
+        // into the old SAS-phase dispatcher between these two operations.
         enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
-        // maybeEnterSession() changes phase synchronously under the socket-reader
-        // lock, then dispatches blocking codec/AudioTrack initialization to the
-        // cleanup worker so this UI callback remains responsive.
         maybeEnterSession()
     }
 
