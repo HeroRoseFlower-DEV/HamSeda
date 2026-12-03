@@ -1063,7 +1063,12 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     _state.value != TransportState.CONNECTED
                 ) return@withLock
                 if (framed != null) return@withLock // already have a socket
-                val negotiatedFrequencyMhz = requestGroupFrequencySync()
+                val frequencyCheckTimeoutMs = if (LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+                    4_000L
+                } else {
+                    750L
+                }
+                val negotiatedFrequencyMhz = requestGroupFrequencySync(frequencyCheckTimeoutMs)
                 if (expectedGeneration != operationGeneration.get()) return@withLock
                 if (!LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(
                         apiLevel = Build.VERSION.SDK_INT,
