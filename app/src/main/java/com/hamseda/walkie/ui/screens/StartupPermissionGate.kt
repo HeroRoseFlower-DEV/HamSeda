@@ -40,6 +40,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hamseda.walkie.R
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.util.PermissionHelper
 
 private data class PermissionStep(
@@ -48,16 +49,17 @@ private data class PermissionStep(
 )
 
 /**
- * Requests core permissions automatically on app launch, in clear groups.
- * Android owns the actual system dialogs and can group Nearby Devices
- * permissions (Bluetooth and nearby Wi-Fi) into one prompt.
+ * Explains the required permissions before the user explicitly starts the request flow.
+ * Android owns the actual system dialogs and can group Nearby Devices permissions
+ * (Bluetooth and nearby Wi-Fi) into one prompt.
  */
 @Composable
 fun StartupPermissionGate(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshKey by remember { mutableIntStateOf(0) }
-    var shouldAutoRequest by rememberSaveable { mutableStateOf(true) }
+    var shouldAutoRequest by rememberSaveable { mutableStateOf(false) }
+    var permissionFlowStarted by rememberSaveable { mutableStateOf(false) }
     var requestInFlight by remember { mutableStateOf(false) }
     var deniedByUser by rememberSaveable { mutableStateOf(false) }
     var requestedPermissions by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -103,14 +105,10 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
         else -> null
     }
 
-    // Process death while the system dialog was open orphans the request:
-    // shouldAutoRequest was already consumed (saveable), requestInFlight
-    // reset (not saveable), and no denial was recorded — so neither the
-    // auto-launch nor the denied UI would appear, leaving the gate idle
-    // with no in-app retry. Detect it and offer the retry action instead.
-    // (Rotation during the dialog can transiently show the same UI; the
-    // still-open dialog's callback settles the state when it returns.)
-    val orphanedRequest = nextStep != null &&
+    // The first-run explanation is shown before any system dialog. After the
+    // user starts the flow, a process death while a dialog was open is detected
+    // as an orphaned request and can be retried from this screen.
+    val orphanedRequest = permissionFlowStarted && nextStep != null &&
         !shouldAutoRequest && !requestInFlight && !deniedByUser
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -160,7 +158,7 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = responsiveContentPadding(), vertical = 28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -221,6 +219,16 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
                 Button(
                     onClick = {
                         deniedByUser = false
+                        shouldAutoRequest = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.startup_permissions_continue))
+                }
+            } else if (!permissionFlowStarted) {
+                Button(
+                    onClick = {
+                        permissionFlowStarted = true
                         shouldAutoRequest = true
                     },
                     modifier = Modifier.fillMaxWidth(),

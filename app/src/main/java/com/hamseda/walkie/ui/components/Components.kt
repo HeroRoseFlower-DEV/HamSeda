@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.RowScope
@@ -54,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,6 +86,7 @@ fun StatusHeader(
         SessionManager.Phase.CONNECTING_TRANSPORT -> stringResource(R.string.status_connecting) to HamSedaColors.WarmAlert
         SessionManager.Phase.HANDSHAKE -> stringResource(R.string.status_handshake) to HamSedaColors.WarmAlert
         SessionManager.Phase.AWAITING_SAS_CONFIRM -> stringResource(R.string.status_verifying) to HamSedaColors.WarmAlert
+        SessionManager.Phase.ENTERING_SESSION -> stringResource(R.string.status_starting_audio) to HamSedaColors.WarmAlert
         SessionManager.Phase.IN_SESSION -> stringResource(R.string.status_in_session) to HamSedaColors.SuccessGreen
         SessionManager.Phase.ENDED -> stringResource(R.string.status_idle) to HamSedaColors.NavySoft
     }
@@ -136,7 +139,10 @@ fun StatusHeader(
                     size = 46.dp,
                 )
                 Spacer(Modifier.width(10.dp))
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    modifier = Modifier.widthIn(max = 132.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
                     Text(
                         text = stringResource(R.string.connected_to),
                         style = MaterialTheme.typography.labelSmall,
@@ -147,6 +153,8 @@ fun StatusHeader(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     // Cryptographic peer identity. Always shown in-session
                     // when available — most importantly when SAS was skipped
@@ -165,6 +173,8 @@ fun StatusHeader(
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -454,7 +464,7 @@ fun HamSedaTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     TopAppBar(
-        title = { Text(title, fontWeight = FontWeight.Bold) },
+        title = { Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
             if (onBack != null) {
                 IconButton(onClick = onBack) {

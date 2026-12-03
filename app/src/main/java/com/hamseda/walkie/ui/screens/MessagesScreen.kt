@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +45,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.PeerAvatar
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.vm.MessagesViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
@@ -51,8 +56,8 @@ import java.util.Calendar
 import java.util.Date
 
 /**
- * Conversations list, faithful to Telegram's DialogCell: 70dp rows, 56dp
- * avatars, 17sp names, 16sp previews, 12sp dates, blue unread badges,
+ * Conversations list, Telegram-inspired: 70dp minimum rows that expand with
+ * font scaling, 56dp avatars, 17sp names, 16sp previews, 12sp dates, blue unread badges,
  * hairline dividers with 72dp start inset. Fully RTL, dark-mode aware.
  */
 @Composable
@@ -197,40 +202,47 @@ private fun TelegramOfflineBanner(onOpenDiscovery: () -> Unit, dark: Boolean) {
 
 @Composable
 private fun TelegramEmptyConversations(dark: Boolean) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .size(96.dp)
-                .clip(CircleShape)
-                .background(TelegramColors.SendButton.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .heightIn(min = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = responsiveContentPadding(), vertical = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(
-                Icons.AutoMirrored.Filled.Chat,
-                contentDescription = null,
-                tint = TelegramColors.SendButton,
-                modifier = Modifier.size(44.dp),
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(CircleShape)
+                    .background(TelegramColors.SendButton.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = null,
+                    tint = TelegramColors.SendButton,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = stringResource(R.string.msg_empty_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (dark) TelegramColors.HeaderTitleDark else TelegramColors.HeaderTitleLight,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.msg_empty_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (dark) TelegramColors.DialogMessageDark
+                else TelegramColors.DialogMessageLight,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = stringResource(R.string.msg_empty_title),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (dark) TelegramColors.HeaderTitleDark else TelegramColors.HeaderTitleLight,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.msg_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (dark) TelegramColors.DialogMessageDark
-            else TelegramColors.DialogMessageLight,
-            modifier = Modifier.padding(horizontal = 40.dp),
-        )
     }
 }
 
@@ -287,8 +299,8 @@ private fun TelegramConversationRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .height(70.dp)
-            .padding(horizontal = 16.dp),
+            .heightIn(min = 70.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PeerAvatar(name = name, photoPath = profile?.photoPath, size = 56.dp)

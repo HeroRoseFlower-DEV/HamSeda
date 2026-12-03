@@ -11,8 +11,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
@@ -261,15 +264,17 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
         // absolutePadding with the absolute values is identical to
         // padding(padding) for top/sides; only the bottom differs.
         val layoutDir = LocalLayoutDirection.current
+        val appliedPadding = PaddingValues(
+            start = padding.calculateStartPadding(layoutDir),
+            top = padding.calculateTopPadding(),
+            end = padding.calculateEndPadding(layoutDir),
+            bottom = if (screen == Screen.CHAT) 0.dp else padding.calculateBottomPadding(),
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .absolutePadding(
-                    left = padding.calculateLeftPadding(layoutDir),
-                    top = padding.calculateTopPadding(),
-                    right = padding.calculateRightPadding(layoutDir),
-                    bottom = if (screen == Screen.CHAT) 0.dp else padding.calculateBottomPadding(),
-                ),
+                .padding(appliedPadding)
+                .consumeWindowInsets(appliedPadding),
         ) {
             when (screen) {
                 Screen.HOME -> HomeScreen(

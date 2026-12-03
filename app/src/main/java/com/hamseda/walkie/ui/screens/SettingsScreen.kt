@@ -29,6 +29,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.transport.TransportType
 import com.hamseda.walkie.ui.components.HamSedaTopBar
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.SettingsViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -79,12 +81,18 @@ fun SettingsScreen(
     val profileName by vm.profileName.collectAsStateWithLifecycle()
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
 
-    // Refresh the own-photo thumbnail when returning from the Profile screen.
+    // Refresh photo & pinned peers both on Compose navigation back into Settings
+    // (Activity never pauses during in-app screen switches) and on Activity resume.
+    LaunchedEffect(Unit) {
+        vm.refreshProfilePhoto()
+        vm.refreshTrustedPeers()
+    }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 vm.refreshProfilePhoto()
+                vm.refreshTrustedPeers()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -101,7 +109,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = responsiveContentPadding())
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -278,7 +286,8 @@ fun SettingsScreen(
                                 // cross-checked here. (fingerprintHex is the
                                 // SHA-256 of the identity public key, a
                                 // different value for the same peer.)
-                                text = peer.identityIdHex.chunked(4).joinToString(" ").toFaDigits(),
+                                text = peer.identityIdHex.lowercase(java.util.Locale.ROOT)
+                                    .chunked(4).joinToString(" ").toFaDigits(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -6,7 +6,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Shield
@@ -33,6 +34,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -44,7 +46,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
+import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.ui.components.HamSedaTopBar
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.PairingViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -68,6 +72,8 @@ fun PairingScreen(
     val peerConfirmed by vm.peerConfirmed.collectAsStateWithLifecycle()
     val peerFingerprint by vm.peerIdentityFingerprint.collectAsStateWithLifecycle()
     val peerTrusted by vm.peerIdentityTrusted.collectAsStateWithLifecycle()
+    val phase by deps.manager.phase.collectAsStateWithLifecycle()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
 
     // Hide the one-time authentication string from screenshots and task snapshots.
     val context = LocalContext.current
@@ -92,10 +98,11 @@ fun PairingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = responsiveContentPadding())
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
         ) {
+            Spacer(Modifier.height(16.dp))
             Icon(
                 imageVector = Icons.Filled.Shield,
                 contentDescription = null,
@@ -126,10 +133,25 @@ fun PairingScreen(
                 Text(
                     text = sasCode?.chunked(3)?.joinToString(" ")?.toFaDigits()
                         ?: stringResource(R.string.pairing_code_placeholder),
-                    modifier = Modifier.padding(horizontal = 40.dp, vertical = 24.dp),
-                    fontSize = 44.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (screenWidthDp < 360) 12.dp else 20.dp,
+                            vertical = 20.dp,
+                        ),
+                    fontSize = when {
+                        screenWidthDp < 360 -> 32.sp
+                        screenWidthDp < 400 -> 38.sp
+                        else -> 44.sp
+                    },
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 6.sp,
+                    letterSpacing = when {
+                        screenWidthDp < 360 -> 2.sp
+                        screenWidthDp < 400 -> 4.sp
+                        else -> 6.sp
+                    },
+                    maxLines = 2,
+                    softWrap = true,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     textAlign = TextAlign.Center,
                 )
@@ -150,7 +172,22 @@ fun PairingScreen(
                 )
                 Spacer(Modifier.height(16.dp))
             }
-            if (peerConfirmed) {
+            if (phase == SessionManager.Phase.ENTERING_SESSION) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.status_starting_audio),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            if (peerConfirmed && phase != SessionManager.Phase.ENTERING_SESSION) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
@@ -167,7 +204,7 @@ fun PairingScreen(
             }
             Button(
                 onClick = { vm.confirm(true) },
-                enabled = sasCode != null,
+                enabled = sasCode != null && phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             ) {
@@ -180,6 +217,7 @@ fun PairingScreen(
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
                 onClick = { vm.confirm(false) },
+                enabled = phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -200,6 +238,7 @@ fun PairingScreen(
             ) {
                 Text(stringResource(R.string.pairing_cancel))
             }
+            Spacer(Modifier.height(20.dp))
         }
     }
 }

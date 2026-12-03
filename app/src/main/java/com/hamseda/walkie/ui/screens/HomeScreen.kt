@@ -57,6 +57,7 @@ import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PttButton
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.components.StatusHeader
 import com.hamseda.walkie.ui.components.StatusLine
 import com.hamseda.walkie.ui.components.StatusTone
@@ -140,7 +141,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = responsiveContentPadding())
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

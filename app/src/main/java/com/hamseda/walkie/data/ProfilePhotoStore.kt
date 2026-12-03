@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import com.hamseda.walkie.proto.Protocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -184,15 +185,24 @@ class ProfilePhotoStore(private val appContext: Context) {
             ).also { if (it != bmp) bmp.recycle() }
         } else bmp
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        var quality = JPEG_QUALITY
+        while (true) {
+            out.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
+                break
+            }
+            quality = (quality - 15).coerceAtLeast(MIN_JPEG_QUALITY)
+        }
         if (scaled != bmp) scaled.recycle()
-        return out.toByteArray()
+        return out.toByteArray().takeIf { it.size <= Protocol.PROFILE_PHOTO_MAX_BYTES }
     }
 
     companion object {
         private const val TAG = "ProfilePhotoStore"
         private const val MAX_EDGE_PX = 256
         private const val JPEG_QUALITY = 85
+        private const val MIN_JPEG_QUALITY = 35
 
         /**
          * Serializes photo file mutations across ALL store instances

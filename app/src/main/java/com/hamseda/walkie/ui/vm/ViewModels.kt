@@ -78,6 +78,10 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     val activeType = deps.transports.activeType
     val choiceExplanation = deps.transports.choiceExplanation
     val phase = deps.manager.phase
+    val sessionRole = deps.manager.role
+
+    private val _starting = MutableStateFlow(false)
+    val starting: StateFlow<Boolean> = _starting.asStateFlow()
 
     val peers: StateFlow<List<PeerDevice>> =
         deps.transports.activeType.flatMapLatest { type ->
@@ -114,7 +118,8 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
         if (deps.manager.phase.value == SessionManager.Phase.IDLE) return true
         deps.manager.endSession()
         return try {
-            withTimeout(5_000) {
+            // Wi-Fi Direct disconnect (mode stop + removeGroup retries) can take up to ~10 s.
+            withTimeout(12_000) {
                 deps.manager.phase.first { it == SessionManager.Phase.IDLE }
             }
             true
@@ -158,39 +163,51 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
 
     /** Outgoing secure session to [peer]. Starts the foreground service first. */
     fun connectPeer(peer: PeerDevice) {
+        if (_starting.value) return
+        _starting.value = true
         viewModelScope.launch {
-            if (!restartIdle()) return@launch
-            val transport = activeTransport()
-            // Reset transport state before the session collector attaches.
-            // Wi-Fi Direct overrides this without sending asynchronous
-            // stopPeerDiscovery(), which can race connect() and yield ERROR(0).
-            transport.prepareForConnect()
-            VoiceService.start(deps.appContext)
-            val codec = deps.settings.codecPref()
-            deps.manager.startOutgoing(transport, peer, codec)
+            try {
+                if (!restartIdle()) return@launch
+                val transport = activeTransport()
+                // Reset transport state before the session collector attaches.
+                // Wi-Fi Direct overrides this without sending asynchronous
+                // stopPeerDiscovery(), which can race connect() and yield ERROR(0).
+                transport.prepareForConnect()
+                VoiceService.start(deps.appContext)
+                val codec = deps.settings.codecPref()
+                deps.manager.startOutgoing(transport, peer, codec)
+            } finally {
+                _starting.value = false
+            }
         }
     }
 
     /** Listen for an incoming connection on the active transport. */
     fun listenForIncoming(onListeningReady: (() -> Unit)? = null) {
+        if (_starting.value) return
+        _starting.value = true
         viewModelScope.launch {
-            // Do not present a new listening attempt as active if the prior
-            // session failed to finish teardown and the manager is not IDLE.
-            if (!restartIdle()) return@launch
+            try {
+                // Do not present a new listening attempt as active if the prior
+                // session failed to finish teardown and the manager is not IDLE.
+                if (!restartIdle()) return@launch
 
-            val transport = activeTransport()
-            // Switch roles before starting the receiver. Wi-Fi Direct overrides
-            // this so modern startListening() cannot race stopPeerDiscovery().
-            transport.prepareForListen()
-            VoiceService.start(deps.appContext)
-            val codec = deps.settings.codecPref()
-            deps.manager.acceptIncoming(transport, codec) {
-                onListeningReady?.let { ready ->
-                    // Activity-result launchers must be invoked on the UI thread.
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        ready()
+                val transport = activeTransport()
+                // Switch roles before starting the receiver. Wi-Fi Direct overrides
+                // this so modern startListening() cannot race stopPeerDiscovery().
+                transport.prepareForListen()
+                VoiceService.start(deps.appContext)
+                val codec = deps.settings.codecPref()
+                deps.manager.acceptIncoming(transport, codec) {
+                    onListeningReady?.let { ready ->
+                        // Activity-result launchers must be invoked on the UI thread.
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            ready()
+                        }
                     }
                 }
+            } finally {
+                _starting.value = false
             }
         }
     }

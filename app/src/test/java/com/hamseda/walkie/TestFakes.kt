@@ -134,11 +134,15 @@ class FakeAudioPipeline : AudioPipeline {
         private set
     /** When true, startPlayback returns false (HS-05 test hook). */
     var failPlayback: Boolean = false
+    var failCapture: Boolean = false
+    /** Test hook for simulating a slow AudioTrack/HAL bring-up. */
+    @Volatile var beforePlaybackStart: (() -> Unit)? = null
 
     override fun startCapture(
         codec: AudioCodec,
         onFrame: (encoded: ByteArray, level: Float) -> Unit,
     ): Boolean {
+        if (failCapture) return false
         captureCodec = codec
         this.onFrame = onFrame
         return true
@@ -151,6 +155,7 @@ class FakeAudioPipeline : AudioPipeline {
 
     override fun startPlayback(codec: AudioCodec, buffer: JitterBuffer): Boolean {
         playbackStartCalls.incrementAndGet()
+        beforePlaybackStart?.invoke()
         if (failPlayback) return false
         playbackCodec = codec
         playbackBuffer = buffer

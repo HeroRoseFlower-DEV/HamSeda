@@ -99,7 +99,12 @@ fun TelegramBubble(
         append("  ")
         appendInlineContent("meta", time)
     }
-    val metaWidth = if (isFromMe) 64.sp else 38.sp
+    val hasCheckmarks = isFromMe && (
+        state == MessageState.SENT ||
+            state == MessageState.DELIVERED ||
+            state == MessageState.READ
+        )
+    val metaWidth = if (hasCheckmarks) 64.sp else 38.sp
     val inlineContent = mapOf(
         "meta" to InlineTextContent(
             Placeholder(metaWidth, 15.sp, PlaceholderVerticalAlign.Bottom),
@@ -112,7 +117,7 @@ fun TelegramBubble(
                 )
                 // Exact states only: QUEUED/FAILED show a text label instead
                 // (see ChatScreen), and FAILED=4 must never render ticks.
-                if (isFromMe && (state == MessageState.SENT || state == MessageState.DELIVERED || state == MessageState.READ)) {
+                if (hasCheckmarks) {
                     Spacer(Modifier.width(4.dp))
                     TelegramCheckmarks(state = state, tickSent = tickSent, tickRead = tickRead)
                 }

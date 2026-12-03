@@ -122,15 +122,19 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ## 3. Broadcast receiver export flags (ADOPTED)
 
-- All context-registered receivers (Bluetooth `ACTION_FOUND` /
-  `ACTION_DISCOVERY_FINISHED` / `ACTION_SCAN_MODE_CHANGED`, Wi-Fi P2P
-  state/peers/connection broadcasts, audio route broadcasts) use
-  `Context.RECEIVER_NOT_EXPORTED` on API 33+.
-- **Why:** on API 34+, targeting API 34+, `registerReceiver()` without an
-  exported flag throws `SecurityException`. `RECEIVER_NOT_EXPORTED` still
-  receives *system* broadcasts — the flag only blocks broadcasts sent by
-  *other apps* — so it is both correct and the most restrictive option
-  for every receiver in this app.
+- All context-registered receivers specify an explicit export flag on API 33+
+  (required when targeting API 34+ to avoid `SecurityException`).
+- `AudioEngine`'s audio-route receiver (`ACTION_HEADSET_PLUG`,
+  `ACTION_AUDIO_BECOMING_NOISY`, `ACTION_SCO_AUDIO_STATE_UPDATED`) uses
+  `Context.RECEIVER_NOT_EXPORTED`.
+- `BluetoothTransport` and `WifiDirectTransport` use
+  `Context.RECEIVER_EXPORTED` because `ACTION_FOUND` and Wi-Fi P2P module
+  broadcasts may originate from the privileged Bluetooth/Wi-Fi module UIDs
+  rather than `android`'s system UID (causing `RECEIVER_NOT_EXPORTED` to
+  silently drop them on modern Android). Intent extras from exported receivers
+  are treated as untrusted: Wi-Fi Direct queries `WifiP2pManager` directly for
+  authoritative state, and peer identity is enforced solely by the
+  cryptographic handshake.
 - **Source:** Android 13/14 behavior changes,
   https://developer.android.com/about/versions/14/behavior-changes-14
 
@@ -147,9 +151,9 @@ one-to-one push-to-talk, APK built by GitHub Actions.
   legacy `isSpeakerphoneOn` path is kept. `MODE_IN_COMMUNICATION` is set
   in both paths. The deprecated `isWiredHeadsetOn` is no longer used on
   API 31+.
-- **Not adopted:** Oboe/AAudio. No measured latency/CPU problem justifies
-  the NDK ABI, toolchain, and supply-chain cost; the offline requirement
-  is preserved either way. Revisit only with benchmarks.
+- **Not adopted:** Oboe/AAudio. Voice I/O uses `AudioRecord`/`AudioTrack`;
+  only the `libopus 1.6.1` codec uses NDK/CMake (`app/src/main/cpp/`). Revisit
+  native audio HAL I/O only with measured device benchmarks.
 - **Sources:**
   - https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)
   - https://developer.android.com/reference/android/media/AudioManager#getAvailableCommunicationDevices()

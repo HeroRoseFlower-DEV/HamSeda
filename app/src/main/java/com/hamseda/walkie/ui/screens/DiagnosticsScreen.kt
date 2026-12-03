@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamseda.walkie.R
 import com.hamseda.walkie.ui.components.HamSedaTopBar
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.util.AppLog
 
 /**
@@ -85,7 +86,7 @@ fun DiagnosticsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = responsiveContentPadding()),
         ) {
             Text(
                 text = stringResource(R.string.diag_hint),
@@ -95,7 +96,7 @@ fun DiagnosticsScreen(
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = {
@@ -112,6 +113,7 @@ fun DiagnosticsScreen(
                 }
                 OutlinedButton(
                     onClick = { AppLog.clear() },
+                    modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(Icons.Filled.Delete, contentDescription = null)
@@ -160,7 +162,7 @@ fun DiagnosticsScreen(
                             Text(
                                 text = "${e.time} [${e.tag}] ${e.message}",
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }

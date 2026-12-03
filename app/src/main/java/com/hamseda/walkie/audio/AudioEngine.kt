@@ -152,7 +152,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                     updateRoute(if (plugged) AudioRoute.WIRED_HEADSET else guessRoute())
                 }
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
-                    updateRoute(AudioRoute.SPEAKER)
+                    updateRoute(guessRoute())
                 }
                 // startBluetoothSco() is asynchronous (1-3s) and fire-and-
                 // forget: without this, a slow SCO link leaves early session
@@ -418,13 +418,14 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                 }
             }
             if (!startedRecording) {
-                synchronized(captureLifecycleLock) {
+                val shouldNotify = synchronized(captureLifecycleLock) {
                     if (captureGeneration == generation && recorder === rec) {
-                        // Clean up before notifying listeners; callbacks may
-                        // themselves request stopCapture().
                         stopCapture()
-                        pipelineListener?.onCaptureError("microphone start failed")
-                    }
+                        true
+                    } else false
+                }
+                if (shouldNotify) {
+                    pipelineListener?.onCaptureError("microphone start failed")
                 }
                 frame.fill(0)
                 return@Thread
@@ -552,24 +553,21 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             }
             frame.fill(0)
             } finally {
-                // Safety net: if the worker died (exception) without going
-                // through stopCapture, clear the running flag so a stale
-                // "capturing" state can never block a later startCapture.
-                // stopCapture's own join(500) + clear still runs normally.
+                var diedUnexpectedly = false
                 synchronized(captureLifecycleLock) {
                     if (captureGeneration == generation) {
                         if (captureRunning.getAndSet(false)) {
                             Log.w(TAG, "capture worker died unexpectedly; cleared stale running flag")
-                            pipelineListener?.onCaptureError("capture worker died")
+                            diedUnexpectedly = true
+                            abandonFocus()
+                            restoreAudioModeIfIdle()
                         }
-                        // The normal release chain (onCaptureError ->
-                        // setPttPressed(false) -> stopTransmit -> stopCapture)
-                        // only runs while still transmitting; otherwise the
-                        // AudioRecord would leak until the next startCapture.
-                        // Release it here under the lifecycle lock.
                         try { recorder?.release() } catch (_: Exception) {}
                         recorder = null
                     }
+                }
+                if (diedUnexpectedly) {
+                    pipelineListener?.onCaptureError("capture worker died")
                 }
             }
         }, "HamSeda-Capture")
@@ -581,10 +579,16 @@ class AudioEngine(private val context: Context) : AudioPipeline {
     }
 
     private fun reportCaptureFailure(generation: Long, message: String) {
-        synchronized(captureLifecycleLock) {
+        val shouldNotify = synchronized(captureLifecycleLock) {
             // An old recorder must not stop or report errors against a newer PTT run.
-            if (captureGeneration != generation || recorder == null) return
-            stopCapture()
+            if (captureGeneration != generation || recorder == null) {
+                false
+            } else {
+                stopCapture()
+                true
+            }
+        }
+        if (shouldNotify) {
             pipelineListener?.onCaptureError(message)
         }
     }
@@ -1005,7 +1009,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         var maxObservedQueuedFrames = 0L
         var readyForWrite = false
         var queueWaitTimedOut = false
-        while (playbackRunning.get()) {
+        while (playbackRunning.get() && playbackGeneration == workerGeneration) {
             val queuedFrames = queueTracker.pendingFrames(at.playbackHeadPosition)
             maxObservedQueuedFrames = maxOf(maxObservedQueuedFrames, queuedFrames)
             if (queuedFrames + pcm.size <= queueLimitFrames) {
@@ -1049,7 +1053,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             val writeDeadlineNanos =
                 System.nanoTime() + MAX_AUDIO_TRACK_WRITE_WAIT_MS * 1_000_000L
             var offset = 0
-            while (offset < pcm.size && playbackRunning.get()) {
+            while (offset < pcm.size && playbackRunning.get() && playbackGeneration == workerGeneration) {
                 val callStartedAtNanos = System.nanoTime()
                 val written = try {
                     at.write(
@@ -1220,13 +1224,18 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         val generated = lastFrame != null && plcCount < MAX_PLC_FRAMES
         // Reuse the scratch buffer instead of allocating per lost packet;
         // writePcm consumes it synchronously and the finally-block wipes it.
+        val decayFactor = if (generated) {
+            var f = PLC_DECAY
+            repeat(plcCount) { f *= PLC_DECAY }
+            f
+        } else 0f
         val pcm = if (generated && lastFrame != null && lastFrame.size == plcScratch.size) {
             for (i in lastFrame.indices) {
-                plcScratch[i] = (lastFrame[i] * PLC_DECAY).toInt().toShort()
+                plcScratch[i] = (lastFrame[i] * decayFactor).toInt().toShort()
             }
             plcScratch
         } else if (generated && lastFrame != null) {
-            ShortArray(lastFrame.size) { i -> (lastFrame[i] * PLC_DECAY).toInt().toShort() }
+            ShortArray(lastFrame.size) { i -> (lastFrame[i] * decayFactor).toInt().toShort() }
         } else {
             silence
         }
