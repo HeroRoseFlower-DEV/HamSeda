@@ -15,7 +15,7 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 ## 1. Wi-Fi Direct — primary transport, Android 8+ (ADOPTED)
 
 - **Android 10+ band policy:** `WifiP2pConfig.Builder.setGroupOperatingBand(GROUP_OWNER_BAND_2GHZ)` is applied to every outgoing group request. After group formation the app independently reads `WifiP2pGroup.frequency` and refuses the session unless it is verifiably within 2400–2500 MHz.
-- **Android 8/9 compatibility:** Wi-Fi Direct remains available using the legacy `WifiP2pConfig()` constructor with WPS-PBC. Android chooses the operating channel; HamSeda logs the reported frequency but does not reject the group solely because the frequency is unknown or 5 GHz. Public band selection was added in API 29; hidden APIs/reflection are not used.
+- **Android 8/9 compatibility:** Wi-Fi Direct remains available using the legacy `WifiP2pConfig()` constructor with WPS-PBC. Android chooses the operating channel. `WifiP2pGroup.getFrequency()` is also API 29+, so on Android 8/9 the channel cannot be queried through this public API; the app accepts the OS-selected group instead of rejecting an unverified frequency. Public band selection was added in API 29; hidden APIs/reflection are not used.
 - **Band selection:** Android 10+ is fixed to 2.4 GHz. On Android 8/9 the channel is selected by the operating system and cannot be forced through the public API.
 
 - **API family:** `android.net.wifi.p2p.WifiP2pManager` (public Android Wi-Fi
