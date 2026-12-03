@@ -113,8 +113,7 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" \
             "ndk;30.0.16248370" "cmake;3.31.6"
-            || sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" \
-              "ndk;30.0.16248370" "cmake;3.31.6"
+
 
       - name: Validate signing secrets
         shell: bash
