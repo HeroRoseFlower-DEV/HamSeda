@@ -12,6 +12,7 @@
     <string name="status_in_session">Connected — secure session active</string>
     <string name="transport_wifi_direct">Wi-Fi Direct</string>
     <string name="transport_bluetooth">Bluetooth</string>
+    <string name="transport_bluetooth_le_long_range">Bluetooth LE Long Range</string>
     <string name="transport_auto">Automatic (recommended)</string>
     <string name="no_peer_title">Not connected to anyone yet</string>
     <string name="no_peer_hint">Open “Find peer” to discover a nearby device and connect securely.</string>

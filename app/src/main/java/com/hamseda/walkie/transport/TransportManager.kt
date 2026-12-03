@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class TransportManager(context: Context) {
 
     private val wifiDirect = WifiDirectTransport(context.applicationContext)
-    private val bluetooth = BluetoothTransport(context.applicationContext)
+    private val bluetooth = HybridBluetoothTransport(context.applicationContext)
 
     private val _preference = MutableStateFlow(TransportPreference.AUTO_RECOMMEND)
     val preference: StateFlow<TransportPreference> = _preference.asStateFlow()

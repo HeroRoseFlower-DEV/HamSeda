@@ -4,8 +4,13 @@ import com.hamseda.walkie.proto.FramedSocket
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** The two direct, offline transports HamSeda supports. */
-enum class TransportType { WIFI_DIRECT, BLUETOOTH }
+/** Direct, offline one-to-one radio transports used by HamSeda. */
+enum class TransportType {
+    WIFI_DIRECT,
+    BLUETOOTH,
+    /** Internal peer tag used by the Bluetooth hybrid selector for LE Coded PHY + L2CAP CoC. */
+    BLUETOOTH_LE_LONG_RANGE,
+}
 
 /**
  * Transport lifecycle states. The UI renders these directly — a transport

@@ -121,6 +121,7 @@ fun StatusHeader(
                 val transportLabel = when (transportType) {
                     TransportType.WIFI_DIRECT -> stringResource(R.string.transport_wifi_direct)
                     TransportType.BLUETOOTH -> stringResource(R.string.transport_bluetooth)
+                    TransportType.BLUETOOTH_LE_LONG_RANGE -> stringResource(R.string.transport_bluetooth_le_long_range)
                     null -> null
                 }
                 if (transportLabel != null) {
@@ -368,6 +369,7 @@ fun PeerCard(
                     text = when (peer.transport) {
                         TransportType.WIFI_DIRECT -> stringResource(R.string.transport_wifi_direct)
                         TransportType.BLUETOOTH -> stringResource(R.string.transport_bluetooth)
+                    TransportType.BLUETOOTH_LE_LONG_RANGE -> stringResource(R.string.transport_bluetooth_le_long_range)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

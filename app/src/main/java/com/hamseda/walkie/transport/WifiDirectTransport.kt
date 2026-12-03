@@ -525,6 +525,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         if (Build.VERSION.SDK_INT >= 29) {
             val builder = WifiP2pConfig.Builder()
                 .setDeviceAddress(android.net.MacAddress.fromString(peer.id))
+                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
             if (Build.VERSION.SDK_INT >= 36) {
                 val pccSupported = try {
                     manager?.isPccModeSupported() == true
@@ -549,10 +550,20 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 groupOwnerIntent = 7
             }
         }
-        @Suppress("DEPRECATION")
+        // Android 8/9 expose the legacy WifiP2pConfig API but do not expose
+        // a public group-band selector. Keep Wi-Fi Direct available and let
+        // the framework choose a legal channel; the negotiated frequency is
+        // recorded after group formation. Do not use hidden APIs or reflection.
+        AppLog.log(
+            TAG,
+            "legacy Wi-Fi Direct config on API ${Build.VERSION.SDK_INT}; " +
+                "operating band is selected by Android (2.4 GHz cannot be forced)",
+        )
         return WifiP2pConfig().apply {
             deviceAddress = peer.id
+            @Suppress("DEPRECATION")
             wps.setup = WpsInfo.PBC
+            @Suppress("DEPRECATION")
             groupOwnerIntent = 7
         }
     }
@@ -870,6 +881,55 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     /**
+     * Queries the negotiated P2P group's actual frequency when the public API
+     * exposes it (Android 10+). The config requests 2.4 GHz on those releases,
+     * and the live group is checked before any TCP socket or audio session.
+     * Android 8/9 do not expose WifiP2pGroup.getFrequency(), so the query
+     * returns null there and the legacy OS-selected group is accepted.
+     */
+    @SuppressLint("MissingPermission", "NewApi")
+    private suspend fun requestGroupFrequencySync(timeoutMs: Long = 4_000L): Int? {
+        // WifiP2pGroup.getFrequency() was added in API 29. Do not even query
+        // group info for a band check on Android 8/9; invoking that getter on
+        // those releases would cause a runtime linkage failure.
+        if (Build.VERSION.SDK_INT < 29) return null
+        val mgr = manager ?: return null
+        val ch = channel ?: return null
+        return try {
+            withTimeout(timeoutMs) {
+                val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                while (System.nanoTime() < deadline) {
+                    val result = CompletableDeferred<Int?>()
+                    try {
+                        mgr.requestGroupInfo(ch) { group ->
+                            val frequency = try { group?.frequency ?: 0 } catch (_: Exception) { 0 }
+                            result.complete(frequency.takeIf { it > 0 })
+                        }
+                    } catch (e: Exception) {
+                        result.complete(null)
+                    }
+                    val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L)
+                        .coerceAtLeast(1L)
+                    val frequency = try {
+                        withTimeout(minOf(1_000L, remainingMs)) { result.await() }
+                    } catch (_: TimeoutCancellationException) {
+                        null
+                    }
+                    if (frequency != null) return@withTimeout frequency
+                    delay(200L)
+                }
+                null
+            }
+        } catch (e: TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Synchronously queries the current P2P connection state. Returns null
      * when the query itself fails (missing permission, dead channel…).
      */
@@ -1009,6 +1069,38 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     _state.value != TransportState.CONNECTED
                 ) return@withLock
                 if (framed != null) return@withLock // already have a socket
+                val negotiatedFrequencyMhz = requestGroupFrequencySync()
+                if (expectedGeneration != operationGeneration.get()) return@withLock
+                if (!LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(
+                        apiLevel = Build.VERSION.SDK_INT,
+                        frequencyMhz = negotiatedFrequencyMhz,
+                    )
+                ) {
+                    listeningRequested = false
+                    p2pListenModeActive = false
+                    p2pDiscoveryActive = false
+                    operationGeneration.incrementAndGet()
+                    val cleanup = removeGroupAndAwait()
+                    val reason = if (negotiatedFrequencyMhz == null) {
+                        "could not verify the negotiated Wi-Fi Direct frequency; Android 10+ requires a verified 2.4 GHz group"
+                    } else {
+                        "Wi-Fi Direct negotiated ${negotiatedFrequencyMhz} MHz; Android 10+ permits only 2.4 GHz (2400–2500 MHz)"
+                    }
+                    AppLog.log(TAG, "$reason" + (cleanup?.let { "; group cleanup: $it" } ?: ""))
+                    _error.value = TransportError.Unsupported(reason)
+                    _state.value = TransportState.FAILED
+                    return@withLock
+                }
+                if (LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+                    AppLog.log(TAG, "Wi-Fi Direct group frequency verified: ${negotiatedFrequencyMhz} MHz (2.4 GHz)")
+                } else {
+                    AppLog.log(
+                        TAG,
+                        "legacy Android Wi-Fi Direct group accepted; the OS-selected " +
+                            "operating frequency cannot be queried or forced through " +
+                            "the public API before Android 10",
+                    )
+                }
                 // Connection-changed broadcasts may be duplicated while the
                 // group is forming. Do not cancel/restart an active TCP
                 // accept/connect job for the same group.

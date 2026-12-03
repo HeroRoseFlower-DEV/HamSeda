@@ -1,0 +1,1004 @@
+package com.hamseda.walkie.transport
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import com.hamseda.walkie.proto.FramedSocket
+import com.hamseda.walkie.proto.Protocol
+import com.hamseda.walkie.util.AppLog
+import com.hamseda.walkie.util.PermissionHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Direct, one-to-one Bluetooth LE long-range path.
+ *
+ * Discovery and connectable extended advertising use LE Coded PHY. A short
+ * GATT control link shares the dynamic PSM of a secure LE L2CAP CoC listener.
+ * Both ends request the LE Coded PHY with S=8; the controller's actual choice
+ * is reported in onPhyUpdate and is not assumed to be guaranteed.
+ *
+ * Voice and HamSeda protocol frames travel over the authenticated/encrypted
+ * CoC byte stream, not GATT notifications. The normal HamSeda ECDH/SAS/AES-GCM
+ * session handshake still runs above this transport.
+ *
+ * This transport is only enabled on API 29+ devices that report both Coded PHY
+ * and Extended Advertising support. Bluetooth Classic remains the fallback.
+ */
+@SuppressLint("NewApi", "MissingPermission")
+class BluetoothLeLongRangeTransport(
+    private val context: Context,
+) : AbstractFramedStreamTransport(), Transport {
+
+    override val tag: String = TAG
+    override val type: TransportType = TransportType.BLUETOOTH_LE_LONG_RANGE
+
+    private val _state = MutableStateFlow(TransportState.IDLE)
+    override val state: StateFlow<TransportState> = _state.asStateFlow()
+
+    private val _error = MutableStateFlow<TransportError?>(null)
+    override val error: StateFlow<TransportError?> = _error.asStateFlow()
+
+    private val _peers = MutableStateFlow<List<PeerDevice>>(emptyList())
+    override val peers: StateFlow<List<PeerDevice>> = _peers.asStateFlow()
+
+    private val _discoverable = MutableStateFlow(false)
+    override val discoverable: StateFlow<Boolean> = _discoverable.asStateFlow()
+
+    private val incomingMutable = MutableSharedFlow<ByteArray>()
+    override val incomingFrames: SharedFlow<ByteArray> = incomingMutable.asSharedFlow()
+
+    override val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val generation = AtomicLong(0L)
+    private val scanGeneration = AtomicLong(0L)
+
+    private val bluetoothManager: BluetoothManager? by lazy {
+        context.getSystemService(BluetoothManager::class.java)
+    }
+    private val adapter: BluetoothAdapter?
+        get() = bluetoothManager?.adapter
+
+    @Volatile private var scanCallback: ScanCallback? = null
+    @Volatile private var advertisingCallback: AdvertisingSetCallback? = null
+    @Volatile private var l2capServer: BluetoothServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
+    @Volatile private var gattServer: BluetoothGattServer? = null
+    @Volatile private var clientGatt: BluetoothGatt? = null
+    @Volatile private var gattPeerDevice: BluetoothDevice? = null
+    @Volatile private var psmCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var framed: FramedSocket? = null
+    @Volatile private var l2capSocket: BluetoothSocket? = null
+    private val pendingClientSocket = AtomicReference<BluetoothSocket?>()
+    private var serviceAddedWaiter: CompletableDeferred<Int>? = null
+    private var connectWatchdog: Job? = null
+    private val peerLock = Any()
+    private val discoveredPeers = LinkedHashMap<String, PeerDevice>()
+
+    private fun longRangeSupported(): Boolean {
+        if (Build.VERSION.SDK_INT < 29 ||
+            !context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+        ) return false
+        val a = adapter ?: return false
+        return try {
+            LongRangeRadioPolicy.supportsBluetoothLeLongRange(
+                apiLevel = Build.VERSION.SDK_INT,
+                codedPhySupported = a.isLeCodedPhySupported,
+                extendedAdvertisingSupported = a.isLeExtendedAdvertisingSupported,
+            )
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    override fun availability(): Availability {
+        if (Build.VERSION.SDK_INT < 29) {
+            return Availability(false, false, "le_coc_requires_android_10")
+        }
+        if (!longRangeSupported()) {
+            return Availability(false, false, "le_coded_phy_or_extended_advertising_unsupported")
+        }
+        val a = adapter ?: return Availability(false, false, "bluetooth_unsupported")
+        val enabled = try {
+            a.isEnabled
+        } catch (_: SecurityException) {
+            false
+        }
+        return Availability(true, enabled, if (enabled) "" else "bluetooth_disabled")
+    }
+
+    override fun clearError() {
+        _error.value = null
+    }
+
+    // ---------------------------------------------------------------- discovery
+
+    @SuppressLint("MissingPermission")
+    override suspend fun startDiscovery() {
+        val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
+        if (missing.isNotEmpty()) {
+            _error.value = TransportError.PermissionDenied(missing)
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+        if (!longRangeSupported()) {
+            _error.value = TransportError.Unsupported("Bluetooth LE Coded PHY is unavailable")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+        val a = adapter
+        val scanner = a?.bluetoothLeScanner
+        if (a == null || scanner == null) {
+            _error.value = TransportError.Unsupported("Bluetooth LE scanner unavailable")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+        val enabled = try { a.isEnabled } catch (_: SecurityException) { false }
+        if (!enabled) {
+            _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH_LE_LONG_RANGE)
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+
+        stopDiscovery()
+        val attempt = scanGeneration.incrementAndGet()
+        synchronized(peerLock) { discoveredPeers.clear() }
+        _peers.value = emptyList()
+        _error.value = null
+
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (scanGeneration.get() == attempt) publishScanResult(result)
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                if (scanGeneration.get() == attempt) results.forEach(::publishScanResult)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (scanGeneration.get() != attempt) return
+                AppLog.log(TAG, "LE coded scan failed (code=$errorCode)")
+                _error.value = TransportError.ConnectFailed(
+                    "Bluetooth LE long-range scan failed (code=$errorCode)",
+                )
+                _state.value = TransportState.FAILED
+            }
+        }
+
+        try {
+            val filter = ScanFilter.Builder()
+                .setServiceUuid(SERVICE_PARCEL_UUID)
+                .build()
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setLegacy(false)
+                .setPhy(BluetoothDevice.PHY_LE_CODED)
+                .setReportDelay(0L)
+                .build()
+            scanCallback = callback
+            scanner.startScan(listOf(filter), settings, callback)
+            _state.value = TransportState.DISCOVERING
+            AppLog.log(TAG, "LE extended scan started on PHY_LE_CODED")
+        } catch (e: SecurityException) {
+            scanCallback = null
+            val stillMissing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
+            _error.value = if (stillMissing.isNotEmpty()) {
+                TransportError.PermissionDenied(stillMissing)
+            } else {
+                TransportError.ConnectFailed("Android denied Bluetooth LE scan: ${e.message}")
+            }
+            _state.value = if (stillMissing.isNotEmpty()) TransportState.UNAVAILABLE else TransportState.FAILED
+        } catch (e: Exception) {
+            scanCallback = null
+            _error.value = TransportError.ConnectFailed(
+                "Bluetooth LE scan could not start: ${e.javaClass.simpleName}",
+            )
+            _state.value = TransportState.FAILED
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun publishScanResult(result: ScanResult) {
+        val record = result.scanRecord ?: return
+        val marker = try { record.getServiceData(SERVICE_PARCEL_UUID) } catch (_: Exception) { null }
+            ?: return
+        if (!marker.contentEquals(ADVERTISEMENT_MARKER)) return
+
+        val device = result.device ?: return
+        val address = try { device.address } catch (_: SecurityException) { return }
+        if (!BluetoothAdapter.checkBluetoothAddress(address)) return
+
+        val name = (record.deviceName?.takeIf { it.isNotBlank() } ?: runCatching { device.name }.getOrNull())
+            ?.filterNot { it.isISOControl() }
+            ?.take(MAX_PEER_NAME_CHARS)
+            ?.takeIf { it.isNotBlank() }
+            ?: "HamSeda LE"
+
+        val peer = PeerDevice(
+            id = address,
+            displayName = name,
+            transport = TransportType.BLUETOOTH_LE_LONG_RANGE,
+        )
+        synchronized(peerLock) {
+            discoveredPeers[address] = peer
+            while (discoveredPeers.size > MAX_DISCOVERED_PEERS) {
+                val iterator = discoveredPeers.entries.iterator()
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                } else break
+            }
+            _peers.value = discoveredPeers.values.toList()
+        }
+        AppLog.log(
+            TAG,
+            "LE coded peer seen (rssi=${result.rssi} dBm)",
+        )
+    }
+
+    override suspend fun stopDiscovery() {
+        scanGeneration.incrementAndGet()
+        val callback = scanCallback ?: return
+        scanCallback = null
+        try {
+            adapter?.bluetoothLeScanner?.stopScan(callback)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        if (_state.value == TransportState.DISCOVERING) {
+            _state.value = TransportState.IDLE
+        }
+    }
+
+    // ---------------------------------------------------------------- listen
+
+    @SuppressLint("MissingPermission")
+    override suspend fun listen() {
+        val missing = (
+            PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false) +
+                PermissionHelper.missingBluetoothAdvertisePermission(context)
+            ).distinct()
+        if (missing.isNotEmpty()) {
+            _error.value = TransportError.PermissionDenied(missing)
+            _state.value = TransportState.FAILED
+            return
+        }
+        if (!longRangeSupported()) {
+            _error.value = TransportError.Unsupported("Bluetooth LE long-range transport unavailable")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+        val a = adapter
+        if (a == null || !runCatching { a.isEnabled }.getOrDefault(false)) {
+            _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH_LE_LONG_RANGE)
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+
+        stopDiscovery()
+        mutex.withLock {
+            if (_state.value == TransportState.CONNECTED ||
+                _state.value == TransportState.CONNECTING
+            ) return
+            releaseResourcesLocked()
+            generation.incrementAndGet()
+            _state.value = TransportState.IDLE
+            _error.value = null
+
+            try {
+                val server = a.listenUsingL2capChannel()
+                l2capServer = server
+
+                val openedGattServer = bluetoothManager?.openGattServer(context, serverGattCallback)
+                    ?: throw IOException("Bluetooth GATT server could not be opened")
+                gattServer = openedGattServer
+
+                val characteristic = BluetoothGattCharacteristic(
+                    PSM_CHARACTERISTIC_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ).apply {
+                    value = LongRangeRadioPolicy.encodeLePsm(server.psm)
+                }
+                val service = BluetoothGattService(
+                    SERVICE_UUID,
+                    BluetoothGattService.SERVICE_TYPE_PRIMARY,
+                ).apply {
+                    addCharacteristic(characteristic)
+                }
+                psmCharacteristic = characteristic
+
+                val serviceAdded = CompletableDeferred<Int>()
+                serviceAddedWaiter = serviceAdded
+                check(openedGattServer.addService(service)) {
+                    "GATT service registration was rejected"
+                }
+                val serviceStatus = kotlinx.coroutines.withTimeout(SERVICE_SETUP_TIMEOUT_MS) {
+                    serviceAdded.await()
+                }
+                if (serviceStatus != BluetoothGatt.GATT_SUCCESS) {
+                    throw IOException("GATT service registration failed (status=$serviceStatus)")
+                }
+
+                startCodedAdvertising(a, generation.get())
+                startAcceptThread(server, generation.get())
+                _discoverable.value = true
+                AppLog.log(TAG, "LE long-range listener ready (coded advertising, secure L2CAP CoC, requested S=8)")
+            } catch (e: CancellationException) {
+                releaseResourcesLocked()
+                throw e
+            } catch (e: Exception) {
+                AppLog.log(TAG, "LE long-range listen failed: ${e.javaClass.simpleName}: ${e.message}")
+                releaseResourcesLocked()
+                _error.value = TransportError.ConnectFailed(
+                    "Bluetooth LE long-range listen failed: ${e.message ?: e.javaClass.simpleName}",
+                )
+                _state.value = TransportState.FAILED
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startCodedAdvertising(a: BluetoothAdapter, expectedGeneration: Long) {
+        val advertiser = a.bluetoothLeAdvertiser ?: throw IOException("Bluetooth LE advertiser unavailable")
+        val callbackReady = CompletableDeferred<Unit>()
+        val callback = object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(
+                set: AdvertisingSet?,
+                txPower: Int,
+                status: Int,
+            ) {
+                if (generation.get() != expectedGeneration) {
+                    try { set?.let { advertiser.stopAdvertisingSet(this) } } catch (_: Exception) {}
+                    callbackReady.completeExceptionally(IOException("advertising attempt superseded"))
+                    return
+                }
+                if (status == ADVERTISE_SUCCESS && set != null) {
+                    callbackReady.complete(Unit)
+                    AppLog.log(TAG, "LE coded extended advertising started (txPower=$txPower dBm)")
+                } else {
+                    callbackReady.completeExceptionally(IOException("LE coded advertising failed (status=$status)"))
+                }
+            }
+        }
+        advertisingCallback = callback
+
+        val parameters = AdvertisingSetParameters.Builder()
+            .setConnectable(true)
+            .setScannable(false)
+            .setLegacyMode(false)
+            .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+            .setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+            .setInterval(AdvertisingSetParameters.INTERVAL_HIGH)
+            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+            .build()
+        val data = AdvertiseData.Builder()
+            .addServiceUuid(SERVICE_PARCEL_UUID)
+            .addServiceData(SERVICE_PARCEL_UUID, ADVERTISEMENT_MARKER)
+            .setIncludeTxPowerLevel(true)
+            .build()
+
+        advertiser.startAdvertisingSet(parameters, data, null, null, null, 0, 0, callback)
+        withTimeout(ADVERTISING_START_TIMEOUT_MS) { callbackReady.await() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAcceptThread(server: BluetoothServerSocket, expectedGeneration: Long) {
+        acceptThread?.interrupt()
+        acceptThread = Thread({
+            try {
+                while (generation.get() == expectedGeneration && l2capServer === server) {
+                    val socket = server.accept()
+                    val expectedAddress = try { gattPeerDevice?.address } catch (_: SecurityException) { null }
+                    val actualAddress = try { socket.remoteDevice.address } catch (_: SecurityException) { null }
+                    if (expectedAddress.isNullOrBlank() ||
+                        !expectedAddress.equals(actualAddress, ignoreCase = true)
+                    ) {
+                        AppLog.log(TAG, "discarding LE CoC socket without matching GATT control peer")
+                        try { socket.close() } catch (_: IOException) {}
+                        continue
+                    }
+                    scope.launch { onSocketReady(socket, expectedGeneration) }
+                    return@Thread
+                }
+            } catch (e: IOException) {
+                if (generation.get() == expectedGeneration) {
+                    failAttempt(expectedGeneration, "Bluetooth LE accept failed: ${e.message}")
+                }
+            } catch (e: SecurityException) {
+                if (generation.get() == expectedGeneration) {
+                    failAttempt(expectedGeneration, "Bluetooth LE accept permission denied")
+                }
+            } finally {
+                if (l2capServer === server) {
+                    l2capServer = null
+                    try { server.close() } catch (_: IOException) {}
+                }
+                if (acceptThread === Thread.currentThread()) acceptThread = null
+            }
+        }, "HamSeda-LeCocAccept").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    // ---------------------------------------------------------------- connect
+
+    @SuppressLint("MissingPermission")
+    override suspend fun connect(peer: PeerDevice) {
+        val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
+        if (missing.isNotEmpty()) {
+            _error.value = TransportError.PermissionDenied(missing)
+            _state.value = TransportState.FAILED
+            return
+        }
+        if (!longRangeSupported()) {
+            _error.value = TransportError.Unsupported("Bluetooth LE Coded PHY unavailable")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+        val a = adapter
+        if (a == null || !runCatching { a.isEnabled }.getOrDefault(false)) {
+            _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH_LE_LONG_RANGE)
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
+
+        stopDiscovery()
+        mutex.withLock {
+            if (_state.value == TransportState.CONNECTED ||
+                _state.value == TransportState.CONNECTING
+            ) return
+            releaseResourcesLocked()
+            val attempt = generation.incrementAndGet()
+            _state.value = TransportState.CONNECTING
+            _error.value = null
+
+            val device = try {
+                a.getRemoteDevice(peer.id)
+            } catch (_: IllegalArgumentException) {
+                _error.value = TransportError.PeerNotFound("invalid Bluetooth LE device address")
+                _state.value = TransportState.FAILED
+                return
+            }
+
+            try {
+                val gatt = device.connectGatt(
+                    context,
+                    false,
+                    createClientGattCallback(device, attempt),
+                    BluetoothDevice.TRANSPORT_LE,
+                ) ?: throw IOException("Bluetooth LE GATT connection could not start")
+                clientGatt = gatt
+                connectWatchdog?.cancel()
+                connectWatchdog = scope.launch {
+                    delay(Protocol.CONNECT_TIMEOUT_MS.toLong())
+                    if (generation.get() == attempt && _state.value == TransportState.CONNECTING) {
+                        failAttempt(attempt, "Bluetooth LE setup timed out")
+                    }
+                }
+                AppLog.log(TAG, "connecting GATT control channel to LE long-range peer")
+            } catch (e: SecurityException) {
+                _error.value = TransportError.PermissionDenied(
+                    PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false),
+                )
+                _state.value = TransportState.FAILED
+            } catch (e: Exception) {
+                _error.value = TransportError.ConnectFailed("Bluetooth LE GATT connect failed: ${e.message}")
+                _state.value = TransportState.FAILED
+            }
+        }
+    }
+
+    private fun createClientGattCallback(
+        device: BluetoothDevice,
+        expectedGeneration: Long,
+    ): BluetoothGattCallback = object : BluetoothGattCallback() {
+
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (generation.get() != expectedGeneration) {
+                try { gatt.close() } catch (_: Exception) {}
+                return
+            }
+            if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                clientGatt = gatt
+                gattPeerDevice = device
+                try {
+                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                    gatt.setPreferredPhy(
+                        BluetoothDevice.PHY_LE_CODED_MASK,
+                        BluetoothDevice.PHY_LE_CODED_MASK,
+                        BluetoothDevice.PHY_OPTION_S8,
+                    )
+                } catch (e: SecurityException) {
+                    failAttempt(expectedGeneration, "Bluetooth LE PHY preference was denied")
+                    return
+                } catch (e: Exception) {
+                    AppLog.log(TAG, "LE PHY S=8 request failed: ${e.javaClass.simpleName}")
+                }
+                if (!gatt.discoverServices()) {
+                    failAttempt(expectedGeneration, "Bluetooth LE GATT service discovery could not start")
+                } else {
+                    AppLog.log(TAG, "GATT connected; requested LE Coded PHY S=8 and discovering PSM service")
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                onGattDisconnected(gatt, expectedGeneration, status)
+            } else if (status != BluetoothGatt.GATT_SUCCESS) {
+                failAttempt(expectedGeneration, "Bluetooth LE GATT connection failed (status=$status)")
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (generation.get() != expectedGeneration) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                failAttempt(expectedGeneration, "Bluetooth LE service discovery failed (status=$status)")
+                return
+            }
+            val characteristic = gatt.getService(SERVICE_UUID)
+                ?.getCharacteristic(PSM_CHARACTERISTIC_UUID)
+            if (characteristic == null) {
+                failAttempt(expectedGeneration, "peer does not expose the HamSeda LE PSM service")
+                return
+            }
+            if (!gatt.readCharacteristic(characteristic)) {
+                failAttempt(expectedGeneration, "Bluetooth LE PSM read could not start")
+            }
+        }
+
+        @Deprecated("Android 13 dispatches the value-bearing overload")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            handlePsmRead(device, expectedGeneration, characteristic.uuid, characteristic.value, status)
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int,
+        ) {
+            handlePsmRead(device, expectedGeneration, characteristic.uuid, value, status)
+        }
+
+        override fun onPhyUpdate(gatt: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+            if (generation.get() == expectedGeneration) {
+                logNegotiatedPhy("central", txPhy, rxPhy, status)
+            }
+        }
+    }
+
+    private fun handlePsmRead(
+        device: BluetoothDevice,
+        expectedGeneration: Long,
+        characteristicUuid: UUID,
+        value: ByteArray?,
+        status: Int,
+    ) {
+        if (generation.get() != expectedGeneration || characteristicUuid != PSM_CHARACTERISTIC_UUID) return
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+            failAttempt(expectedGeneration, "Bluetooth LE PSM read failed (status=$status)")
+            return
+        }
+        val psm = LongRangeRadioPolicy.decodeLePsm(value)
+        if (psm == null) {
+            failAttempt(expectedGeneration, "peer advertised an invalid LE L2CAP PSM")
+            return
+        }
+        connectL2cap(device, psm, expectedGeneration)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectL2cap(device: BluetoothDevice, psm: Int, expectedGeneration: Long) {
+        scope.launch(Dispatchers.IO) {
+            var socket: BluetoothSocket? = null
+            val watchdog = scope.launch {
+                delay(Protocol.CONNECT_TIMEOUT_MS.toLong())
+                pendingClientSocket.getAndSet(null)?.let {
+                    AppLog.log(TAG, "LE CoC connect timed out; closing pending socket")
+                    try { it.close() } catch (_: IOException) {}
+                }
+            }
+            try {
+                socket = device.createL2capChannel(psm)
+                pendingClientSocket.set(socket)
+                if (generation.get() != expectedGeneration) {
+                    pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
+                    return@launch
+                }
+                socket.connect()
+                watchdog.cancel()
+                pendingClientSocket.compareAndSet(socket, null)
+                if (!socket.isConnected || generation.get() != expectedGeneration) {
+                    throw IOException("LE CoC connection did not remain active")
+                }
+                AppLog.log(TAG, "secure LE L2CAP CoC established")
+                onSocketReady(socket, expectedGeneration)
+                socket = null
+            } catch (e: CancellationException) {
+                watchdog.cancel()
+                pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
+                try { socket?.close() } catch (_: IOException) {}
+                throw e
+            } catch (e: Exception) {
+                watchdog.cancel()
+                pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
+                try { socket?.close() } catch (_: IOException) {}
+                failAttempt(
+                    expectedGeneration,
+                    "secure LE L2CAP connect failed: ${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- GATT server
+
+    private val serverGattCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid == SERVICE_UUID) serviceAddedWaiter?.complete(status)
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                val existing = gattPeerDevice
+                if (existing != null && !existing.address.equals(device.address, ignoreCase = true)) {
+                    AppLog.log(TAG, "rejecting second GATT peer while a one-to-one session is pending")
+                    try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
+                    return
+                }
+                gattPeerDevice = device
+                try {
+                    gattServer?.setPreferredPhy(
+                        device,
+                        BluetoothDevice.PHY_LE_CODED_MASK,
+                        BluetoothDevice.PHY_LE_CODED_MASK,
+                        BluetoothDevice.PHY_OPTION_S8,
+                    )
+                } catch (e: Exception) {
+                    AppLog.log(TAG, "peripheral LE PHY S=8 request failed: ${e.javaClass.simpleName}")
+                }
+                AppLog.log(TAG, "GATT control peer connected; requested LE Coded PHY S=8")
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                val wasPeer = gattPeerDevice?.address?.equals(device.address, ignoreCase = true) == true
+                if (wasPeer) {
+                    gattPeerDevice = null
+                    val current = framed
+                    if (current != null) {
+                        scope.launch { handleLost("Bluetooth LE GATT control link disconnected", current) }
+                    } else if (_state.value == TransportState.IDLE) {
+                        AppLog.log(TAG, "LE GATT peer disconnected before CoC setup")
+                    }
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            if (characteristic.uuid != PSM_CHARACTERISTIC_UUID ||
+                gattPeerDevice?.address?.equals(device.address, ignoreCase = true) != true
+            ) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
+                    offset,
+                    null,
+                )
+                return
+            }
+            val value = psmCharacteristic?.value
+            if (value == null || offset > value.size) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_INVALID_OFFSET,
+                    offset,
+                    null,
+                )
+                return
+            }
+            gattServer?.sendResponse(
+                device,
+                requestId,
+                BluetoothGatt.GATT_SUCCESS,
+                offset,
+                value.copyOfRange(offset, value.size),
+            )
+        }
+
+        override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+            logNegotiatedPhy("peripheral", txPhy, rxPhy, status)
+        }
+    }
+
+    private fun logNegotiatedPhy(role: String, txPhy: Int, rxPhy: Int, status: Int) {
+        val tx = if (txPhy == BluetoothDevice.PHY_LE_CODED) "LE_CODED" else txPhy.toString()
+        val rx = if (rxPhy == BluetoothDevice.PHY_LE_CODED) "LE_CODED" else rxPhy.toString()
+        AppLog.log(TAG, "LE PHY update ($role): tx=$tx, rx=$rx, status=$status; S=8 was requested")
+    }
+
+    // --------------------------------------------------------------- socket I/O
+
+    private suspend fun onSocketReady(socket: BluetoothSocket, expectedGeneration: Long) {
+        mutex.withLock {
+            if (generation.get() != expectedGeneration ||
+                _state.value == TransportState.CONNECTED
+            ) {
+                try { socket.close() } catch (_: IOException) {}
+                return@withLock
+            }
+
+            closeSocketLocked()
+            l2capSocket = socket
+            val sourceRef = AtomicReference<FramedSocket?>()
+            val source = FramedSocket.fromStreams(socket.inputStream, socket.outputStream) {
+                sourceRef.get()?.let { current ->
+                    scope.launch { handleLost("LE CoC socket closed", current) }
+                }
+            }
+            sourceRef.set(source)
+            framed = source
+            connectWatchdog?.cancel()
+            connectWatchdog = null
+            _state.value = TransportState.CONNECTED
+            _error.value = null
+            _discoverable.value = false
+            stopAdvertisingLocked()
+            closeL2capListenerLocked()
+            startReader(source, expectedGeneration, Protocol.TRANSPORT_IDLE_TIMEOUT_MS)
+            AppLog.log(TAG, "LE CoC stream ready; secure HamSeda handshake may begin")
+        }
+    }
+
+    override fun isReaderActive(source: FramedSocket, generation: Long): Boolean =
+        framed === source &&
+            this.generation.get() == generation &&
+            _state.value == TransportState.CONNECTED
+
+    override suspend fun onFrame(source: FramedSocket, generation: Long, frame: ByteArray): Boolean {
+        if (!isReaderActive(source, generation)) {
+            discardStaleFrame(frame)
+            return false
+        }
+        incomingMutable.emit(frame)
+        return true
+    }
+
+    override suspend fun onClosed(source: FramedSocket, generation: Long) {
+        handleLost("peer closed the LE CoC stream", source)
+    }
+
+    override suspend fun onReadError(reason: String, source: FramedSocket, generation: Long) {
+        handleLost(reason, source)
+    }
+
+    override suspend fun sendFrame(frameBytes: ByteArray) {
+        sendFrames(listOf(frameBytes))
+    }
+
+    override suspend fun sendFrames(frames: List<ByteArray>) {
+        if (frames.isEmpty()) return
+        val current = mutex.withLock { framed }
+            ?: throw IOException("Bluetooth LE long-range transport is not connected")
+        val watchdog = scope.launch {
+            delay(LE_WRITE_STALL_TIMEOUT_MS)
+            if (framed === current) {
+                AppLog.log(TAG, "LE CoC write stalled; closing the exact active stream")
+                scope.launch { handleLost("Bluetooth LE CoC send stalled", current) }
+            }
+        }
+        try {
+            withContext(Dispatchers.IO) { current.writeFrames(frames) }
+        } catch (e: CancellationException) {
+            scope.launch { handleLost("LE CoC write cancelled", current) }
+            throw e
+        } catch (e: IOException) {
+            scope.launch { handleLost(e.message ?: "LE CoC write failed", current) }
+            throw e
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    private suspend fun handleLost(reason: String, source: FramedSocket) {
+        mutex.withLock {
+            if (framed !== source) return@withLock
+            AppLog.log(TAG, "LE long-range connection lost: $reason")
+            closeSessionResourcesLocked()
+            _error.value = TransportError.ConnectionLost(reason)
+            _state.value = TransportState.IDLE
+        }
+    }
+
+    private fun failAttempt(expectedGeneration: Long, reason: String) {
+        scope.launch {
+            mutex.withLock {
+                if (generation.get() != expectedGeneration ||
+                    _state.value != TransportState.CONNECTING
+                ) return@withLock
+                AppLog.log(TAG, "LE long-range attempt failed: $reason")
+                closeSessionResourcesLocked()
+                _error.value = TransportError.ConnectFailed(reason)
+                _state.value = TransportState.FAILED
+            }
+        }
+    }
+
+    private fun onGattDisconnected(gatt: BluetoothGatt, expectedGeneration: Long, status: Int) {
+        scope.launch {
+            mutex.withLock {
+                if (generation.get() != expectedGeneration || clientGatt !== gatt) return@withLock
+                clientGatt = null
+                try { gatt.close() } catch (_: Exception) {}
+                val current = framed
+                if (current != null) {
+                    closeSessionResourcesLocked()
+                    _error.value = TransportError.ConnectionLost(
+                        "Bluetooth LE GATT control connection ended (status=$status)",
+                    )
+                    _state.value = TransportState.IDLE
+                } else if (_state.value == TransportState.CONNECTING) {
+                    closeSessionResourcesLocked()
+                    _error.value = TransportError.ConnectFailed(
+                        "Bluetooth LE GATT connection ended before CoC setup (status=$status)",
+                    )
+                    _state.value = TransportState.FAILED
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- teardown
+
+    private fun closeSocketLocked() {
+        val old = framed
+        framed = null
+        cancelReader()
+        old?.close()
+        try { l2capSocket?.close() } catch (_: IOException) {}
+        l2capSocket = null
+    }
+
+    private fun closeL2capListenerLocked() {
+        acceptThread?.interrupt()
+        acceptThread = null
+        try { l2capServer?.close() } catch (_: IOException) {}
+        l2capServer = null
+    }
+
+    private fun stopAdvertisingLocked() {
+        val callback = advertisingCallback
+        advertisingCallback = null
+        try {
+            if (callback != null) adapter?.bluetoothLeAdvertiser?.stopAdvertisingSet(callback)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        _discoverable.value = false
+    }
+
+    private fun closeGattLocked() {
+        try { clientGatt?.disconnect() } catch (_: Exception) {}
+        try { clientGatt?.close() } catch (_: Exception) {}
+        clientGatt = null
+        try { gattServer?.close() } catch (_: Exception) {}
+        gattServer = null
+        gattPeerDevice = null
+        psmCharacteristic = null
+        serviceAddedWaiter = null
+    }
+
+    private fun closeSessionResourcesLocked() {
+        closeSocketLocked()
+        closeL2capListenerLocked()
+        stopAdvertisingLocked()
+        connectWatchdog?.cancel()
+        connectWatchdog = null
+        pendingClientSocket.getAndSet(null)?.let {
+            try { it.close() } catch (_: IOException) {}
+        }
+        closeGattLocked()
+    }
+
+    private fun releaseResourcesLocked() {
+        scanGeneration.incrementAndGet()
+        val callback = scanCallback
+        scanCallback = null
+        try {
+            if (callback != null) adapter?.bluetoothLeScanner?.stopScan(callback)
+        } catch (_: Exception) {
+        }
+        closeSessionResourcesLocked()
+        _discoverable.value = false
+    }
+
+    override suspend fun disconnect() {
+        scanGeneration.incrementAndGet()
+        val callback = scanCallback
+        scanCallback = null
+        try {
+            if (callback != null) adapter?.bluetoothLeScanner?.stopScan(callback)
+        } catch (_: Exception) {
+        }
+        mutex.withLock {
+            generation.incrementAndGet()
+            releaseResourcesLocked()
+            _state.value = TransportState.IDLE
+            _error.value = null
+            _peers.value = emptyList()
+            synchronized(peerLock) { discoveredPeers.clear() }
+        }
+    }
+
+    override fun close() {
+        scope.launch { disconnect() }.invokeOnCompletion { scope.cancel() }
+    }
+
+    companion object {
+        private const val TAG = "HamSedaBluetoothLE"
+        private const val MAX_DISCOVERED_PEERS = 128
+        private const val MAX_PEER_NAME_CHARS = 64
+        private const val SERVICE_SETUP_TIMEOUT_MS = 5_000L
+        private const val ADVERTISING_START_TIMEOUT_MS = 8_000L
+        private const val LE_WRITE_STALL_TIMEOUT_MS = 8_000L
+
+        private val SERVICE_UUID = UUID.fromString("6f8b8b50-7d7a-4a31-9e9c-2c2d7a4d5e10")
+        private val PSM_CHARACTERISTIC_UUID = UUID.fromString("6f8b8b51-7d7a-4a31-9e9c-2c2d7a4d5e10")
+        private val SERVICE_PARCEL_UUID = ParcelUuid(SERVICE_UUID)
+        private val ADVERTISEMENT_MARKER = byteArrayOf(1)
+    }
+}
