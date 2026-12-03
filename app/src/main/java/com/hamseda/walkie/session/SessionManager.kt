@@ -45,6 +45,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -63,7 +64,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 4. Valid reveals feed ECDH/HKDF; sealed KEY_CONFIRM authenticates the transcript.
  *    Both endpoints prove local TOFU state inside KEY_CONFIRM. If both pins exist,
  *    SAS is skipped; otherwise both users compare the six-digit SAS before audio.
- * 5. IN_SESSION: half-duplex PTT, AES-256-GCM audio, replay protection, liveness.
+ * 5. ENTERING_SESSION: both SAS confirmations are complete; audio devices initialize
+ *    while incoming session frames are buffered in a bounded FIFO.
+ * 6. IN_SESSION: half-duplex PTT, AES-256-GCM audio, replay protection, liveness.
  *
  * Codec negotiation: each HELLO carries a codec preference; the session
  * uses min(preferenceA, preferenceB) — Opus (0x00) wins unless both sides
@@ -83,7 +86,8 @@ class SessionManager(
 ) : FloorController.Listener, AudioPipeline.PipelineListener {
 
     enum class Phase {
-        IDLE, CONNECTING_TRANSPORT, HANDSHAKE, AWAITING_SAS_CONFIRM, IN_SESSION, ENDED
+        IDLE, CONNECTING_TRANSPORT, HANDSHAKE, AWAITING_SAS_CONFIRM,
+        ENTERING_SESSION, IN_SESSION, ENDED
     }
 
     enum class Role { NONE, OUTGOING, INCOMING }
@@ -109,20 +113,12 @@ class SessionManager(
 
     // ------------------------------------------------------- observable state
 
-    // Lock ordering (global, must be respected everywhere to avoid deadlock):
-    //   1. teardownMutex  (outermost; suspending Mutex, serializes teardown)
-    //   2. lifecycleLock  (phase transitions; may be taken while holding 1)
-    //   3. handshakeFrameLock, sessionEntryLock (leaf locks)
-    // The only legal nesting is teardownMutex -> lifecycleLock (see teardown()).
-    // In particular, never acquire teardownMutex while holding lifecycleLock.
-    //
-    // Leaf -> lifecycleLock nesting IS used (enterSession/fail paths call
-    // markEndedIfActive while holding a leaf lock). This is safe if and only
-    // if code holding lifecycleLock never blocks on a leaf lock: every
-    // synchronized(lifecycleLock) section is a brief, non-blocking phase
-    // check-and-set (claimSessionStart, markEndedIfActive, direct writes).
-    // Keep it that way — a blocking call or a leaf acquisition inside any of
-    // them would create a real deadlock cycle.
+    // Lock discipline:
+    // - teardownMutex serializes teardown and is never acquired while holding another lock.
+    // - enterSession/teardown acquire sessionEntryLock before handshakeFrameLock.
+    // - The socket reader holds handshakeFrameLock but never waits for sessionEntryLock;
+    //   SAS completion changes phase synchronously and launches audio setup asynchronously.
+    // - lifecycleLock is used only for brief phase check-and-set operations.
     private val lifecycleLock = Any()
     /** Guards lastLoggedAudioDrops; never synchronize on `this` (publicly reachable). */
     private val audioDropLogLock = Any()
@@ -130,6 +126,9 @@ class SessionManager(
     private val sessionEntryLock = Any()
     /** Serializes handshake startup with inbound-frame processing on separate dispatcher threads. */
     private val handshakeFrameLock = Any()
+    /** Session frames received during AudioTrack initialization; guarded by handshakeFrameLock. */
+    private val pendingSessionFrames = ArrayDeque<Frame>()
+    private var pendingSessionFrameBytes = 0
     /** Independent cleanup survives VoiceService cancelling its child scope in onDestroy(). */
     private val cleanupJob = SupervisorJob()
     private val cleanupScope = CoroutineScope(cleanupJob + Dispatchers.IO)
@@ -908,7 +907,7 @@ class SessionManager(
         // from any thread — the inbound SAS_CONFIRM reader already calls it
         // off the main thread. Dispatch here too so this UI-tap handler
         // never freezes; the HS-05 rollback still applies inside enterSession().
-        cleanupScope.launch { maybeEnterSession() }
+        maybeEnterSession()
     }
 
     /** Push-to-talk button state. */
@@ -1022,6 +1021,7 @@ class SessionManager(
             jitter.reset()
             replay.reset()
             receivedAudioSeq = 0
+            synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
             // hs.wipe() inside wipeSecrets() already reset all handshake flags
             // (sent markers, hello/codec state); do not duplicate them here.
             wipeSecrets()
@@ -1079,6 +1079,7 @@ class SessionManager(
         // was ever scheduled — its callback would never fire.
         try {
             cancelDeadlines()
+            synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
             stopSender()
             runOnAudioExecutor {
                 try { audio.stopCapture() } catch (e: Exception) { Log.w(TAG, "close: stopCapture failed: ${e.javaClass.simpleName}") }
@@ -1165,6 +1166,7 @@ class SessionManager(
         // processing so the commitment/reveal exchange cannot overtake local HELLO.
         if (handshakeStarted) return
         handshakeStarted = true
+        clearPendingSessionFramesLocked()
         // Per-attempt handshake state: single source of truth is
         // HandshakeStateMachine.resetForNewHandshake(). This only runs on
         // the first handshake (fields already zero) or after teardown()
@@ -1264,6 +1266,41 @@ class SessionManager(
         sasDeadlineJob?.cancel(); sasDeadlineJob = null
     }
 
+    /** Called only while holding handshakeFrameLock. Keeps early session traffic bounded and ordered. */
+    private fun queuePendingSessionFrameLocked(frame: Frame) {
+        val frameBytes = frame.payload.size
+        if (pendingSessionFrames.size >= MAX_PENDING_SESSION_FRAMES ||
+            pendingSessionFrameBytes + frameBytes > MAX_PENDING_SESSION_FRAME_BYTES
+        ) {
+            frame.payload.fill(0)
+            AppLog.log(TAG, "session-entry frame buffer limit exceeded; failing closed")
+            fail(SessionError.PROTOCOL_ERROR, "too many frames arrived during audio initialization")
+            return
+        }
+        if (pendingSessionFrames.isEmpty()) AppLog.log(TAG, "buffering session frames while audio initializes")
+        pendingSessionFrames.addLast(frame)
+        pendingSessionFrameBytes += frameBytes
+    }
+
+    /** Called only while holding handshakeFrameLock. Wipes ciphertext for frames not consumed. */
+    private fun clearPendingSessionFramesLocked() {
+        while (pendingSessionFrames.isNotEmpty()) pendingSessionFrames.removeFirst().payload.fill(0)
+        pendingSessionFrameBytes = 0
+    }
+
+    /** Called only while holding handshakeFrameLock after the phase is IN_SESSION. */
+    private fun drainPendingSessionFramesLocked() {
+        var drained = 0
+        while (pendingSessionFrames.isNotEmpty() && _phase.value == Phase.IN_SESSION) {
+            val frame = pendingSessionFrames.removeFirst()
+            pendingSessionFrameBytes = (pendingSessionFrameBytes - frame.payload.size).coerceAtLeast(0)
+            try { handleSessionFrame(frame) } finally { frame.payload.fill(0) }
+            drained++
+        }
+        if (_phase.value != Phase.IN_SESSION) clearPendingSessionFramesLocked()
+        if (drained > 0) AppLog.log(TAG, "processed $drained buffered session frame(s) after audio initialization")
+    }
+
     private fun onRawFrame(bytes: ByteArray) = synchronized(handshakeFrameLock) {
         // An inbound frame proves that the transport's data path is already
         // usable, even if its CONNECTED state update is still queued behind the
@@ -1290,7 +1327,7 @@ class SessionManager(
                 TAG,
                 "inbound frame rejected (phase=${_phase.value}, bytes=${bytes.size}, reason=${e.message})",
             )
-            if (_phase.value == Phase.IN_SESSION) {
+            if (_phase.value == Phase.IN_SESSION || _phase.value == Phase.ENTERING_SESSION) {
                 _authFailures.value += 1
             } else if (_phase.value == Phase.HANDSHAKE ||
                 _phase.value == Phase.AWAITING_SAS_CONFIRM
@@ -1302,8 +1339,9 @@ class SessionManager(
         when (_phase.value) {
             Phase.HANDSHAKE -> handleHandshakeFrame(frame)
             Phase.AWAITING_SAS_CONFIRM -> handleSasPhaseFrame(frame)
+            Phase.ENTERING_SESSION -> queuePendingSessionFrameLocked(frame)
             Phase.IN_SESSION -> handleSessionFrame(frame)
-            else -> Unit
+            else -> frame.payload.fill(0)
         }
     }
 
@@ -1852,9 +1890,19 @@ class SessionManager(
     }
 
     private fun maybeEnterSession() {
-        if (_phase.value != Phase.AWAITING_SAS_CONFIRM) return
         if (!selfSasConfirmed || !_peerSasConfirmed.value) return
-        enterSession()
+        // Flip phase before returning to the socket reader, closing the window
+        // where a peer's PROFILE could arrive while we still claim to await SAS.
+        val shouldStart = synchronized(lifecycleLock) {
+            if (_phase.value == Phase.AWAITING_SAS_CONFIRM) {
+                _phase.value = Phase.ENTERING_SESSION
+                true
+            } else false
+        }
+        if (shouldStart) {
+            AppLog.log(TAG, "both SAS confirmations accepted; initializing audio devices")
+            cleanupScope.launch { enterSession() }
+        }
     }
 
     /**
@@ -1893,11 +1941,29 @@ class SessionManager(
         }
     }
 
+    /** Persist TOFU only after successful audio setup and buffered-frame validation. */
+    private fun pinPeerAfterSasConfirmation() {
+        if (hs.peerIdentityWasTrusted) return
+        val peerId = hs.peerIdentityId ?: return
+        val peerKey = hs.peerIdentityPublicKey ?: return
+        val stored = try {
+            peerIdentityStore.pinPeer(peerId, peerKey)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not persist peer identity pin: ${e.javaClass.simpleName}")
+            false
+        }
+        if (stored) {
+            hs.peerIdentityWasTrusted = true
+            _peerIdentityTrusted.value = true
+            AppLog.log(TAG, "peer identity pinned after successful session entry")
+        } else {
+            AppLog.log(TAG, "peer identity pin was not stored; SAS will be required next time")
+        }
+    }
+
     private fun enterSession() = synchronized(sessionEntryLock) {
-        // confirmSas() and the inbound SAS_CONFIRM reader can race on different
-        // threads. Only the first caller observing the SAS phase may initialize
-        // codec/playback; later callers see the phase transition and return.
-        if (_phase.value != Phase.AWAITING_SAS_CONFIRM) return@synchronized
+        // maybeEnterSession() already atomically claimed ENTERING_SESSION.
+        if (_phase.value != Phase.ENTERING_SESSION) return@synchronized
         cancelDeadlines()
         val initializedCodec = try {
             // OpusCodec initializes its native encoder/decoder in its constructor;
@@ -1968,37 +2034,20 @@ class SessionManager(
             abortBringup()
             return@synchronized
         }
-        // Pin a new peer only after mutual SAS confirmation and successful playback setup.
-        if (!hs.peerIdentityWasTrusted) {
-            val peerId = hs.peerIdentityId
-            val peerKey = hs.peerIdentityPublicKey
-            if (peerId != null && peerKey != null) {
-                val stored = try {
-                    peerIdentityStore.pinPeer(peerId, peerKey)
-                } catch (e: Exception) {
-                    Log.w(TAG, "could not persist peer identity pin: ${e.javaClass.simpleName}")
-                    false
-                }
-                if (stored) {
-                    hs.peerIdentityWasTrusted = true
-                    _peerIdentityTrusted.value = true
-                    AppLog.log(TAG, "peer identity pinned after mutual SAS confirmation")
-                } else {
-                    AppLog.log(TAG, "peer identity pin was not stored; SAS will be required next time")
-                }
+        // Serialize phase transition and FIFO drain with the socket reader. A
+        // newly arriving frame cannot overtake the frames buffered during audio setup.
+        val entered = synchronized(handshakeFrameLock) {
+            val transitioned = synchronized(lifecycleLock) {
+                if (_phase.value == Phase.ENTERING_SESSION) {
+                    _phase.value = Phase.IN_SESSION
+                    true
+                } else false
             }
-        }
-        // M7 re-check: endSession()/fail() may have run during the blocking
-        // codec/playback bring-up above. Assigning IN_SESSION unconditionally
-        // would resurrect a phantom session (UI connected, wake lock, liveness
-        // job) after teardown. Check-and-set under lifecycleLock instead.
-        val entered = synchronized(lifecycleLock) {
-            if (_phase.value == Phase.AWAITING_SAS_CONFIRM) {
-                _phase.value = Phase.IN_SESSION
-                true
-            } else {
-                false
+            if (transitioned) {
+                drainPendingSessionFramesLocked()
+                if (_phase.value == Phase.IN_SESSION) pinPeerAfterSasConfirmation()
             }
+            transitioned
         }
         if (!entered) {
             // The phase moved while we held sessionEntryLock: teardown ran
@@ -2012,6 +2061,8 @@ class SessionManager(
             abortBringup()
             return@synchronized
         }
+        // A buffered fatal frame may have ended the session during the drain.
+        if (_phase.value != Phase.IN_SESSION) return@synchronized
         val establishedAt = elapsedClock()
         sessionEstablishedAtMs = establishedAt
         AppLog.log(TAG, "session established (codec=$activeCodecId)")
@@ -2414,7 +2465,7 @@ class SessionManager(
     override fun onPlaybackError(message: String) {
         Log.w(TAG, "playback error: $message")
         AppLog.log(TAG, "playback error: $message")
-        if (_phase.value == Phase.IN_SESSION) {
+        if (_phase.value == Phase.IN_SESSION || _phase.value == Phase.ENTERING_SESSION) {
             endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = false)
         }
     }
@@ -2427,6 +2478,9 @@ class SessionManager(
         private const val MAX_OUTBOUND_AUDIO_AGE_MS = 120L
         private const val MAX_BLUETOOTH_AUDIO_BATCH_FRAMES = 3
         private const val MAX_PENDING_OUTBOUND_MESSAGES = 64
+        /** Session frames held while AudioTrack is initialized. */
+        private const val MAX_PENDING_SESSION_FRAMES = 64
+        private const val MAX_PENDING_SESSION_FRAME_BYTES = 256 * 1024
         private const val AUDIO_DROP_LOG_INTERVAL = 50L
         private const val AUDIO_TIMING_LOG_INTERVAL = 50
         private const val AUDIO_RECEIVE_TIMING_LOG_INTERVAL = 50
