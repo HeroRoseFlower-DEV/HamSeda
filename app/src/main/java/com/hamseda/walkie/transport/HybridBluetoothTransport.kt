@@ -4,6 +4,7 @@ import android.content.Context
 import com.hamseda.walkie.util.AppLog
 import com.hamseda.walkie.proto.Protocol
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -47,7 +48,6 @@ class HybridBluetoothTransport(context: Context) : Transport {
     private val _discoverable = MutableStateFlow(false)
     override val discoverable: StateFlow<Boolean> = _discoverable.asStateFlow()
 
-    private val _incomingFrames = MutableSharedFlow<ByteArray>()
     private val incomingMutable = MutableSharedFlow<ByteArray>()
     override val incomingFrames: SharedFlow<ByteArray> = incomingMutable.asSharedFlow()
 
@@ -68,8 +68,12 @@ class HybridBluetoothTransport(context: Context) : Transport {
         scope.launch { leLongRange.peers.collect { mergePeers() } }
         scope.launch { classic.discoverable.collect { refreshDiscoverable() } }
         scope.launch { leLongRange.discoverable.collect { refreshDiscoverable() } }
-        scope.launch { classic.incomingFrames.collect { forwardFrames(classic, it) } }
-        scope.launch { leLongRange.incomingFrames.collect { forwardFrames(leLongRange, it) } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            classic.incomingFrames.collect { forwardFrames(classic, it) }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            leLongRange.incomingFrames.collect { forwardFrames(leLongRange, it) }
+        }
     }
 
     override fun availability(): Availability {
