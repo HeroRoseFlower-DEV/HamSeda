@@ -881,12 +881,18 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     /**
-     * Verifies the negotiated P2P group's actual frequency. The config requests
-     * 2.4 GHz, but the live group is checked independently before any TCP
-     * socket or audio session is started.
+     * Queries the negotiated P2P group's actual frequency when the public API
+     * exposes it (Android 10+). The config requests 2.4 GHz on those releases,
+     * and the live group is checked before any TCP socket or audio session.
+     * Android 8/9 do not expose WifiP2pGroup.getFrequency(), so the query
+     * returns null there and the legacy OS-selected group is accepted.
      */
     @SuppressLint("MissingPermission", "NewApi")
     private suspend fun requestGroupFrequencySync(timeoutMs: Long = 4_000L): Int? {
+        // WifiP2pGroup.getFrequency() was added in API 29. Do not even query
+        // group info for a band check on Android 8/9; invoking that getter on
+        // those releases would cause a runtime linkage failure.
+        if (Build.VERSION.SDK_INT < 29) return null
         val mgr = manager ?: return null
         val ch = channel ?: return null
         return try {
@@ -1095,9 +1101,9 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 } else {
                     AppLog.log(
                         TAG,
-                        "legacy Android Wi-Fi Direct group accepted; OS-selected frequency=" +
-                            "${negotiatedFrequencyMhz?.toString() ?: "unknown"} MHz; " +
-                            "the public API cannot force 2.4 GHz before Android 10",
+                        "legacy Android Wi-Fi Direct group accepted; the OS-selected " +
+                            "operating frequency cannot be queried or forced through " +
+                            "the public API before Android 10",
                     )
                 }
                 // Connection-changed broadcasts may be duplicated while the
