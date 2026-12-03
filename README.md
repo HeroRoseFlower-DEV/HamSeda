@@ -3,7 +3,7 @@
 [![Android CI](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/workflows/android.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-**هم‌صدا یک واکی‌تاکی آفلاین برای اندروید است که امکان گفتگوی صوتی مستقیم بین دو گوشی نزدیک را فراهم می‌کند.** ارتباط از طریق Wi‑Fi Direct روی باند ۲٫۴ گیگاهرتز یا بلوتوث هیبریدی (LE Coded PHY با L2CAP CoC و مسیر سازگار Classic RFCOMM) برقرار می‌شود؛ برای تماس به حساب کاربری، سرور یا اینترنت نیاز نیست. هر نشست فقط دو گوشی دارد و از Mesh یا رله استفاده نمی‌کند.
+**هم‌صدا یک واکی‌تاکی آفلاین برای اندروید است که امکان گفتگوی صوتی مستقیم بین دو گوشی نزدیک را فراهم می‌کند.** ارتباط از طریق Wi‑Fi Direct (قفل ۲٫۴ گیگاهرتز در Android 10+ و کانال انتخابی سیستم در Android 8/9) یا بلوتوث هیبریدی (LE Coded PHY با L2CAP CoC و مسیر سازگار Classic RFCOMM) برقرار می‌شود؛ برای تماس به حساب کاربری، سرور یا اینترنت نیاز نیست. هر نشست فقط دو گوشی دارد و از Mesh یا رله استفاده نمی‌کند.
 
 پروژه با Kotlin و Jetpack Compose ساخته شده و رابط کاربری فارسی و راست‌به‌چپ دارد.
 
