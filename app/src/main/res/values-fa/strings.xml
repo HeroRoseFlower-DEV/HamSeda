@@ -7,6 +7,7 @@
     <string name="status_idle">آماده نیست</string>
     <string name="status_connecting">در حال اتصال…</string>
     <string name="status_handshake">در حال برقراری نشست امن…</string>
+    <string name="status_starting_audio">در حال آماده‌سازی صدای امن…</string>
     <string name="status_verifying">در حال بررسی هویت هم‌صحبت یا انتظار برای تأیید کد امنیتی</string>
     <string name="status_in_session">متصل — نشست امن برقرار است</string>
     <string name="transport_wifi_direct">وای‌فای دایرکت</string>
@@ -162,6 +163,7 @@
     <string name="notif_connecting">در حال اتصال…</string>
     <string name="notif_handshake">در حال برقراری نشست امن…</string>
     <string name="notif_verify">در انتظار تأیید کد امنیتی</string>
+    <string name="notif_starting_audio">در حال آماده‌سازی صدای امن…</string>
     <string name="notif_in_session">نشست امن برقرار است</string>
     <string name="notif_active">هم‌صدا فعال است</string>
     <string name="notif_stop">توقف</string>
