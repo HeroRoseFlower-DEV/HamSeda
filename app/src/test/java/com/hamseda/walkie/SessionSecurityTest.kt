@@ -693,13 +693,17 @@ class SessionSecurityTest {
         // structural (bounded realtime queue + oldest-audio eviction).
         val rig = newRig()
         rig.start()
-        rig.await("sas phase") {
-            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        // Both endpoints must be ready before either confirmation is sent:
+        // confirmSas() is not queued while an endpoint is still in HANDSHAKE.
+        rig.await("both endpoints awaiting SAS") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
         }
         rig.a.confirmSas(true)
         rig.b.confirmSas(true)
-        rig.await("in session") {
-            rig.a.phase.value == SessionManager.Phase.IN_SESSION
+        rig.await("both endpoints in session") {
+            rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
         }
         rig.a.setPttPressed(true)
         rig.await("transmitting") { rig.audioA.isCapturing }
