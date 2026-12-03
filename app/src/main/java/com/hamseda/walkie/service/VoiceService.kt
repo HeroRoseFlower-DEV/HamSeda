@@ -229,6 +229,7 @@ class VoiceService : Service() {
             SessionManager.Phase.CONNECTING_TRANSPORT -> getString(R.string.notif_connecting)
             SessionManager.Phase.HANDSHAKE -> getString(R.string.notif_handshake)
             SessionManager.Phase.AWAITING_SAS_CONFIRM -> getString(R.string.notif_verify)
+            SessionManager.Phase.ENTERING_SESSION -> getString(R.string.notif_starting_audio)
             SessionManager.Phase.IN_SESSION -> getString(R.string.notif_in_session)
             else -> getString(R.string.notif_active)
         }
