@@ -3,15 +3,28 @@ package com.hamseda.walkie.transport
 /**
  * Pure radio policy shared by production transports and JVM tests.
  *
- * The public Wi-Fi P2P API can force 2.4 GHz starting at API 29. No hidden
- * fields or reflection are used on Android 8/9: Wi-Fi Direct is unavailable
- * there so the product's 2.4 GHz-only promise remains true.
+ * The public Wi-Fi P2P API can force 2.4 GHz starting at API 29. Android
+ * 8/9 still support Wi-Fi Direct through the legacy config API, but the
+ * operating band is selected by the framework on those versions. No hidden
+ * fields or reflection are used.
  */
 internal object LongRangeRadioPolicy {
     fun canEnforceWifiDirect24Ghz(apiLevel: Int): Boolean = apiLevel >= 29
 
     fun isWifi24GhzFrequency(frequencyMhz: Int): Boolean =
         frequencyMhz in 2400..2500
+
+    /**
+     * Android 10+ can enforce the 2.4 GHz group band through the public API.
+     * On Android 8/9, preserve Wi-Fi Direct and accept the OS-selected channel
+     * (including an unknown frequency if the framework does not report one).
+     */
+    fun acceptsWifiDirectGroupFrequency(apiLevel: Int, frequencyMhz: Int?): Boolean =
+        if (canEnforceWifiDirect24Ghz(apiLevel)) {
+            frequencyMhz != null && isWifi24GhzFrequency(frequencyMhz)
+        } else {
+            apiLevel >= 26
+        }
 
     fun supportsBluetoothLeLongRange(
         apiLevel: Int,
