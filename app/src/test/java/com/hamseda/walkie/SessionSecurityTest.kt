@@ -23,6 +23,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -61,6 +63,116 @@ class SessionSecurityTest {
             SessionManager(scopeA, audioA), SessionManager(scopeB, audioB),
             audioA, audioB, ta, tb, scopeA, scopeB,
         )
+    }
+
+    @Test
+    fun `hs13 authenticated session frames are buffered during slow audio bringup`() {
+        val rig = newRig()
+        val playbackEntered = CountDownLatch(1)
+        val allowPlayback = CountDownLatch(1)
+        val profileDelivered = CountDownLatch(1)
+        rig.audioA.beforePlaybackStart = {
+            playbackEntered.countDown()
+            check(allowPlayback.await(10, TimeUnit.SECONDS)) {
+                "test did not release the simulated audio bring-up"
+            }
+        }
+        rig.a.messagingListener = SessionManager.MessagingFrameListener { type, plaintext ->
+            if (type == MessageType.PROFILE) profileDelivered.countDown()
+            plaintext.fill(0)
+        }
+
+        try {
+            rig.start()
+            rig.await("both endpoints awaiting SAS") {
+                rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                    rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+            }
+            rig.a.confirmSas(true)
+            rig.b.confirmSas(true)
+
+            assertTrue(
+                "A must enter audio bring-up before B sends its profile",
+                playbackEntered.await(5, TimeUnit.SECONDS),
+            )
+            rig.await("fast endpoint entered session") {
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+
+            val enqueueControl = SessionManager::class.java.getDeclaredMethod(
+                "enqueueControl",
+                java.lang.Byte.TYPE,
+                ByteArray::class.java,
+            ).apply { isAccessible = true }
+            // PROFILE plaintext length 61 is within the protocol's defined bounds.
+            enqueueControl.invoke(rig.b, MessageType.PROFILE, ByteArray(61))
+
+            assertEquals(SessionManager.Phase.ENTERING_SESSION, rig.a.phase.value)
+            assertEquals(null, rig.a.error.value)
+
+            allowPlayback.countDown()
+            assertTrue(
+                "queued PROFILE must be delivered after A enters IN_SESSION",
+                profileDelivered.await(5, TimeUnit.SECONDS),
+            )
+            rig.await("both endpoints entered session") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+            assertEquals(null, rig.a.error.value)
+        } finally {
+            allowPlayback.countDown()
+            rig.close()
+        }
+    }
+
+    @Test
+    fun `hs13 failed entry does not pin peer identity`() {
+        val rig = newRig()
+        val playbackEntered = CountDownLatch(1)
+        val allowPlayback = CountDownLatch(1)
+        rig.audioA.beforePlaybackStart = {
+            playbackEntered.countDown()
+            check(allowPlayback.await(10, TimeUnit.SECONDS)) {
+                "test did not release the simulated audio bring-up"
+            }
+        }
+
+        try {
+            rig.start()
+            rig.await("both endpoints awaiting SAS") {
+                rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                    rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+            }
+            rig.a.confirmSas(true)
+            rig.b.confirmSas(true)
+            assertTrue(playbackEntered.await(5, TimeUnit.SECONDS))
+            rig.await("fast endpoint entered session") {
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+
+            val enqueueControl = SessionManager::class.java.getDeclaredMethod(
+                "enqueueControl",
+                java.lang.Byte.TYPE,
+                ByteArray::class.java,
+            ).apply { isAccessible = true }
+            // An authenticated but malformed PROFILE must fail closed before TOFU is persisted.
+            enqueueControl.invoke(rig.b, MessageType.PROFILE, byteArrayOf(1))
+
+            assertEquals(SessionManager.Phase.ENTERING_SESSION, rig.a.phase.value)
+            allowPlayback.countDown()
+            rig.await("A rejects malformed buffered profile") {
+                rig.a.phase.value == SessionManager.Phase.IDLE &&
+                    rig.a.error.value == SessionManager.SessionError.PROTOCOL_ERROR
+            }
+            assertTrue(
+                "failed session entry must not persist the peer identity",
+                rig.a.peerIdentityStore.listTrustedPeers().isEmpty(),
+            )
+        } finally {
+            allowPlayback.countDown()
+            rig.close()
+        }
     }
 
     @Test
