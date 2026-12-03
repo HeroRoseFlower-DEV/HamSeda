@@ -12,7 +12,11 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ---
 
-## 1. Wi-Fi Direct — primary transport (ADOPTED)
+## 1. Wi-Fi Direct — primary transport, locked to 2.4 GHz (ADOPTED)
+
+- **Band policy:** `WifiP2pConfig.Builder.setGroupOperatingBand(GROUP_OWNER_BAND_2GHZ)` is applied to every outgoing group request. After group formation the app independently reads `WifiP2pGroup.frequency` and refuses the session unless it is verifiably within 2400–2500 MHz.
+- **Android 8/9:** Wi-Fi Direct is deliberately marked unavailable. The public band-selection API was added in API 29; hidden APIs/reflection are not used. Bluetooth remains available on API 26–28.
+- **No band selector:** the 2.4 GHz policy is fixed in code and is not user-configurable.
 
 - **API family:** `android.net.wifi.p2p.WifiP2pManager` (public Android Wi-Fi
   P2P / Wi-Fi Direct framework API).
@@ -65,7 +69,20 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ---
 
-## 2. Bluetooth Classic RFCOMM — fallback transport (ADOPTED)
+## 2. Bluetooth hybrid — LE Coded PHY + secure L2CAP CoC, with Classic fallback (ADOPTED)
+
+- **Preferred path (API 29+ when supported):** LE extended advertising and scanning are requested on `PHY_LE_CODED`; the app asks both controllers for LE Coded PHY with S=8 and logs the actual PHY callbacks. High advertising TX power and a short advertising interval are requested. These settings are requests only: Android documents that local/remote controllers and other applications can override the preferred PHY.
+- **Voice data path:** a short GATT control link publishes the dynamically allocated PSM, then the app opens Android's secure LE L2CAP Connection-oriented Channel (CoC). Android documents this socket as LE-only, authenticated and encrypted. The existing HamSeda ECDH/SAS/AES-GCM handshake remains in place above it; GATT characteristic data is not used as the voice stream.
+- **Compatibility:** Bluetooth Classic RFCOMM remains active as a parallel discovery/listen endpoint. A peer found on LE uses CoC; Classic-only peers use RFCOMM. Android 8/9 and radios without both Coded PHY and Extended Advertising retain the Classic path.
+- **Automatic fallback:** when the same peer was discovered over Classic and the LE CoC setup fails, the client retries that peer through RFCOMM instead of immediately ending the session.
+- **Scope:** this remains a single two-phone session. No mesh, relay, forwarding, or third-device routing is introduced.
+- **Sources:**
+  - https://developer.android.com/reference/android/bluetooth/BluetoothAdapter#isLeCodedPhySupported()
+  - https://developer.android.com/reference/android/bluetooth/BluetoothGatt#setPreferredPhy(int,int,int)
+  - https://developer.android.com/reference/android/bluetooth/BluetoothAdapter#listenUsingL2capChannel()
+  - https://developer.android.com/reference/android/bluetooth/BluetoothDevice#createL2capChannel(int)
+
+## 2a. Bluetooth Classic RFCOMM — compatibility fallback (ADOPTED)
 
 - **API family:** `android.bluetooth.*` Classic BR/EDR:
   `BluetoothAdapter.startDiscovery()` / `cancelDiscovery()` /
@@ -93,23 +110,20 @@ one-to-one push-to-talk, APK built by GitHub Actions.
   - https://developer.android.com/develop/connectivity/bluetooth
   - https://developer.android.com/develop/connectivity/bluetooth/bt-permissions
 
-### 2a. BLE advertising / GATT data channel (EVALUATED — not adopted)
+### 2b. GATT notifications for voice (NOT ADOPTED)
 
-- A BLE GATT channel was considered for discovery/wake-up signaling.
-- **Why not for voice:** GATT throughput/latency/MTU behavior is
-  unsuitable for a live encrypted voice stream without extensive
-  per-device proving (packetization, MTU negotiation, OEM quirks). No
-  proven benefit over RFCOMM for this product; adds a second permission
-  and lifecycle surface. Not implemented.
+- GATT is used only for the short PSM control exchange. Live audio does not
+  travel as notifications/characteristic fragments; the app uses L2CAP CoC
+  as a byte stream to avoid GATT MTU/notification pacing as the media path.
 
-### 2b. Bluetooth LE Audio (EVALUATED — not applicable)
+### 2c. Bluetooth LE Audio (EVALUATED — not applicable)
 
 - LE Audio is a *system audio profile family* (broadcast/unicast audio to
   headsets), not a generic bidirectional application socket. Android
   exposes no public API to stream app-defined encrypted frames between
   two app instances over LE Audio. Not a candidate; do not claim it.
 
-### 2c. Companion Device Manager (EVALUATED — not adopted)
+### 2d. Companion Device Manager (EVALUATED — not adopted)
 
 - `android.companion.CompanionDeviceManager` gives a system-mediated
   association/pairing UX.

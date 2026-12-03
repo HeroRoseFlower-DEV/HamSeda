@@ -12,6 +12,7 @@
     <string name="status_in_session">متصل — نشست امن برقرار است</string>
     <string name="transport_wifi_direct">وای‌فای دایرکت</string>
     <string name="transport_bluetooth">بلوتوث</string>
+    <string name="transport_bluetooth_le_long_range">بلوتوث کم‌مصرف با برد بلند</string>
     <string name="transport_auto">خودکار (توصیه‌شده)</string>
     <string name="no_peer_title">هنوز به کسی وصل نیستی</string>
     <string name="no_peer_hint">از بخش «یافتن هم‌صحبت» دستگاه نزدیک را پیدا و امن وصل شو.</string>

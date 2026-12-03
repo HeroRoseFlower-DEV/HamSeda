@@ -9,7 +9,7 @@ import java.io.Closeable
  *
  * Profile: 48 kHz mono PCM16, 20 ms frames, VOIP application, 32 kbps,
  * voice signal hint, full-band maximum bandwidth, constrained VBR, DTX,
- * and in-band FEC with a 10% expected-loss hint. DTX reduces payload bitrate
+ * and in-band FEC with a 15% expected-loss hint. DTX reduces payload bitrate
  * during silence; FEC is only used when the jitter buffer sees one missing frame
  * and the following packet actually contains LBRR redundancy. This also covers
  * deliberate application-level freshness drops on otherwise reliable transports.

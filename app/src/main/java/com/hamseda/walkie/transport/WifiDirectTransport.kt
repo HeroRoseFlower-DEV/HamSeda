@@ -195,6 +195,9 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override fun availability(): Availability {
+        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+            return Availability(false, false, "wifi_direct_24ghz_requires_android_10")
+        }
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
             return Availability(false, false, "wifi_direct_unsupported")
         }
@@ -213,6 +216,11 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // the top of this function; lint cannot follow the early return.
     @SuppressLint("MissingPermission")
     override suspend fun startDiscovery() {
+        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
         val scanAttempt = discoveryGeneration.incrementAndGet()
         _peers.value = emptyList()
         _error.value = null
@@ -366,6 +374,11 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // return.
     @SuppressLint("MissingPermission")
     override suspend fun connect(peer: PeerDevice) {
+        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
         // Discovery permission AND local-network access (API 37+) — the P2P
         // group socket is a local-network connection and would otherwise be
         // silently blocked on Android 17.
@@ -525,6 +538,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         if (Build.VERSION.SDK_INT >= 29) {
             val builder = WifiP2pConfig.Builder()
                 .setDeviceAddress(android.net.MacAddress.fromString(peer.id))
+                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
             if (Build.VERSION.SDK_INT >= 36) {
                 val pccSupported = try {
                     manager?.isPccModeSupported() == true
@@ -549,12 +563,9 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 groupOwnerIntent = 7
             }
         }
-        @Suppress("DEPRECATION")
-        return WifiP2pConfig().apply {
-            deviceAddress = peer.id
-            wps.setup = WpsInfo.PBC
-            groupOwnerIntent = 7
-        }
+        throw IllegalStateException(
+            "Wi-Fi Direct cannot guarantee the required 2.4 GHz-only band before Android 10",
+        )
     }
 
     private data class P2pConnectResult(
@@ -603,6 +614,11 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override suspend fun listen() {
+        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
+            _state.value = TransportState.UNAVAILABLE
+            return
+        }
         val missing = PermissionHelper.missingWifiDirectConnectPermissions(context)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
@@ -870,6 +886,49 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     /**
+     * Verifies the negotiated P2P group's actual frequency. The config requests
+     * 2.4 GHz, but the live group is checked independently before any TCP
+     * socket or audio session is started.
+     */
+    @SuppressLint("MissingPermission", "NewApi")
+    private suspend fun requestGroupFrequencySync(timeoutMs: Long = 4_000L): Int? {
+        val mgr = manager ?: return null
+        val ch = channel ?: return null
+        return try {
+            withTimeout(timeoutMs) {
+                val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                while (System.nanoTime() < deadline) {
+                    val result = CompletableDeferred<Int?>()
+                    try {
+                        mgr.requestGroupInfo(ch) { group ->
+                            val frequency = try { group?.frequency ?: 0 } catch (_: Exception) { 0 }
+                            result.complete(frequency.takeIf { it > 0 })
+                        }
+                    } catch (e: Exception) {
+                        result.complete(null)
+                    }
+                    val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L)
+                        .coerceAtLeast(1L)
+                    val frequency = try {
+                        withTimeout(minOf(1_000L, remainingMs)) { result.await() }
+                    } catch (_: TimeoutCancellationException) {
+                        null
+                    }
+                    if (frequency != null) return@withTimeout frequency
+                    delay(200L)
+                }
+                null
+            }
+        } catch (e: TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Synchronously queries the current P2P connection state. Returns null
      * when the query itself fails (missing permission, dead channel…).
      */
@@ -1009,6 +1068,27 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     _state.value != TransportState.CONNECTED
                 ) return@withLock
                 if (framed != null) return@withLock // already have a socket
+                val negotiatedFrequencyMhz = requestGroupFrequencySync()
+                if (expectedGeneration != operationGeneration.get()) return@withLock
+                if (negotiatedFrequencyMhz == null ||
+                    !LongRangeRadioPolicy.isWifi24GhzFrequency(negotiatedFrequencyMhz)
+                ) {
+                    listeningRequested = false
+                    p2pListenModeActive = false
+                    p2pDiscoveryActive = false
+                    operationGeneration.incrementAndGet()
+                    val cleanup = removeGroupAndAwait()
+                    val reason = if (negotiatedFrequencyMhz == null) {
+                        "could not verify the negotiated Wi-Fi Direct frequency; 2.4 GHz-only policy requires a verified group"
+                    } else {
+                        "Wi-Fi Direct negotiated ${negotiatedFrequencyMhz} MHz; only 2.4 GHz (2400–2500 MHz) is permitted"
+                    }
+                    AppLog.log(TAG, "$reason" + (cleanup?.let { "; group cleanup: $it" } ?: ""))
+                    _error.value = TransportError.Unsupported(reason)
+                    _state.value = TransportState.FAILED
+                    return@withLock
+                }
+                AppLog.log(TAG, "Wi-Fi Direct group frequency verified: ${negotiatedFrequencyMhz} MHz (2.4 GHz)")
                 // Connection-changed broadcasts may be duplicated while the
                 // group is forming. Do not cancel/restart an active TCP
                 // accept/connect job for the same group.
