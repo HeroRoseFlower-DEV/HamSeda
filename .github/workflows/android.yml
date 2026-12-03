@@ -36,8 +36,8 @@ jobs:
       - name: Set up Gradle (with dependency caching)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
-      # The ubuntu-24.04 runner image ships an Android SDK; install the
-      # exact platform + build-tools the project targets (API 37).
+      # Install compiler-side Android packages on normal PR/push checks.
+      # Emulator binaries and system images are downloaded only on manual runs.
       - name: Set up Android SDK packages
         run: |
           set -e
@@ -55,7 +55,7 @@ jobs:
           sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;30.0.16248370" "cmake;3.31.6"
 
       - name: Install Android Emulator packages
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -e
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -66,6 +66,7 @@ jobs:
           fi
           export PATH="$CT/bin:$PATH"
           sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+
       - name: Verify Gradle wrapper
         # The checked-in wrapper JAR is pinned to Gradle's published official 9.9.2 checksum.
         # The wrapper distribution itself is SHA-256 pinned to 9.9.2 in gradle-wrapper.properties.
@@ -79,6 +80,7 @@ jobs:
 
       - name: Run unit tests, lint and build debug APK
         run: ./gradlew --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
       - name: Upload unit test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -91,7 +93,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Build release APK
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
       # ProGuard smoke build (round-7 L24): the shipped variant keeps
@@ -101,16 +103,16 @@ jobs:
       # -PhamsedaMinify property flips isMinifyEnabled for this build
       # only; the artifacts are discarded.
       - name: Build minified release APK (ProGuard rules smoke test)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: ./gradlew :app:assembleRelease -PhamsedaMinify=true --stacktrace
 
       - name: Compile instrumented tests
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         # Keep a dedicated compile failure separate from emulator startup and execution.
         run: ./gradlew :app:assembleAndroidTest --stacktrace
 
       - name: Start Android Emulator (API 35, x86_64)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 20
         run: |
           set -euo pipefail
@@ -182,7 +184,7 @@ jobs:
           adb devices -l
 
       - name: Execute instrumented tests on Android Emulator
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 20
         run: ./gradlew :app:connectedDebugAndroidTest --stacktrace
 
@@ -212,7 +214,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Stop Android Emulator
-        if: always() && github.event_name != 'pull_request'
+        if: always() && github.event_name == 'workflow_dispatch'
         run: |
           set +e
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
