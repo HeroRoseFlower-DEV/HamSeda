@@ -113,9 +113,6 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" \
             "ndk;30.0.16248370" "cmake;3.31.6"
-            || sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" \
-              "ndk;30.0.16248370" "cmake;3.31.6"
-
       - name: Validate signing secrets
         shell: bash
         env:
@@ -137,7 +134,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          metadata="$(./gradlew -q printReleaseMetadata --no-daemon)"
+          metadata="$(./gradlew -q printReleaseMetadata)"
           IFS='|' read -r app_version app_code <<< "$metadata"
           tag_version="${GITHUB_REF_NAME#v}"
           if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
@@ -208,9 +205,9 @@ jobs:
           # tag itself never runs CI. Re-run unit tests, release lint, and
           # the consistency checks on the exact tagged source before
           # building the release artifacts.
-          ./gradlew :app:testDebugUnitTest :app:lintRelease --no-daemon --stacktrace
+          ./gradlew :app:testDebugUnitTest :app:lintRelease --stacktrace
           bash .github/scripts/verify-consistency.sh
-          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
 
       - name: Verify release signatures and generate checksums
         id: artifacts
