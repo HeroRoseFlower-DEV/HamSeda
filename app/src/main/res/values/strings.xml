@@ -7,6 +7,7 @@
     <string name="status_idle">Not ready</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_handshake">Establishing secure session…</string>
+    <string name="status_starting_audio">Preparing secure audio…</string>
     <string name="status_verifying">Verifying peer identity or waiting for security code confirmation</string>
     <string name="status_in_session">Connected — secure session active</string>
     <string name="transport_wifi_direct">Wi-Fi Direct</string>
@@ -162,6 +163,7 @@
     <string name="notif_connecting">Connecting…</string>
     <string name="notif_handshake">Establishing secure session…</string>
     <string name="notif_verify">Waiting for security code confirmation</string>
+    <string name="notif_starting_audio">Preparing secure audio…</string>
     <string name="notif_in_session">Secure session active</string>
     <string name="notif_active">HamSeda is active</string>
     <string name="notif_stop">Stop</string>
