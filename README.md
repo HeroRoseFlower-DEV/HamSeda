@@ -78,7 +78,7 @@
 | پروتکل ارتباطی سیم (`Protocol.VERSION`) | `5` |
 | نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
 | حداقل نسخهٔ Android (`minSdk`) | `26` |
-| Android Gradle Plugin | `9.3.3` |
+| Android Gradle Plugin | `9.5.2` |
 | Gradle Wrapper | `9.8.1` |
 
 فناوری‌های اصلی: Kotlin، Jetpack Compose، Android SDK، NDK/CMake و کتابخانهٔ بومی Opus. کتابخانه‌های بومی برای معماری‌های `arm64-v8a`، `armeabi-v7a`، `x86_64` و `x86` پیکربندی شده‌اند.
