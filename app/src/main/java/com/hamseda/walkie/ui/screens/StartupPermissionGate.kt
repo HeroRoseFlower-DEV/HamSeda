@@ -40,6 +40,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hamseda.walkie.R
+import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.util.PermissionHelper
 
 private data class PermissionStep(
@@ -157,7 +158,7 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = responsiveContentPadding(), vertical = 28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
