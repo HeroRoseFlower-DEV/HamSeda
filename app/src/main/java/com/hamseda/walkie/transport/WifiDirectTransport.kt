@@ -195,9 +195,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override fun availability(): Availability {
-        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
-            return Availability(false, false, "wifi_direct_24ghz_requires_android_10")
-        }
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
             return Availability(false, false, "wifi_direct_unsupported")
         }
@@ -216,11 +213,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // the top of this function; lint cannot follow the early return.
     @SuppressLint("MissingPermission")
     override suspend fun startDiscovery() {
-        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
-            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
-            _state.value = TransportState.UNAVAILABLE
-            return
-        }
         val scanAttempt = discoveryGeneration.incrementAndGet()
         _peers.value = emptyList()
         _error.value = null
@@ -374,11 +366,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // return.
     @SuppressLint("MissingPermission")
     override suspend fun connect(peer: PeerDevice) {
-        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
-            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
-            _state.value = TransportState.UNAVAILABLE
-            return
-        }
         // Discovery permission AND local-network access (API 37+) — the P2P
         // group socket is a local-network connection and would otherwise be
         // silently blocked on Android 17.
@@ -563,9 +550,22 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 groupOwnerIntent = 7
             }
         }
-        throw IllegalStateException(
-            "Wi-Fi Direct cannot guarantee the required 2.4 GHz-only band before Android 10",
+        // Android 8/9 expose the legacy WifiP2pConfig API but do not expose
+        // a public group-band selector. Keep Wi-Fi Direct available and let
+        // the framework choose a legal channel; the negotiated frequency is
+        // recorded after group formation. Do not use hidden APIs or reflection.
+        AppLog.log(
+            TAG,
+            "legacy Wi-Fi Direct config on API ${Build.VERSION.SDK_INT}; " +
+                "operating band is selected by Android (2.4 GHz cannot be forced)",
         )
+        return WifiP2pConfig().apply {
+            deviceAddress = peer.id
+            @Suppress("DEPRECATION")
+            wps.setup = WpsInfo.PBC
+            @Suppress("DEPRECATION")
+            groupOwnerIntent = 7
+        }
     }
 
     private data class P2pConnectResult(
@@ -614,11 +614,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override suspend fun listen() {
-        if (!LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
-            _error.value = TransportError.Unsupported("wifi_direct_24ghz_requires_android_10")
-            _state.value = TransportState.UNAVAILABLE
-            return
-        }
         val missing = PermissionHelper.missingWifiDirectConnectPermissions(context)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
@@ -1070,8 +1065,10 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 if (framed != null) return@withLock // already have a socket
                 val negotiatedFrequencyMhz = requestGroupFrequencySync()
                 if (expectedGeneration != operationGeneration.get()) return@withLock
-                if (negotiatedFrequencyMhz == null ||
-                    !LongRangeRadioPolicy.isWifi24GhzFrequency(negotiatedFrequencyMhz)
+                if (!LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(
+                        apiLevel = Build.VERSION.SDK_INT,
+                        frequencyMhz = negotiatedFrequencyMhz,
+                    )
                 ) {
                     listeningRequested = false
                     p2pListenModeActive = false
@@ -1079,16 +1076,25 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     operationGeneration.incrementAndGet()
                     val cleanup = removeGroupAndAwait()
                     val reason = if (negotiatedFrequencyMhz == null) {
-                        "could not verify the negotiated Wi-Fi Direct frequency; 2.4 GHz-only policy requires a verified group"
+                        "could not verify the negotiated Wi-Fi Direct frequency; Android 10+ requires a verified 2.4 GHz group"
                     } else {
-                        "Wi-Fi Direct negotiated ${negotiatedFrequencyMhz} MHz; only 2.4 GHz (2400–2500 MHz) is permitted"
+                        "Wi-Fi Direct negotiated ${negotiatedFrequencyMhz} MHz; Android 10+ permits only 2.4 GHz (2400–2500 MHz)"
                     }
                     AppLog.log(TAG, "$reason" + (cleanup?.let { "; group cleanup: $it" } ?: ""))
                     _error.value = TransportError.Unsupported(reason)
                     _state.value = TransportState.FAILED
                     return@withLock
                 }
-                AppLog.log(TAG, "Wi-Fi Direct group frequency verified: ${negotiatedFrequencyMhz} MHz (2.4 GHz)")
+                if (LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
+                    AppLog.log(TAG, "Wi-Fi Direct group frequency verified: ${negotiatedFrequencyMhz} MHz (2.4 GHz)")
+                } else {
+                    AppLog.log(
+                        TAG,
+                        "legacy Android Wi-Fi Direct group accepted; OS-selected frequency=" +
+                            "${negotiatedFrequencyMhz?.toString() ?: "unknown"} MHz; " +
+                            "the public API cannot force 2.4 GHz before Android 10",
+                    )
+                }
                 // Connection-changed broadcasts may be duplicated while the
                 // group is forming. Do not cancel/restart an active TCP
                 // accept/connect job for the same group.
