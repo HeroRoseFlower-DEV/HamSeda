@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
+import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.vm.PairingViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
@@ -68,6 +69,7 @@ fun PairingScreen(
     val peerConfirmed by vm.peerConfirmed.collectAsStateWithLifecycle()
     val peerFingerprint by vm.peerIdentityFingerprint.collectAsStateWithLifecycle()
     val peerTrusted by vm.peerIdentityTrusted.collectAsStateWithLifecycle()
+    val phase by deps.manager.phase.collectAsStateWithLifecycle()
 
     // Hide the one-time authentication string from screenshots and task snapshots.
     val context = LocalContext.current
@@ -150,7 +152,22 @@ fun PairingScreen(
                 )
                 Spacer(Modifier.height(16.dp))
             }
-            if (peerConfirmed) {
+            if (phase == SessionManager.Phase.ENTERING_SESSION) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.status_starting_audio),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            if (peerConfirmed && phase != SessionManager.Phase.ENTERING_SESSION) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
@@ -167,7 +184,7 @@ fun PairingScreen(
             }
             Button(
                 onClick = { vm.confirm(true) },
-                enabled = sasCode != null,
+                enabled = sasCode != null && phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             ) {
@@ -180,6 +197,7 @@ fun PairingScreen(
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
                 onClick = { vm.confirm(false) },
+                enabled = phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
