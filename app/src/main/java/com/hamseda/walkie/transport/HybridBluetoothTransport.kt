@@ -1,6 +1,7 @@
 package com.hamseda.walkie.transport
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import com.hamseda.walkie.util.AppLog
 import com.hamseda.walkie.proto.Protocol
 import kotlinx.coroutines.CoroutineScope
@@ -178,6 +179,7 @@ class HybridBluetoothTransport(context: Context) : Transport {
                 val outcome = withTimeoutOrNull(Protocol.CONNECT_TIMEOUT_MS.toLong() + 1_500L) {
                     leLongRange.state.first {
                         it == TransportState.CONNECTED ||
+                            it == TransportState.IDLE ||
                             it == TransportState.FAILED ||
                             it == TransportState.UNAVAILABLE
                     }
@@ -207,6 +209,8 @@ class HybridBluetoothTransport(context: Context) : Transport {
                 return
             }
             refreshChildState(child)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (connectionGeneration.get() != attempt) return
             waitingForLeFallback = false

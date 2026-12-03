@@ -68,7 +68,7 @@ import java.util.concurrent.atomic.AtomicReference
  * This transport is only enabled on API 29+ devices that report both Coded PHY
  * and Extended Advertising support. Bluetooth Classic remains the fallback.
  */
-@SuppressLint("NewApi")
+@SuppressLint("NewApi", "MissingPermission")
 class BluetoothLeLongRangeTransport(
     private val context: Context,
 ) : AbstractFramedStreamTransport(), Transport {
