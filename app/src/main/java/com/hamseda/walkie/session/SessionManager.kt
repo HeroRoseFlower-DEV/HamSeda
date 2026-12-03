@@ -902,11 +902,9 @@ class SessionManager(
         }
         selfSasConfirmed = true
         enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
-        // enterSession() blocks on native codec init and the AudioTrack HAL
-        // (50-500ms). It is fully serialized on sessionEntryLock and safe
-        // from any thread — the inbound SAS_CONFIRM reader already calls it
-        // off the main thread. Dispatch here too so this UI-tap handler
-        // never freezes; the HS-05 rollback still applies inside enterSession().
+        // maybeEnterSession() changes phase synchronously under the socket-reader
+        // lock, then dispatches blocking codec/AudioTrack initialization to the
+        // cleanup worker so this UI callback remains responsive.
         maybeEnterSession()
     }
 
@@ -1891,13 +1889,17 @@ class SessionManager(
 
     private fun maybeEnterSession() {
         if (!selfSasConfirmed || !_peerSasConfirmed.value) return
-        // Flip phase before returning to the socket reader, closing the window
-        // where a peer's PROFILE could arrive while we still claim to await SAS.
-        val shouldStart = synchronized(lifecycleLock) {
-            if (_phase.value == Phase.AWAITING_SAS_CONFIRM) {
-                _phase.value = Phase.ENTERING_SESSION
-                true
-            } else false
+        // Serialize the transition with onRawFrame(): the local SAS button and
+        // the socket reader may run concurrently on different dispatcher threads.
+        // Holding the frame lock ensures no frame can be dispatched using the old
+        // AWAITING_SAS_CONFIRM phase after this transition has been committed.
+        val shouldStart = synchronized(handshakeFrameLock) {
+            synchronized(lifecycleLock) {
+                if (_phase.value == Phase.AWAITING_SAS_CONFIRM) {
+                    _phase.value = Phase.ENTERING_SESSION
+                    true
+                } else false
+            }
         }
         if (shouldStart) {
             AppLog.log(TAG, "both SAS confirmations accepted; initializing audio devices")
