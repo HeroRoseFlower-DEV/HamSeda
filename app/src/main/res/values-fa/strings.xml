@@ -206,4 +206,15 @@
     <string name="profile_desc">نام و عکس شما هنگام اتصال، به‌صورت رمزنگاری‌شده برای همتا ارسال می‌شود و هیچ‌جا آپلود نمی‌شود.</string>
     <string name="profile_last_seen">آخرین بازدید %1$s</string>
     <string name="settings_profile_desc">نام و عکسی که با همتا به اشتراک گذاشته می‌شود</string>
+    <string name="connection_quality_title">کیفیت اتصال</string>
+    <string name="connection_quality_measuring">در حال اندازه‌گیری…</string>
+    <string name="connection_quality_excellent">عالی</string>
+    <string name="connection_quality_good">خوب</string>
+    <string name="connection_quality_fair">متوسط</string>
+    <string name="connection_quality_poor">ضعیف</string>
+    <string name="connection_latency">تأخیر رفت‌وبرگشت</string>
+    <string name="connection_jitter">نوسان دریافت صدا</string>
+    <string name="connection_value_ms">%1$s میلی‌ثانیه</string>
+    <string name="connection_metric_unavailable">—</string>
+    <string name="connection_auto_audio">نرخ بیت صدا و محافظت در برابر افت فریم‌ها به‌صورت خودکار تنظیم می‌شود.</string>
 </resources>
