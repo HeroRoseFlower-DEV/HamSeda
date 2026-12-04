@@ -2,6 +2,10 @@ package com.hamseda.walkie.data.msg
 
 import android.content.Context
 import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
@@ -13,15 +17,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * The v1 schema as Room itself generates it: the same entity classes the
- * app shipped in v1 (the v1→v2 migration only ADDS the `peers` table),
- * pinned at version 1. Building the fixture through this class means the
- * DDL, identity hash and `room_master_table` all come from Room's real
- * codegen — not from hand-written SQL "matching" it.
- */
+/** Frozen v1 entities: do not replace these with the current production entities. */
+@Entity(
+    tableName = "messages",
+    indices = [Index("peerId"), Index("senderSeq")],
+)
+data class V1MessageEntity(
+    @PrimaryKey val id: String,
+    val peerId: String,
+    val peerName: String,
+    val isFromMe: Boolean,
+    val senderSeq: Long,
+    val body: String,
+    val timestamp: Long,
+    val state: Int,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "outbox",
+    foreignKeys = [
+        ForeignKey(
+            entity = V1MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["msgId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class V1OutboxEntity(
+    @PrimaryKey val msgId: String,
+    val attempts: Int = 0,
+    val nextRetryAt: Long = 0L,
+)
+
+@Entity(tableName = "inbox")
+data class V1InboxEntity(
+    @PrimaryKey val msgId: String,
+    val seenAt: Long = System.currentTimeMillis(),
+)
+
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class],
+    entities = [V1MessageEntity::class, V1OutboxEntity::class, V1InboxEntity::class],
     version = 1,
     exportSchema = false,
 )
@@ -48,7 +85,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To2_viaRoomOpenPath_preservesDataAndCreatesPeersTable() = runTest {
+    fun migrate1To3_viaRoomOpenPath_preservesDataAndAddsAttachmentColumns() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -69,15 +106,14 @@ class MessageMigrationTest {
         }
         v1.close()
 
-        // Open the same file with the production database. This is the
-        // moment of truth: Room's onUpgrade runs MIGRATION_1_2 and then
-        // validates the migrated schema against v2's expected TableInfo
+        // Open the same file with the production database. Room applies both
+        // migrations and validates the final v3 schema against generated TableInfo
         // — a wrong peers table (or any drift) throws here, before the
         // assertions below ever run.
-        val v2 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
-            .addMigrations(MessageDatabase.MIGRATION_1_2)
+        val v3 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
+            .addMigrations(MessageDatabase.MIGRATION_1_2, MessageDatabase.MIGRATION_2_3)
             .build()
-        val dao = v2.messageDao()
+        val dao = v3.messageDao()
 
         // v1 message row survived with all columns intact.
         val conv = dao.observeConversation("peer1").first()
@@ -90,8 +126,11 @@ class MessageMigrationTest {
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
 
+        assertEquals(MessageKind.TEXT, m1.kind)
+        assertEquals(0L, m1.attachmentSize)
+        assertEquals(null, m1.attachmentPath)
         // peers table exists with the exact v2 columns.
-        v2.openHelper.writableDatabase
+        v3.openHelper.writableDatabase
             .query("PRAGMA table_info(`peers`)")
             .use { c ->
                 val cols = ArrayList<String>()
@@ -105,7 +144,16 @@ class MessageMigrationTest {
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = "Peer"))
         assertEquals("Peer", dao.getPeer("peer1")?.displayName)
 
-        v2.close()
+        v3.openHelper.writableDatabase.query("PRAGMA table_info(messages)").use { c ->
+            val cols = ArrayList<String>()
+            while (c.moveToNext()) cols.add(c.getString(1))
+            assertTrue(cols.containsAll(listOf(
+                "kind", "attachmentName", "attachmentMimeType", "attachmentSize",
+                "attachmentSha256", "attachmentPath",
+            )))
+        }
+
+        v3.close()
         context.deleteDatabase(TEST_DB)
     }
 }
