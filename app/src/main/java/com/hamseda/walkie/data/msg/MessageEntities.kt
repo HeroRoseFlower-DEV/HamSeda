@@ -1,5 +1,6 @@
 package com.hamseda.walkie.data.msg
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -47,10 +48,10 @@ data class MessageEntity(
     /** Local insert time; conversation ordering key. */
     val createdAt: Long = System.currentTimeMillis(),
     /** TEXT for normal messages; ATTACHMENT for a verified private file. */
-    val kind: Int = MessageKind.TEXT,
+    @ColumnInfo(defaultValue = "0") val kind: Int = MessageKind.TEXT,
     val attachmentName: String? = null,
     val attachmentMimeType: String? = null,
-    val attachmentSize: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val attachmentSize: Long = 0L,
     val attachmentSha256: ByteArray? = null,
     /** Local app-private path; never transmitted to the other device. */
     val attachmentPath: String? = null,
