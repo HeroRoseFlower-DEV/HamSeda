@@ -798,8 +798,13 @@ class MessagingEngine(
         // persisted item again; never allocate another file or duplicate row.
         val existing = dao.getMessage(metadata.msgId.toString())
         if (existing != null) {
-            if (existing.peerId == peerId && existing.kind == MessageKind.ATTACHMENT) {
+            // A duplicate UUID is ACKed only when it describes the exact same
+            // attachment already persisted. Conflicting metadata is never
+            // allowed to turn a different local row into a false delivery ACK.
+            if (matchesAttachment(existing, metadata, peerId)) {
                 queueMessageAck(peerId, metadata.msgId)
+            } else {
+                Log.w(TAG, "attachment UUID collision or metadata mismatch: ${metadata.msgId}")
             }
             return
         }
@@ -921,11 +926,17 @@ class MessagingEngine(
             attachmentSha256 = metadata.sha256,
             attachmentPath = finalFile.absolutePath,
         )
-        val inserted = dao.insertIncomingDedup(entity)
+        val inserted = try {
+            dao.insertIncomingDedup(entity)
+        } catch (error: Exception) {
+            attachmentStore.deletePartial(finalFile)
+            Log.w(TAG, "could not persist verified attachment row", error)
+            return
+        }
         if (!inserted) {
             attachmentStore.deletePartial(finalFile)
             val saved = dao.getMessage(metadata.msgId.toString())
-            if (saved?.peerId == peerId && saved.kind == MessageKind.ATTACHMENT) {
+            if (saved != null && matchesAttachment(saved, metadata, peerId)) {
                 queueMessageAck(peerId, metadata.msgId)
             }
             return
@@ -938,6 +949,20 @@ class MessagingEngine(
             maybeSendReadReceipt(metadata.msgId.toString(), peerId)
         }
     }
+
+    private fun matchesAttachment(
+        row: MessageEntity,
+        metadata: MessagingCodec.DecodedAttachmentMeta,
+        peerId: String,
+    ): Boolean =
+        row.peerId == peerId &&
+            row.kind == MessageKind.ATTACHMENT &&
+            row.senderSeq == metadata.senderSeq &&
+            row.timestamp == metadata.timestamp &&
+            row.attachmentName == metadata.fileName &&
+            row.attachmentMimeType == metadata.mimeType &&
+            row.attachmentSize == metadata.sizeBytes &&
+            row.attachmentSha256?.contentEquals(metadata.sha256) == true
 
     private fun queueMessageAck(peerId: String, messageId: UUID) {
         if (!ackChannel.trySend(peerId to messageId.toString()).isSuccess) {
