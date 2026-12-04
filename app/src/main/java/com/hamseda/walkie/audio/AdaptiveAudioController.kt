@@ -264,7 +264,7 @@ class AdaptiveAudioController(
         }
 
         return ConnectionQuality(
-            level = level,
+            level = qualityLevel,
             roundTripMs = rtt?.roundToInt(),
             jitterMs = jitter?.roundToInt(),
             bitrateBps = bitrateBps,
