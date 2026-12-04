@@ -34,11 +34,24 @@ Existing JVM tests continue to cover protocol/session state machines, replay/sec
 
 ## Acceptance criteria
 
-- [x] Workflow schedules emulator boot and `:app:connectedDebugAndroidTest` on every PR/push; confirm the latest run below.
-- [ ] Every connected instrumentation test passes.
+- [x] Workflow schedules emulator boot and `:app:connectedDebugAndroidTest` on every PR/push.
+- [x] Every connected instrumentation test passed in [run #518](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/runs/47385233692): 34 tests, 0 failures, 0 errors.
 - [x] Connected-test XML, logcat, emulator properties, and console logs are uploaded even when the test step fails.
 - [x] Emulator boot and connected-test failures fail the build; failed-run diagnostics are retained when available.
-- [ ] Physical-device tests remain separately tracked and are never auto-marked passed by emulator results.
+- [x] Physical-device tests remain separately tracked and are never auto-marked passed by emulator results.
+
+## Verified CI execution
+
+- Workflow run: [#518 — Build HamSeda APK](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/runs/47385233692)
+- Commit: `53f4634a4b64fef5878052266f4f1191f8f06aa3`
+- Unit tests, lint, debug APK build, and Android instrumentation compilation: **passed**.
+- API 35 Google APIs x86_64 emulator: booted successfully.
+- `:app:connectedDebugAndroidTest`: **34 test cases, 0 failures, 0 errors**.
+- Connected-test XML validation: passed; report XML existed and contained executed test cases.
+- Instrumented-test XML, logcat, emulator properties, and emulator console logs: uploaded as `HamSeda-instrumented-test-results`.
+- Debug APK: uploaded as `HamSeda-debug-apk`; all four JNI ABIs and 16 KiB ELF LOAD alignment checks passed.
+
+This evidence applies to the API 35 emulator and the exact commit above. It does not establish API 37 runtime permission behavior or any physical two-phone/radio behavior.
 
 ## Known limits
 
