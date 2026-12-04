@@ -15,7 +15,7 @@ enum class ConnectionQualityLevel {
 data class ConnectionQuality(
     val level: ConnectionQualityLevel = ConnectionQualityLevel.MEASURING,
     val roundTripMs: Int? = null,
-    /** RFC-style smoothed variation from receive cadence and RTT samples. */
+    /** Smoothed receive-cadence variation during continuous speech bursts. */
     val jitterMs: Int? = null,
     /** Current target for the local transmit encoder. Each phone adapts its own uplink. */
     val bitrateBps: Int = DEFAULT_BITRATE_BPS,
@@ -252,7 +252,7 @@ class AdaptiveAudioController(
             }
         }
 
-        val hasMeasurements = rtt != null || jitter != null || hasSendWindow || underrunsSinceWindow > 0
+        val hasMeasurements = rtt != null || linkVariationMs != null || hasSendWindow || underrunsSinceWindow > 0
         qualityLevel = when {
             !hasMeasurements -> ConnectionQualityLevel.MEASURING
             severe -> ConnectionQualityLevel.POOR
