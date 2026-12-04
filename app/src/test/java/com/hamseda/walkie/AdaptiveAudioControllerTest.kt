@@ -24,7 +24,7 @@ class AdaptiveAudioControllerTest {
     }
 
     @Test
-    fun `high measured RTT lowers transmit bitrate without inflating receive jitter buffer` {
+    fun `high measured RTT lowers transmit bitrate without inflating receive jitter buffer`() {
         val controller = AdaptiveAudioController()
 
         val result = controller.observeRoundTrip(700L)
