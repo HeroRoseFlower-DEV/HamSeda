@@ -441,6 +441,14 @@ class SessionHandshakeTest {
                 first.a.phase.value == SessionManager.Phase.IN_SESSION &&
                     first.b.phase.value == SessionManager.Phase.IN_SESSION
             }
+            // IN_SESSION is published just before the synchronous TOFU pin
+            // operation completes on each session-entry coroutine. Wait for
+            // the actual persisted trust bindings before asserting their bytes,
+            // rather than racing the state-flow observer against that operation.
+            first.await("both first-contact TOFU pins persisted") {
+                storeA.trustedPublicKey(storeB.localIdentityId()) != null &&
+                    storeB.trustedPublicKey(storeA.localIdentityId()) != null
+            }
             val keyB = storeB.localPublicKey()
             val keyA = storeA.localPublicKey()
             assertTrue(keyB.contentEquals(storeA.trustedPublicKey(storeB.localIdentityId())!!))
