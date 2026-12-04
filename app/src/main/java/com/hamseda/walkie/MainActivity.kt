@@ -239,8 +239,9 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
     // navigation, e.g. opening Settings during IN_SESSION must not bounce
     // back to HOME.
     val inChat = screen == Screen.MESSAGES || screen == Screen.CHAT
-    LaunchedEffect(phase, sasCode, peerIdentityTrusted, inChat, screen) {
-        if (screen == Screen.LOADING || screen == Screen.PROFILE_SETUP) return@LaunchedEffect
+    val isProfileGate = screen == Screen.LOADING || screen == Screen.PROFILE_SETUP
+    LaunchedEffect(phase, sasCode, peerIdentityTrusted, inChat, isProfileGate) {
+        if (isProfileGate) return@LaunchedEffect
         when (phase) {
             SessionManager.Phase.AWAITING_SAS_CONFIRM -> {
                 if (sasCode != null && !inChat) screen = Screen.PAIRING
