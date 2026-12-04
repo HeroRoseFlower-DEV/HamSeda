@@ -85,7 +85,7 @@ Before release, run these checks on two real phones:
 | Wi-Fi Direct and Bluetooth Classic | Attachments arrive byte-for-byte; audio/PTT remains responsive during transfer. |
 | 0-byte and >2 MiB source | Empty file rejected; oversized file rejected before outbox insertion. |
 | 1 byte, exactly 3,976 bytes, chunk boundary ±1, and 2 MiB | All allowed sizes arrive with correct digest. |
-| Disconnect mid-transfer | No incomplete message or ACK; reconnect resumes by replaying the same message ID. |
+| Disconnect mid-transfer | No incomplete message or ACK; reconnect restarts the full transfer from chunk zero using the same message ID. |
 | Kill receiver during transfer | Staging file is eventually pruned; retry recreates a valid receive. |
 | Drop/delay ACK after successful receive | Sender retries; receiver re-ACKs with one chat row and one file. |
 | Corrupt chunk / metadata length / hash | Transfer is rejected and no attachment message is acknowledged. |
