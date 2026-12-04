@@ -216,5 +216,6 @@
     <string name="connection_jitter">نوسان دریافت صدا</string>
     <string name="connection_value_ms">%1$s میلی‌ثانیه</string>
     <string name="connection_metric_unavailable">—</string>
-    <string name="connection_auto_audio">نرخ بیت صدا و محافظت در برابر افت فریم‌ها به‌صورت خودکار تنظیم می‌شود.</string>
+    <string name="connection_auto_audio">نرخ بیت و محافظت در برابر افت فریم‌های صدای Opus به‌صورت خودکار تنظیم می‌شود.</string>
+    <string name="connection_opus_required">بهینه‌سازی خودکار صدا هنگام انتخاب کدک Opus فعال است.</string>
 </resources>
