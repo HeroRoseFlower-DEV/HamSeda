@@ -90,10 +90,10 @@ class AttachmentCodecTest {
             MessagingCodec.decodeAttachmentChunk(badIndex)
         }
         val badCount = valid.copyOf().also {
-            it[16] = 0x7F
-            it[17] = 0xFF.toByte()
-            it[18] = 0xFF.toByte()
-            it[19] = 0xFF.toByte()
+            it[20] = 0x7F
+            it[21] = 0xFF.toByte()
+            it[22] = 0xFF.toByte()
+            it[23] = 0xFF.toByte()
         }
         assertThrows(MsgCodecException::class.java) {
             MessagingCodec.decodeAttachmentChunk(badCount)
