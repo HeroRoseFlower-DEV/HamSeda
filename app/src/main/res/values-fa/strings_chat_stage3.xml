@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msg_retry">ارسال دوباره</string>
+    <string name="msg_attach_file">پیوست فایل</string>
+    <string name="msg_attachment_too_large">حجم فایل از سقف ۲ مگابایت بیشتر است.</string>
+    <string name="msg_attachment_failed">آماده‌سازی فایل برای ارسال انجام نشد. دسترسی فایل را بررسی و دوباره تلاش کن.</string>
+    <string name="msg_retry_unavailable">این پیام دیگر قابل ارسال مجدد نیست. ممکن است فایل اصلی در گوشی موجود نباشد.</string>
+    <string name="msg_attachment_missing">این پیوست در این گوشی در دسترس نیست.</string>
+    <string name="msg_attachment_open_failed">برنامهٔ سازگاری برای باز کردن این پیوست پیدا نشد.</string>
+    <string name="msg_open_attachment">باز کردن پیوست</string>
+</resources>
