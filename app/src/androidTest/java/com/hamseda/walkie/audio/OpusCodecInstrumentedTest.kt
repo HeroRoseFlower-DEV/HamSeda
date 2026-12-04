@@ -104,6 +104,43 @@ class OpusCodecInstrumentedTest {
     }
 
     @Test
+    fun adaptiveNetworkProfileUpdatesTheLiveEncoderInPlace() {
+        OpusCodec().use { codec ->
+            val pcm = sineFrame()
+            try {
+                assertEquals(OpusCodec.DEFAULT_BITRATE_BPS, codec.currentBitrateBps)
+                assertTrue(codec.updateNetworkProfile(24_000, 22))
+                assertEquals(24_000, codec.currentBitrateBps)
+                assertEquals(22, codec.currentPacketLossPercent)
+
+                // The same encoder remains usable after the CTL update; the
+                // decoder must continue to consume ordinary 20 ms packets.
+                repeat(5) {
+                    val packet = codec.encode(pcm)
+                    try {
+                        val decoded = codec.decode(packet)
+                        assertEquals(AudioCodec.FRAME_SAMPLES, decoded.size)
+                        decoded.fill(0)
+                    } finally {
+                        packet.fill(0)
+                    }
+                }
+                assertTrue(codec.updateNetworkProfile(16_000, 35))
+                assertEquals(16_000, codec.currentBitrateBps)
+                assertEquals(35, codec.currentPacketLossPercent)
+                assertThrows(IllegalArgumentException::class.java) {
+                    codec.updateNetworkProfile(8_000, 20)
+                }
+                assertThrows(IllegalArgumentException::class.java) {
+                    codec.updateNetworkProfile(24_000, 101)
+                }
+            } finally {
+                pcm.fill(0)
+            }
+        }
+    }
+
+    @Test
     fun silenceResetAndInputValidationRemainStable() {
         OpusCodec().use { codec ->
             val silence = ShortArray(AudioCodec.FRAME_SAMPLES)
