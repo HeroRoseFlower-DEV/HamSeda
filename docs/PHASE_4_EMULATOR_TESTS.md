@@ -7,8 +7,8 @@ Execute Android instrumentation tests in GitHub Actions on an Android runtime. C
 ## CI implementation
 
 The `Build HamSeda APK` workflow executes this phase on **every pull request and push**
- (as well as manual runs); emulator installation and execution are not gated behind
- `workflow_dispatch`:
+(as well as manual runs); emulator installation and execution are not gated behind
+`workflow_dispatch`:
 
 1. Installs Android platform-tools, the emulator, and the API 35 Google APIs x86_64 system image.
 2. Creates a clean Pixel 2 AVD, starts it headlessly, and waits for `sys.boot_completed=1` with a bounded timeout.
