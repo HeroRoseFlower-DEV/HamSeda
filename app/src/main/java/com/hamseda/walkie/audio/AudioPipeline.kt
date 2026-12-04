@@ -14,6 +14,8 @@ interface AudioPipeline {
         fun onCaptureError(message: String)
         /** Playback can fail after a session has successfully started. */
         fun onPlaybackError(message: String)
+        /** Cumulative AudioTrack underruns since the active track was created. */
+        fun onPlaybackHealth(underruns: Int) {}
     }
 
     var pipelineListener: PipelineListener?
