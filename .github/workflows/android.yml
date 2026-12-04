@@ -36,8 +36,8 @@ jobs:
       - name: Set up Gradle (with dependency caching)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
-      # Install compiler-side Android packages on normal PR/push checks.
-      # Emulator binaries and system images are downloaded only on manual runs.
+      # Install compiler-side and emulator packages on every PR/push.
+      # Connected tests are a merge gate, not a workflow_dispatch-only smoke test.
       - name: Set up Android SDK packages
         run: |
           set -e
@@ -55,7 +55,6 @@ jobs:
           sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;30.0.16248370" "cmake;3.31.6"
 
       - name: Install Android Emulator packages
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -e
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -107,12 +106,10 @@ jobs:
         run: ./gradlew :app:assembleRelease -PhamsedaMinify=true --stacktrace
 
       - name: Compile instrumented tests
-        # Run the Android test-source compile on every PR/push. Emulator install
-        # and execution remain manual because this workflow has no physical radios.
+        # Keep test compilation separate from emulator boot and connected execution.
         run: ./gradlew :app:assembleAndroidTest --stacktrace
 
       - name: Start Android Emulator (API 35, x86_64)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 20
         run: |
           set -euo pipefail
@@ -184,12 +181,11 @@ jobs:
           adb devices -l
 
       - name: Execute instrumented tests on Android Emulator
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 20
         run: ./gradlew :app:connectedDebugAndroidTest --stacktrace
 
       - name: Capture emulator diagnostics
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() }}
         run: |
           set +e
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -201,7 +197,7 @@ jobs:
           fi
 
       - name: Upload instrumented test reports and emulator logs
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: HamSeda-instrumented-test-results
@@ -214,7 +210,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Stop Android Emulator
-        if: always() && github.event_name == 'workflow_dispatch'
+        if: always()
         run: |
           set +e
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
