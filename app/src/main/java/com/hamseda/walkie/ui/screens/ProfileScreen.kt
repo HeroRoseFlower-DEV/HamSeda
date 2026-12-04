@@ -77,6 +77,8 @@ fun ProfileScreen(
     deps: VmDeps,
     dark: Boolean,
     onBack: () -> Unit,
+    onboarding: Boolean = false,
+    onComplete: (() -> Unit)? = null,
     vm: ProfileViewModel = viewModel(factory = VmFactory(deps)),
 ) {
     val savedName by vm.profileName.collectAsStateWithLifecycle()
@@ -101,6 +103,9 @@ fun ProfileScreen(
     LaunchedEffect(savedName) {
         if (name == null && savedName.isNotEmpty()) name = savedName
     }
+    LaunchedEffect(savedName, onboarding) {
+        if (onboarding && savedName.isNotBlank()) onComplete?.invoke()
+    }
 
     // THE save path — both triggers (IME Done, Save button) go through here.
     // While the editor is unseeded (name == null: the stored name hasn't
@@ -109,7 +114,12 @@ fun ProfileScreen(
     // that simply hasn't arrived yet. A DELIBERATE clear still works:
     // once seeded, clearing the field produces "" (non-null), which saves.
     val saveName: () -> Unit = {
-        name?.let { vm.setName(it); savedFlash = true; savedFlashTick++ }
+        name?.let {
+            if (onboarding && it.isBlank()) return@let
+            vm.setName(it)
+            savedFlash = true
+            savedFlashTick++
+        }
     }
     LaunchedEffect(savedFlashTick) {
         if (savedFlashTick > 0) {
@@ -131,15 +141,19 @@ fun ProfileScreen(
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                            tint = if (dark) Color.White else Color(0xFF222222),
-                        )
+                    if (!onboarding) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
+                                tint = if (dark) Color.White else Color(0xFF222222),
+                            )
+                        }
                     }
                     Text(
-                        text = stringResource(R.string.profile_title),
+                        text = stringResource(
+                            if (onboarding) R.string.profile_setup_title else R.string.profile_title,
+                        ),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (dark) Color.White else Color(0xFF222222),
@@ -159,6 +173,23 @@ fun ProfileScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Spacer(Modifier.height(12.dp))
+
+            if (onboarding) {
+                Text(
+                    text = stringResource(R.string.profile_setup_heading),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = stringResource(R.string.profile_setup_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+            }
 
             // Avatar with camera badge.
             Box(contentAlignment = Alignment.BottomEnd) {
@@ -234,6 +265,7 @@ fun ProfileScreen(
 
             Button(
                 onClick = { saveName() },
+                enabled = !onboarding || !name.isNullOrBlank(),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -243,8 +275,11 @@ fun ProfileScreen(
                 Icon(Icons.Filled.Check, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
                 Text(
-                    text = if (savedFlash) stringResource(R.string.profile_saved)
-                    else stringResource(R.string.profile_save),
+                    text = when {
+                        savedFlash -> stringResource(R.string.profile_saved)
+                        onboarding -> stringResource(R.string.profile_setup_continue)
+                        else -> stringResource(R.string.profile_save)
+                    },
                     fontWeight = FontWeight.Bold,
                 )
             }

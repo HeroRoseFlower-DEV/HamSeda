@@ -71,13 +71,13 @@
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="settings_transport">Connection mode</string>
+    <string name="settings_transport">Connection quality and mode</string>
     <string name="transport_locked_hint">Connection mode cannot be changed during an active session.</string>
-    <string name="settings_codec">Audio codec</string>
-    <string name="codec_opus">Opus (default, high quality)</string>
-    <string name="codec_opus_desc">32 kbps target; 48 kHz mono voice audio.</string>
-    <string name="codec_pcm">Raw PCM (diagnostic)</string>
-    <string name="codec_pcm_desc">768 kbps; diagnostic mode for Wi-Fi Direct only.</string>
+    <string name="transport_auto_desc">HamSeda prefers direct Wi-Fi when it is available and uses Bluetooth when it is not.</string>
+    <string name="transport_wifi_direct_desc">A direct phone-to-phone link with more capacity for smooth voice.</string>
+    <string name="transport_bluetooth_desc">A compatible alternative when direct Wi-Fi is unavailable.</string>
+    <string name="settings_voice_quality">Voice quality</string>
+    <string name="settings_voice_quality_desc">HamSeda automatically uses its voice-optimized audio profile, reduces unnecessary silence data and can recover brief missing audio frames. No codec selection is needed. Actual range and clarity still depend on distance, obstacles and radio conditions.</string>
     <string name="settings_speakerphone">Speakerphone output</string>
     <string name="settings_vibration">Vibrate while transmitting</string>
     <string name="settings_theme">Theme</string>
@@ -206,4 +206,10 @@
     <string name="profile_desc">Your name and photo are sent encrypted to your peer when you connect. They are never uploaded anywhere.</string>
     <string name="profile_last_seen">Last seen %1$s</string>
     <string name="settings_profile_desc">Name and photo shared with your peer</string>
+    <string name="profile_setup_title">Welcome to HamSeda</string>
+    <string name="profile_setup_heading">Create your profile</string>
+    <string name="profile_setup_subtitle">Choose a display name so your peer knows who they are connecting with. You can also add a profile photo.</string>
+    <string name="profile_setup_continue">Enter HamSeda</string>
+    <string name="home_intro_title">Direct, simple and private</string>
+    <string name="home_intro_body">Find a nearby phone and start a secure one-to-one connection.</string>
 </resources>

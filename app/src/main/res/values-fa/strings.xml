@@ -71,13 +71,13 @@
 
     <!-- Settings -->
     <string name="settings_title">تنظیمات</string>
-    <string name="settings_transport">حالت اتصال</string>
-    <string name="transport_locked_hint">در زمان فعال بودن نشست، حالت اتصال قابل تغییر نیست.</string>
-    <string name="settings_codec">کدک صوتی</string>
-    <string name="codec_opus">اپوس (پیش‌فرض، کیفیت بالا)</string>
-    <string name="codec_opus_desc">نرخ هدف ۳۲ کیلوبیت‌برثانیه؛ صدای ۴۸ کیلوهرتز تک‌کاناله.</string>
-    <string name="codec_pcm">PCM خام (تشخیصی)</string>
-    <string name="codec_pcm_desc">۷۶۸ کیلوبیت‌برثانیه؛ فقط برای آزمایش روی وای‌فای دایرکت.</string>
+    <string name="settings_transport">کیفیت و روش ارتباط</string>
+    <string name="transport_locked_hint">در زمان فعال بودن ارتباط، روش اتصال قابل تغییر نیست.</string>
+    <string name="transport_auto_desc">هم‌صدا در صورت فعال و در دسترس بودن وای‌فای، اتصال مستقیم را ترجیح می‌دهد و در نبود آن از بلوتوث استفاده می‌کند.</string>
+    <string name="transport_wifi_direct_desc">اتصال مستقیم بین دو گوشی با ظرفیت بیشتر برای انتقال روان صدا.</string>
+    <string name="transport_bluetooth_desc">گزینه‌ای سازگار برای زمانی که اتصال مستقیم وای‌فای در دسترس نیست.</string>
+    <string name="settings_voice_quality">کیفیت صدا</string>
+    <string name="settings_voice_quality_desc">هم‌صدا به‌صورت خودکار از تنظیمات بهینهٔ گفتار استفاده می‌کند، داده‌های سکوت را کاهش می‌دهد و می‌تواند بخشی از فریم‌های صوتیِ کوتاه‌مدتِ ازدست‌رفته را بازیابی کند. نیازی به انتخاب کدک نیست. برد و شفافیت واقعی همچنان به فاصله، موانع و وضعیت امواج رادیویی بستگی دارد.</string>
     <string name="settings_speakerphone">پخش از بلندگو</string>
     <string name="settings_vibration">لرزش هنگام ارسال</string>
     <string name="settings_theme">پوسته</string>
@@ -206,4 +206,10 @@
     <string name="profile_desc">نام و عکس شما هنگام اتصال، به‌صورت رمزنگاری‌شده برای همتا ارسال می‌شود و هیچ‌جا آپلود نمی‌شود.</string>
     <string name="profile_last_seen">آخرین بازدید %1$s</string>
     <string name="settings_profile_desc">نام و عکسی که با همتا به اشتراک گذاشته می‌شود</string>
+    <string name="profile_setup_title">به هم‌صدا خوش آمدی</string>
+    <string name="profile_setup_heading">پروفایل خودت را بساز</string>
+    <string name="profile_setup_subtitle">یک نام نمایشی انتخاب کن تا هم‌صحبتت بداند با چه کسی در ارتباط است. تصویر دلخواهت را هم می‌توانی اضافه کنی.</string>
+    <string name="profile_setup_continue">ورود به هم‌صدا</string>
+    <string name="home_intro_title">ارتباط مستقیم، ساده و خصوصی</string>
+    <string name="home_intro_body">برای شروع، گوشی نزدیکت را پیدا کن و یک ارتباط امن دو نفره بساز.</string>
 </resources>
