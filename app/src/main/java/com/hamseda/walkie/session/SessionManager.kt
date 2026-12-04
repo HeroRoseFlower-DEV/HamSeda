@@ -656,7 +656,12 @@ class SessionManager(
         if (_phase.value != Phase.IN_SESSION) return
         val encoder = txCodec as? OpusCodec
         val adaptiveApplied = if (encoder != null) {
-            val applied = try {
+            // Profile observations may arrive at 50 Hz. The active encoder is
+            // also used on the capture thread, so skip JNI and its codec lock
+            // completely unless a real control value changed.
+            val alreadyApplied = encoder.currentBitrateBps == profile.bitrateBps &&
+                encoder.currentPacketLossPercent == profile.expectedPacketLossPercent
+            val applied = alreadyApplied || try {
                 encoder.updateNetworkProfile(
                     bitrateBps = profile.bitrateBps,
                     expectedPacketLossPercent = profile.expectedPacketLossPercent,
