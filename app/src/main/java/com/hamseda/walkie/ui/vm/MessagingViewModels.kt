@@ -4,10 +4,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.hamseda.walkie.data.AttachmentStore
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.messaging.MessagingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOn
@@ -36,9 +38,24 @@ class ChatViewModel(
 ) : ViewModel() {
     private val engine: MessagingEngine = deps.messaging
 
-    val messages: StateFlow<List<MessagingEngine.MessageView>> =
-        engine.observeMessages(peerId)
+    private val recentMessages: StateFlow<List<MessagingEngine.MessageView>> =
+        engine.observeMessages(peerId, PAGE_SIZE)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val olderMessages = MutableStateFlow<List<MessagingEngine.MessageView>>(emptyList())
+    private val _loadingOlder = MutableStateFlow(false)
+    val loadingOlder: StateFlow<Boolean> = _loadingOlder
+    private val _hasMoreOlder = MutableStateFlow(true)
+    val hasMoreOlder: StateFlow<Boolean> = _hasMoreOlder
+
+    /** Chronological merged history; only the newest 50 rows stay live-observed in Room. */
+    val messages: StateFlow<List<MessagingEngine.MessageView>> =
+        combine(recentMessages, olderMessages) { recent, older ->
+            (older + recent)
+                .distinctBy { it.id }
+                .sortedWith(compareBy<MessagingEngine.MessageView> { it.createdAt }.thenBy { it.id })
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val peerTyping: StateFlow<Boolean> = engine.peerTyping
     val online: StateFlow<Boolean> = engine.online
 
@@ -60,9 +77,52 @@ class ChatViewModel(
         engine.observePeerProfile(peerId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    enum class ActionError { ATTACHMENT_TOO_LARGE, ATTACHMENT_FAILED, RETRY_UNAVAILABLE }
+    private val _actionError = MutableStateFlow<ActionError?>(null)
+    val actionError: StateFlow<ActionError?> = _actionError
+
     init {
         engine.setActivePeer(peerId)
         viewModelScope.launch { engine.markReadVisible(peerId) }
+        // Decide whether older history exists once, from the first Room page.
+        viewModelScope.launch {
+            recentMessages.collect { rows ->
+                if (!_pagingInitialized && rows.isNotEmpty()) {
+                    _pagingInitialized = true
+                    _hasMoreOlder.value = rows.size == PAGE_SIZE
+                } else if (!_pagingInitialized && rows.isEmpty()) {
+                    _pagingInitialized = true
+                    _hasMoreOlder.value = false
+                }
+            }
+        }
+    }
+
+    private var _pagingInitialized = false
+
+    /** Requests one older keyset page when the user reaches the top of loaded history. */
+    fun loadOlderMessages() {
+        if (_loadingOlder.value || !_hasMoreOlder.value) return
+        val cursor = messages.value.firstOrNull() ?: return
+        _loadingOlder.value = true
+        viewModelScope.launch {
+            try {
+                val page = engine.loadOlderMessages(
+                    peerId = peerId,
+                    beforeCreatedAt = cursor.createdAt,
+                    beforeId = cursor.id,
+                    limit = PAGE_SIZE,
+                )
+                if (page.size < PAGE_SIZE) _hasMoreOlder.value = false
+                if (page.isNotEmpty()) {
+                    olderMessages.value = (page + olderMessages.value).distinctBy { it.id }
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "older message page failed", error)
+            } finally {
+                _loadingOlder.value = false
+            }
+        }
     }
 
     fun send(text: String) {
@@ -72,22 +132,43 @@ class ChatViewModel(
         }
     }
 
+    fun sendAttachment(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                engine.sendAttachment(peerId, uri)
+            } catch (error: AttachmentStore.TooLargeException) {
+                _actionError.value = ActionError.ATTACHMENT_TOO_LARGE
+                android.util.Log.w("ChatViewModel", "attachment exceeds size limit", error)
+            } catch (error: Exception) {
+                _actionError.value = ActionError.ATTACHMENT_FAILED
+                android.util.Log.w("ChatViewModel", "attachment send failed", error)
+            }
+        }
+    }
+
+    fun retry(messageId: String) {
+        viewModelScope.launch {
+            try {
+                if (!engine.retryFailedMessage(peerId, messageId)) {
+                    _actionError.value = ActionError.RETRY_UNAVAILABLE
+                }
+            } catch (error: Exception) {
+                _actionError.value = ActionError.RETRY_UNAVAILABLE
+                android.util.Log.w("ChatViewModel", "message retry failed", error)
+            }
+        }
+    }
+
+    fun clearActionError() {
+        _actionError.value = null
+    }
+
     fun onTyping(typing: Boolean) = engine.setTyping(typing)
 
-    /**
-     * Marks this chat as the visible one. Called from the screen's
-     * DisposableEffect on entering composition — init runs only on first VM
-     * creation, but the effect re-runs every time a cached VM is re-shown.
-     */
     fun activate() = engine.setActivePeer(peerId)
 
-    /**
-     * Clears the visible-chat marker. Called from the screen's
-     * DisposableEffect on leaving composition; onCleared stays as backstop.
-     */
     fun clearActivePeer() = engine.setActivePeer(null)
 
-    /** Re-marks read when new messages arrive while the thread is open. */
     fun onMessagesVisible() {
         viewModelScope.launch { engine.markReadVisible(peerId) }
     }
@@ -96,8 +177,11 @@ class ChatViewModel(
         engine.setActivePeer(null)
         super.onCleared()
     }
-}
 
+    companion object {
+        private const val PAGE_SIZE = 50
+    }
+}
 /** Factory for the chat thread ViewModel, which needs a peerId. */
 class ChatVmFactory(
     private val deps: VmDeps,
