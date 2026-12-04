@@ -68,7 +68,7 @@ object TelegramColors {
     val OutTimeTextLight = Color(0xFF628C70)       // chat_outTimeText
     val TickSentLight = Color(0xFF628C70)          // chat_outSentCheck
     val TickReadLight = Color(0xFF0E7C7B)          // blue read check (Blue theme)
-    val DatePillBgLight = Color(0x80000000)        // dark translucent service pill
+    val DatePillBgLight = Color(0xCC16233D)        // dark translucent service pill
     val DatePillTextLight = Color(0xFFFFFFFF)      // chat_serviceText, 14sp
     val InputBarLight = Color(0xFFFFFFFF)          // chat_messagePanelBackground
     val InputTextLight = Color(0xFF000000)         // chat_messagePanelText

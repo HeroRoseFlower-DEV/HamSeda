@@ -78,9 +78,9 @@ fun TelegramBubble(
     // chat_inBubbleShadow / chat_outBubbleShadow, drawn at low alpha.
     val shadow = when {
         isFromMe && dark -> Color(0x32000000)
-        isFromMe -> Color(0xFF1E750C)
+        isFromMe -> Color(0xFF0E7C7B)
         dark -> Color(0x32000000)
-        else -> Color(0xFF1D3753)
+        else -> Color(0xFF16233D)
     }
 
     // Telegram never flips message sides with layout direction: outgoing is
@@ -163,7 +163,7 @@ fun TelegramBubble(
 
 private fun DrawScope.drawBubbleWithShadow(path: Path, bg: Color, shadow: Color) {
     translate(left = 0f, top = 1.dp.toPx()) {
-        drawPath(path, shadow.copy(alpha = 0.18f))
+        drawPath(path, shadow.copy(alpha = 0.11f))
     }
     drawPath(path, bg)
 }

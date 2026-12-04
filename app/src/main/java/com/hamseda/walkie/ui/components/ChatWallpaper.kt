@@ -26,8 +26,8 @@ import kotlin.random.Random
 @Composable
 fun ChatWallpaper(dark: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
-        val ink = (if (dark) Color.White else Color.Black)
-            .copy(alpha = if (dark) 0.055f else 0.05f)
+        val ink = (if (dark) Color.White else Color(0xFF0E7C7B))
+            .copy(alpha = if (dark) 0.055f else 0.06f)
         // Fresh deterministic sequence on every draw: same shapes, every frame.
         val rng = Random(0x2A4D2048L)
         val stroke = 1.6f.dp.toPx()
