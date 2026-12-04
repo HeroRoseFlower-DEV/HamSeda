@@ -43,9 +43,9 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateEncoder(
     const int vbr_constraint_result = opus_encoder_ctl(encoder, OPUS_SET_VBR_CONSTRAINT(1));
     // DTX reduces bitrate during silence while retaining 20 ms cadence.
     const int dtx_result = opus_encoder_ctl(encoder, OPUS_SET_DTX(1));
-    // A conservative 15% expected-loss hint encourages SILK/LBRR redundancy
-    // for links under radio stress. The receiver consumes it only for a
-    // single missing audio frame; the configured bitrate target remains fixed.
+    // A conservative initial 15% expected-loss hint encourages SILK/LBRR
+    // redundancy under radio stress. The active encoder may be retuned in
+    // place by the session controller; FEC is consumed only for a single gap.
     const int fec_result = opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1));
     const int packet_loss_result = opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(15));
     const int max_bandwidth_result =
