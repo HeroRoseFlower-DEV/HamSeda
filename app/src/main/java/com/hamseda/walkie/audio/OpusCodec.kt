@@ -39,7 +39,7 @@ class OpusCodec(
     private val selectedEncoderComplexity = recommendedEncoderComplexity(Build.VERSION.SDK_INT)
     @Volatile var currentBitrateBps: Int = bitrateBps
         private set
-    @Volatile var currentPacketLossPercent: Int = DEFAULT_PACKET_LOSS_PERCENT
+    @Volatile var currentPacketLossPercent: Int = ConnectionQuality.DEFAULT_PACKET_LOSS_PERCENT
         private set
 
     /** Actual encoder complexity selected for this Android API level (4 on API 26–28, 8 otherwise). */
@@ -182,7 +182,7 @@ class OpusCodec(
                 encoderHandle = newEncoder
                 decoderHandle = newDecoder
                 currentBitrateBps = bitrateBps
-                currentPacketLossPercent = DEFAULT_PACKET_LOSS_PERCENT
+                currentPacketLossPercent = ConnectionQuality.DEFAULT_PACKET_LOSS_PERCENT
             } catch (error: Throwable) {
                 native.destroyDecoder(newDecoder)
                 native.destroyEncoder(newEncoder)
