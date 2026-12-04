@@ -49,7 +49,7 @@ fun AttachmentMessageCard(
         modifier = Modifier.width(260.dp),
         shape = RoundedCornerShape(16.dp),
         color = background,
-        shadowElevation = 1.dp,
+        tonalElevation = 1.dp,
     ) {
         Row(
             modifier = Modifier
