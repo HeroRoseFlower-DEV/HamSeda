@@ -42,3 +42,15 @@ Opus is subject to the royalty-free patent licenses specified at:
 - Xiph.Org Foundation: https://datatracker.ietf.org/ipr/1524/
 - Microsoft Corporation: https://datatracker.ietf.org/ipr/1914/
 - Broadcom Corporation: https://datatracker.ietf.org/ipr/1526/
+
+## Vazirmatn
+
+- Project: https://github.com/rastikerdar/vazirmatn
+- Google Fonts family metadata (version 16): https://fonts.google.com/specimen/Vazirmatn
+- Copyright 2015 The Vazirmatn Project Authors.
+- License: SIL Open Font License 1.1; the full license is included in
+  `app/src/main/assets/fonts/vazirmatn/OFL.txt`.
+
+The app packages the regular and bold TTF files locally. The Gradle build
+fetches the upstream Google Fonts files and places them in generated Android
+font resources; no network request for fonts is made at app runtime.
