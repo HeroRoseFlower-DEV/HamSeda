@@ -661,45 +661,45 @@ class SessionManager(
             // holding the publisher lock so an older delayed callback cannot
             // overwrite a newer, more conservative profile.
             val profile = adaptiveAudio.snapshot()
-        val encoder = txCodec as? OpusCodec
-        val adaptiveApplied = if (encoder != null) {
-            // Profile observations may arrive at 50 Hz. The active encoder is
-            // also used on the capture thread, so skip JNI and its codec lock
-            // completely unless a real control value changed.
-            val alreadyApplied = encoder.currentBitrateBps == profile.bitrateBps &&
-                encoder.currentPacketLossPercent == profile.expectedPacketLossPercent
-            val applied = alreadyApplied || try {
-                encoder.updateNetworkProfile(
-                    bitrateBps = profile.bitrateBps,
-                    expectedPacketLossPercent = profile.expectedPacketLossPercent,
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "adaptive Opus profile update failed: ${e.javaClass.simpleName}")
-                false
-            }
-            if (!applied && _connectionQuality.value.adaptiveEnabled) {
-                AppLog.log(TAG, "adaptive Opus profile could not be applied to the active encoder")
-            }
-            applied
-        } else false
-        val displayProfile = profile.copy(adaptiveEnabled = adaptiveApplied)
-        jitter.updateNetworkTuning(
-            targetFrames = profile.jitterTargetFrames,
-            maxWaitMs = profile.jitterWaitMs,
-        )
+            val encoder = txCodec as? OpusCodec
+            val adaptiveApplied = if (encoder != null) {
+                // Profile observations may arrive at 50 Hz. The active encoder is
+                // also used on the capture thread, so skip JNI and its codec lock
+                // completely unless a real control value changed.
+                val alreadyApplied = encoder.currentBitrateBps == profile.bitrateBps &&
+                    encoder.currentPacketLossPercent == profile.expectedPacketLossPercent
+                val applied = alreadyApplied || try {
+                    encoder.updateNetworkProfile(
+                        bitrateBps = profile.bitrateBps,
+                        expectedPacketLossPercent = profile.expectedPacketLossPercent,
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "adaptive Opus profile update failed: ${e.javaClass.simpleName}")
+                    false
+                }
+                if (!applied && _connectionQuality.value.adaptiveEnabled) {
+                    AppLog.log(TAG, "adaptive Opus profile could not be applied to the active encoder")
+                }
+                applied
+            } else false
+            val displayProfile = profile.copy(adaptiveEnabled = adaptiveApplied)
+            jitter.updateNetworkTuning(
+                targetFrames = profile.jitterTargetFrames,
+                maxWaitMs = profile.jitterWaitMs,
+            )
 
-        val previous = _connectionQuality.value
-        val materialChange = previous.level != displayProfile.level ||
-            previous.bitrateBps != displayProfile.bitrateBps ||
-            previous.expectedPacketLossPercent != displayProfile.expectedPacketLossPercent ||
-            previous.jitterTargetFrames != displayProfile.jitterTargetFrames ||
-            previous.jitterWaitMs != displayProfile.jitterWaitMs ||
-            previous.adaptiveEnabled != displayProfile.adaptiveEnabled
-        val now = elapsedClock()
-        if (materialChange || now - lastQualityUiPublishAtMs >= QUALITY_UI_UPDATE_INTERVAL_MS) {
-            _connectionQuality.value = displayProfile
-            lastQualityUiPublishAtMs = now
-        }
+            val previous = _connectionQuality.value
+            val materialChange = previous.level != displayProfile.level ||
+                previous.bitrateBps != displayProfile.bitrateBps ||
+                previous.expectedPacketLossPercent != displayProfile.expectedPacketLossPercent ||
+                previous.jitterTargetFrames != displayProfile.jitterTargetFrames ||
+                previous.jitterWaitMs != displayProfile.jitterWaitMs ||
+                previous.adaptiveEnabled != displayProfile.adaptiveEnabled
+            val now = elapsedClock()
+            if (materialChange || now - lastQualityUiPublishAtMs >= QUALITY_UI_UPDATE_INTERVAL_MS) {
+                _connectionQuality.value = displayProfile
+                lastQualityUiPublishAtMs = now
+            }
         }
     }
 
