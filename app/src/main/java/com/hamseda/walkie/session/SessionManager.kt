@@ -668,20 +668,22 @@ class SessionManager(
                 AppLog.log(TAG, "adaptive Opus profile could not be applied to the active encoder")
             }
         }
+        val displayProfile = profile.copy(adaptiveEnabled = encoder != null)
         jitter.updateNetworkTuning(
             targetFrames = profile.jitterTargetFrames,
             maxWaitMs = profile.jitterWaitMs,
         )
 
         val previous = _connectionQuality.value
-        val materialChange = previous.level != profile.level ||
-            previous.bitrateBps != profile.bitrateBps ||
-            previous.expectedPacketLossPercent != profile.expectedPacketLossPercent ||
-            previous.jitterTargetFrames != profile.jitterTargetFrames ||
-            previous.jitterWaitMs != profile.jitterWaitMs
+        val materialChange = previous.level != displayProfile.level ||
+            previous.bitrateBps != displayProfile.bitrateBps ||
+            previous.expectedPacketLossPercent != displayProfile.expectedPacketLossPercent ||
+            previous.jitterTargetFrames != displayProfile.jitterTargetFrames ||
+            previous.jitterWaitMs != displayProfile.jitterWaitMs ||
+            previous.adaptiveEnabled != displayProfile.adaptiveEnabled
         val now = elapsedClock()
         if (materialChange || now - lastQualityUiPublishAtMs >= QUALITY_UI_UPDATE_INTERVAL_MS) {
-            _connectionQuality.value = profile
+            _connectionQuality.value = displayProfile
             lastQualityUiPublishAtMs = now
         }
     }
@@ -1093,7 +1095,7 @@ class SessionManager(
             // hs.wipe() inside wipeSecrets() already reset all handshake flags
             // (sent markers, hello/codec state); do not duplicate them here.
             wipeSecrets()
-            _connectionQuality.value = adaptiveAudio.reset()
+            _connectionQuality.value = adaptiveAudio.reset().copy(adaptiveEnabled = false)
             lastAdaptiveDropCount = outboundQueue.droppedAudioFrames
             lastQualityUiPublishAtMs = 0L
         }
@@ -2088,7 +2090,7 @@ class SessionManager(
         pendingPingSentAtNanos = 0L
         lastQualityUiPublishAtMs = 0L
         val initialAdaptiveProfile = adaptiveAudio.reset()
-        _connectionQuality.value = initialAdaptiveProfile
+        _connectionQuality.value = initialAdaptiveProfile.copy(adaptiveEnabled = txCodec is OpusCodec)
         jitter.updateNetworkTuning(
             initialAdaptiveProfile.jitterTargetFrames,
             initialAdaptiveProfile.jitterWaitMs,
@@ -2570,7 +2572,7 @@ class SessionManager(
         if (underruns > lastReportedPlaybackUnderruns) {
             lastReportedPlaybackUnderruns = underruns
         }
-        if (delta > 0) {
+        if (delta > 0 && _phase.value == Phase.IN_SESSION) {
             publishAdaptiveQuality(adaptiveAudio.observePlaybackUnderruns(delta))
         }
     }
