@@ -156,7 +156,13 @@ class AdaptiveAudioControllerTest {
         assertEquals(32, degraded.bitrateKbps)
 
         clock.now += 6_000
-        repeat(4) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
+        var arrivalNanos = 1_000_000_000L
+        repeat(4) {
+            repeat(50) {
+                arrivalNanos += 20_000_000L
+                controller.observeAudioArrival(arrivalNanos)
+            }
+        }
         val recovered = controller.snapshot()
         assertEquals(3, recovered.jitterTargetFrames)
         assertEquals(40L, recovered.jitterWaitMs)
