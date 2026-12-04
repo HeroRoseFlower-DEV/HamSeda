@@ -1,6 +1,8 @@
 package com.hamseda.walkie.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +30,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -49,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +90,7 @@ import java.util.Locale
  * in-bubble time + vector ticks, 14sp date pills, exact color tokens.
  * Fully RTL, dark-mode aware.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     deps: VmDeps,
@@ -120,6 +129,16 @@ fun ChatScreen(
     // Dark choice on a light-system phone (or vice versa) must theme this
     // screen like every other.
     val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    val replyMessage = messages.firstOrNull { it.id == replyToId }
+    val visibleMessages = remember(messages, searchQuery) {
+        if (searchQuery.isBlank()) messages
+        else messages.filter { it.body.contains(searchQuery, ignoreCase = true) }
+    }
 
     val displayName = peerProfile?.displayName?.takeIf { it.isNotEmpty() } ?: peerName
 
@@ -152,6 +171,10 @@ fun ChatScreen(
                 onBack = onBack,
                 dark = dark,
                 backgroundColor = headerBg,
+                onSearch = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) searchQuery = ""
+                },
             )
         },
         containerColor = chatBg,
@@ -185,11 +208,37 @@ fun ChatScreen(
             if (!online) {
                 TelegramOfflineStrip(dark = dark)
             }
+            if (searchOpen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.msg_search_hint)) },
+                        shape = RoundedCornerShape(22.dp),
+                    )
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_clear_search))
+                    }
+                }
+                if (searchQuery.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.msg_search_results, visibleMessages.size),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
             val todayLabel = stringResource(R.string.msg_today)
             val yesterdayLabel = stringResource(R.string.msg_yesterday)
-            val chatItems = remember(messages, todayLabel, yesterdayLabel, locale) {
-                withDateDividers(messages, todayLabel, yesterdayLabel, locale)
+            val chatItems = remember(visibleMessages, todayLabel, yesterdayLabel, locale) {
+                withDateDividers(visibleMessages, todayLabel, yesterdayLabel, locale)
             }
             // Wallpaper behind the message list, like Telegram's patterned chat
             // background (original doodles drawn in ChatWallpaper — no
@@ -257,15 +306,120 @@ fun ChatScreen(
                                                 .absolutePadding(right = 12.dp, bottom = 2.dp),
                                         )
                                     }
-                                    TelegramBubble(
-                                        body = msg.body,
-                                        isFromMe = msg.isFromMe,
-                                        time = time,
-                                        state = msg.state,
-                                        isFirstInGroup = item.isFirstInGroup,
-                                        isLastInGroup = item.isLastInGroup,
-                                        dark = dark,
-                                    )
+                                    if (msg.isPinned || msg.isStarred) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                if (msg.isPinned) stringResource(R.string.msg_pinned) else null,
+                                                if (msg.isStarred) stringResource(R.string.msg_starred) else null,
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    msg.replyToMessageId?.let { replyId ->
+                                        val quoted = messages.firstOrNull { it.id == replyId }
+                                        Surface(
+                                            color = if (dark) TelegramColors.DatePillBgDark else Color(0xFFEAF1F2),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = quoted?.body?.take(100) ?: stringResource(R.string.msg_reply_unavailable),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                    Box {
+                                        Column(
+                                            modifier = Modifier.combinedClickable(
+                                                onClick = {
+                                                    if (menuMessageId != null) menuMessageId = null
+                                                },
+                                                onLongClick = { menuMessageId = msg.id },
+                                            ),
+                                        ) {
+                                            TelegramBubble(
+                                                body = msg.body,
+                                                isFromMe = msg.isFromMe,
+                                                time = time,
+                                                state = msg.state,
+                                                isFirstInGroup = item.isFirstInGroup,
+                                                isLastInGroup = item.isLastInGroup,
+                                                dark = dark,
+                                            )
+                                            if (msg.reactions.isNotEmpty()) {
+                                                Row(
+                                                    modifier = Modifier.padding(start = 4.dp, top = 3.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    msg.reactions.forEach { reaction ->
+                                                        Surface(
+                                                            color = if (reaction.fromMe) MaterialTheme.colorScheme.primaryContainer
+                                                            else MaterialTheme.colorScheme.surfaceVariant,
+                                                            shape = RoundedCornerShape(14.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = reaction.emoji,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                                fontSize = 14.sp,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuMessageId == msg.id,
+                                            onDismissRequest = { menuMessageId = null },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_reply)) },
+                                                onClick = { replyToId = msg.id; menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_copy)) },
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(msg.body))
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("👍  ❤️  😂  🔥") },
+                                                onClick = {
+                                                    val current = msg.reactions.firstOrNull { it.fromMe }?.emoji
+                                                    val next = when (current) {
+                                                        "👍" -> "❤️"
+                                                        "❤️" -> "😂"
+                                                        "😂" -> "🔥"
+                                                        "🔥" -> null
+                                                        else -> "👍"
+                                                    }
+                                                    vm.setReaction(msg.id, next)
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (msg.isPinned) stringResource(R.string.msg_action_unpin) else stringResource(R.string.msg_action_pin)) },
+                                                onClick = { vm.setPinned(msg.id, !msg.isPinned); menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (msg.isStarred) stringResource(R.string.msg_action_unstar) else stringResource(R.string.msg_action_star)) },
+                                                onClick = { vm.setStarred(msg.id, !msg.isStarred); menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_delete_local), color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    vm.deleteMessageLocally(msg.id)
+                                                    if (replyToId == msg.id) replyToId = null
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             // Telegram-like grouping gaps: tight inside a run.
@@ -275,9 +429,24 @@ fun ChatScreen(
                 }
                 }
             }
+            if (replyMessage != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(if (dark) TelegramColors.InputBarDark else Color.White)
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.msg_replying_to), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(replyMessage.body, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { replyToId = null }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_cancel))
+                    }
+                }
+            }
             TelegramInput(
                 peerId = peerId,
-                onSend = { vm.send(it); vm.onTyping(false) },
+                onSend = { vm.send(it, replyToId); replyToId = null; vm.onTyping(false) },
                 onTyping = { vm.onTyping(it) },
                 dark = dark,
             )
@@ -319,6 +488,7 @@ private fun TelegramChatHeader(
     onBack: () -> Unit,
     dark: Boolean,
     backgroundColor: Color,
+    onSearch: () -> Unit,
 ) {
     Surface(
         color = backgroundColor,
@@ -359,6 +529,9 @@ private fun TelegramChatHeader(
                     },
                     maxLines = 1,
                 )
+            }
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.msg_search))
             }
         }
     }
