@@ -117,7 +117,8 @@ object MessagingCodec {
         val mime = mimeType.toByteArray(Charsets.UTF_8)
         require(name.isNotEmpty() && name.size <= Protocol.ATTACHMENT_NAME_MAX_BYTES)
         require(mime.isNotEmpty() && mime.size <= Protocol.ATTACHMENT_MIME_MAX_BYTES)
-        require(fileName.none { it.isISOControl() || it == '/' || it == '\\\\' })
+        require(mimeType.none { it.isISOControl() })
+        require(fileName.none { it.isISOControl() || it == '/' || it == '\\' })
         require(sizeBytes in 1..Protocol.ATTACHMENT_MAX_BYTES.toLong())
         require(sha256.size == Protocol.PROFILE_HASH_BYTES)
         val total = (sizeBytes + Protocol.ATTACHMENT_CHUNK_BYTES - 1) / Protocol.ATTACHMENT_CHUNK_BYTES
@@ -157,7 +158,7 @@ object MessagingCodec {
         val nameStart = hashStart + Protocol.PROFILE_HASH_BYTES
         val name = decodeUtf8(payload.copyOfRange(nameStart, nameStart + nameLen))
         val mime = decodeUtf8(payload.copyOfRange(nameStart + nameLen, payload.size))
-        if (name.isBlank() || name.any { it.isISOControl() || it == '/' || it == '\\\\' }) {
+        if (name.isBlank() || name.any { it.isISOControl() || it == '/' || it == '\\' }) {
             throw MsgCodecException("invalid attachment filename")
         }
         if (mime.isBlank() || mime.any { it.isISOControl() }) {
@@ -174,7 +175,7 @@ object MessagingCodec {
         require(total in 1..Protocol.ATTACHMENT_MAX_CHUNKS)
         require(index in 0 until total)
         require(bytes.isNotEmpty() && bytes.size <= Protocol.ATTACHMENT_CHUNK_BYTES)
-        require(index < total - 1 || bytes.size <= Protocol.ATTACHMENT_CHUNK_BYTES)
+        require(index == total - 1 || bytes.size == Protocol.ATTACHMENT_CHUNK_BYTES)
         val buf = ByteBuffer.allocate(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + bytes.size)
             .order(ByteOrder.BIG_ENDIAN)
         buf.putLong(msgId.mostSignificantBits)
