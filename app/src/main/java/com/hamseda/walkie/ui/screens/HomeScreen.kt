@@ -52,6 +52,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
+import com.hamseda.walkie.audio.ConnectionQuality
+import com.hamseda.walkie.audio.ConnectionQualityLevel
 import com.hamseda.walkie.session.FloorController
 import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.ui.components.ErrorBanner
@@ -63,6 +65,7 @@ import com.hamseda.walkie.ui.components.StatusLine
 import com.hamseda.walkie.ui.components.StatusTone
 import com.hamseda.walkie.ui.components.VoiceLevelBars
 import com.hamseda.walkie.ui.vm.HomeViewModel
+import com.hamseda.walkie.util.toFaDigits
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
 
@@ -86,6 +89,7 @@ fun HomeScreen(
             peerFingerprint?.let { com.hamseda.walkie.messaging.MessagingEngine.shortId(it) } ?: ""
         }
     val transportType by vm.transportType.collectAsStateWithLifecycle()
+    val connectionQuality by vm.connectionQuality.collectAsStateWithLifecycle()
     val transmitting by vm.isTransmitting.collectAsStateWithLifecycle()
     val floorHolder by vm.floorHolder.collectAsStateWithLifecycle()
     val level by vm.voiceLevel.collectAsStateWithLifecycle()
@@ -154,6 +158,10 @@ fun HomeScreen(
                 peerTrusted = peerTrusted,
                 peerAvatarPath = livePeerProfile?.photoPath,
             )
+            if (phase == SessionManager.Phase.IN_SESSION) {
+                Spacer(Modifier.height(10.dp))
+                ConnectionQualityPanel(quality = connectionQuality)
+            }
 
             Spacer(Modifier.height(16.dp))
             error?.let { e ->
@@ -234,6 +242,94 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ConnectionQualityPanel(quality: ConnectionQuality) {
+    val (label, tint) = when (quality.level) {
+        ConnectionQualityLevel.MEASURING ->
+            stringResource(R.string.connection_quality_measuring) to MaterialTheme.colorScheme.onSurfaceVariant
+        ConnectionQualityLevel.EXCELLENT ->
+            stringResource(R.string.connection_quality_excellent) to MaterialTheme.colorScheme.primary
+        ConnectionQualityLevel.GOOD ->
+            stringResource(R.string.connection_quality_good) to MaterialTheme.colorScheme.primary
+        ConnectionQualityLevel.FAIR ->
+            stringResource(R.string.connection_quality_fair) to MaterialTheme.colorScheme.tertiary
+        ConnectionQualityLevel.POOR ->
+            stringResource(R.string.connection_quality_poor) to MaterialTheme.colorScheme.error
+    }
+    val latencyText = quality.roundTripMs?.let {
+        stringResource(R.string.connection_value_ms, it.toString().toFaDigits())
+    } ?: stringResource(R.string.connection_metric_unavailable)
+    val jitterText = quality.jitterMs?.let {
+        stringResource(R.string.connection_value_ms, it.toString().toFaDigits())
+    } ?: stringResource(R.string.connection_metric_unavailable)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.connection_quality_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tint,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.connection_latency),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = latencyText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.connection_jitter),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = jitterText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.connection_auto_audio),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
