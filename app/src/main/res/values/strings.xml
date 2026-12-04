@@ -206,4 +206,15 @@
     <string name="profile_desc">Your name and photo are sent encrypted to your peer when you connect. They are never uploaded anywhere.</string>
     <string name="profile_last_seen">Last seen %1$s</string>
     <string name="settings_profile_desc">Name and photo shared with your peer</string>
+    <string name="connection_quality_title">Connection quality</string>
+    <string name="connection_quality_measuring">Measuring…</string>
+    <string name="connection_quality_excellent">Excellent</string>
+    <string name="connection_quality_good">Good</string>
+    <string name="connection_quality_fair">Fair</string>
+    <string name="connection_quality_poor">Poor</string>
+    <string name="connection_latency">Round-trip time</string>
+    <string name="connection_jitter">Receive jitter</string>
+    <string name="connection_value_ms">%1$s ms</string>
+    <string name="connection_metric_unavailable">—</string>
+    <string name="connection_auto_audio">Voice bitrate and packet-loss protection are adjusted automatically.</string>
 </resources>
