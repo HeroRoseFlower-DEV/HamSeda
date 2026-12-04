@@ -3,23 +3,14 @@ package com.hamseda.walkie.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.hamseda.walkie.proto.CodecId
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-
-/** Maps persisted or caller-supplied codec IDs to one of the supported codecs. */
-internal fun normalizeCodecPreference(value: Int?): Byte = when (value) {
-    CodecId.OPUS.toInt() -> CodecId.OPUS
-    CodecId.PCM16.toInt() -> CodecId.PCM16
-    else -> CodecId.OPUS
-}
 
 /** A corrupted or obsolete persisted locale must not reach Locale construction. */
 internal fun normalizeLanguageCode(value: String?): String = when (value) {
@@ -40,7 +31,6 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val TRANSPORT = stringPreferencesKey("transport_preference")
-        val CODEC = intPreferencesKey("codec_pref")
         val SPEAKERPHONE = booleanPreferencesKey("speakerphone")
         val VIBRATION = booleanPreferencesKey("vibration")
         val THEME = stringPreferencesKey("theme_mode")
@@ -54,9 +44,6 @@ class SettingsRepository(private val context: Context) {
             runCatching { TransportPreference.valueOf(it[Keys.TRANSPORT] ?: "") }
                 .getOrDefault(TransportPreference.AUTO_RECOMMEND)
         }
-
-    val codecPrefFlow: Flow<Byte> =
-        context.dataStore.data.map { normalizeCodecPreference(it[Keys.CODEC]) }
 
     val speakerphoneFlow: Flow<Boolean> =
         context.dataStore.data.map { it[Keys.SPEAKERPHONE] ?: true }
@@ -98,14 +85,9 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.data.map { it[Keys.PROFILE_NAME] ?: "" }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
-    suspend fun codecPref(): Byte = codecPrefFlow.first()
 
     suspend fun setTransportPreference(v: TransportPreference) {
         context.dataStore.edit { it[Keys.TRANSPORT] = v.name }
-    }
-
-    suspend fun setCodecPref(v: Byte) {
-        context.dataStore.edit { it[Keys.CODEC] = normalizeCodecPreference(v.toInt()).toInt() }
     }
 
     suspend fun setSpeakerphone(v: Boolean) {
