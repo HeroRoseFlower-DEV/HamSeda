@@ -71,6 +71,12 @@ class MessagingEngine(
     private val photoStore = ProfilePhotoStore(appContext)
     private val attachmentStore = AttachmentStore(appContext)
 
+    init {
+        // A killed process may leave a partially received file on disk.
+        // Prune expired staging files once when this engine is constructed.
+        scope.launch { attachmentStore.pruneStalePartials() }
+    }
+
     private var manager: SessionManager? = null
     private val sendMutex = Mutex()
 
