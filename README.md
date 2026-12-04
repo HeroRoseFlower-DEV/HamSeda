@@ -79,9 +79,9 @@
 
 | مورد | مقدار |
 |---|---|
-| نسخهٔ نمایشی برنامه (`versionName`) | `1.2` |
-| کد نسخه (`versionCode`) | `3` |
-| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `5` |
+| نسخهٔ نمایشی برنامه (`versionName`) | `1.3` |
+| کد نسخه (`versionCode`) | `4` |
+| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `6` |
 | نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
 | حداقل نسخهٔ Android (`minSdk`) | `26` |
 | Android Gradle Plugin | `9.5.2` |
