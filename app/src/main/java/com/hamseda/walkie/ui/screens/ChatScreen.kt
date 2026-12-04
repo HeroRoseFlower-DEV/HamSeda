@@ -88,6 +88,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.collect
 
 /**
  * One chat thread, faithful to Telegram's Android UI (reverse-engineered
