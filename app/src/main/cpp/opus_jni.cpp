@@ -68,6 +68,43 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateEncoder(
     return toHandle(encoder);
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeUpdateEncoderNetworkProfile(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong encoder_handle,
+    jint bitrate_bps,
+    jint packet_loss_percent) {
+    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
+    if (encoder == nullptr ||
+        bitrate_bps < 12000 || bitrate_bps > 64000 ||
+        packet_loss_percent < 0 || packet_loss_percent > 100) {
+        return JNI_FALSE;
+    }
+
+    // Read the active values so a failed second CTL can roll back the first;
+    // callers never observe a half-applied profile.
+    opus_int32 previous_bitrate = 0;
+    opus_int32 previous_loss = 0;
+    if (opus_encoder_ctl(encoder, OPUS_GET_BITRATE(&previous_bitrate)) != OPUS_OK ||
+        opus_encoder_ctl(encoder, OPUS_GET_PACKET_LOSS_PERC(&previous_loss)) != OPUS_OK) {
+        return JNI_FALSE;
+    }
+
+    const int bitrate_result =
+        opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate_bps));
+    if (bitrate_result != OPUS_OK) return JNI_FALSE;
+
+    const int loss_result =
+        opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(packet_loss_percent));
+    if (loss_result != OPUS_OK) {
+        opus_encoder_ctl(encoder, OPUS_SET_BITRATE(previous_bitrate));
+        opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(previous_loss));
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateDecoder(
     JNIEnv* /* env */,
