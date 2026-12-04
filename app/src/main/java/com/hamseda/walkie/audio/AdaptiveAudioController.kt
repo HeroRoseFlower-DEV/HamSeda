@@ -44,9 +44,11 @@ data class ConnectionQuality(
  * transports are heterogeneous, and neither signal strength nor the selected
  * radio predicts actual mouth-to-ear performance by itself.
  *
- * The local encoder adapts independently on each phone; no new wire message or
- * protocol-version negotiation is needed. Opus bitrate changes are applied in
- * place by libopus, without destroying encoder state.
+ * TX Opus and RX playout are adapted independently: sender queue/RTT metrics
+ * tune the local uplink encoder, while incoming frame cadence and playback
+ * underruns tune the local receive jitter buffer. No new wire message or
+ * protocol-version negotiation is needed. Opus bitrate changes are applied
+ * in place by libopus, without destroying encoder state.
  */
 class AdaptiveAudioController(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
