@@ -654,7 +654,7 @@ class SessionManager(
      */
     private fun publishAdaptiveQuality(profile: ConnectionQuality) {
         val encoder = txCodec as? OpusCodec
-        if (encoder != null) {
+        val adaptiveApplied = if (encoder != null) {
             val applied = try {
                 encoder.updateNetworkProfile(
                     bitrateBps = profile.bitrateBps,
@@ -664,11 +664,12 @@ class SessionManager(
                 Log.w(TAG, "adaptive Opus profile update failed: ${e.javaClass.simpleName}")
                 false
             }
-            if (!applied) {
+            if (!applied && _connectionQuality.value.adaptiveEnabled) {
                 AppLog.log(TAG, "adaptive Opus profile could not be applied to the active encoder")
             }
-        }
-        val displayProfile = profile.copy(adaptiveEnabled = encoder != null)
+            applied
+        } else false
+        val displayProfile = profile.copy(adaptiveEnabled = adaptiveApplied)
         jitter.updateNetworkTuning(
             targetFrames = profile.jitterTargetFrames,
             maxWaitMs = profile.jitterWaitMs,
