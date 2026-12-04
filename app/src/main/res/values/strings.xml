@@ -216,5 +216,6 @@
     <string name="connection_jitter">Receive jitter</string>
     <string name="connection_value_ms">%1$s ms</string>
     <string name="connection_metric_unavailable">—</string>
-    <string name="connection_auto_audio">Voice bitrate and packet-loss protection are adjusted automatically.</string>
+    <string name="connection_auto_audio">Opus voice bitrate and loss protection are adjusted automatically.</string>
+    <string name="connection_opus_required">Automatic audio adaptation is available when Opus is the negotiated codec.</string>
 </resources>
