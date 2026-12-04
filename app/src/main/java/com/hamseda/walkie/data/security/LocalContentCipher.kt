@@ -57,8 +57,10 @@ object LocalContentCipher {
         }
     }
 
+    fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
+
     fun encryptIfPlain(value: String): String =
-        if (value.startsWith(PREFIX)) value else encrypt(value)
+        if (isEncrypted(value)) value else encrypt(value)
 
     private fun key(): SecretKey {
         cachedKey?.let { return it }

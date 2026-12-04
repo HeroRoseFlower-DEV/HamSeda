@@ -303,13 +303,26 @@ class MessagingEngine(
         val rows = dao.reactionsByParticipant(peerId, MessageReactionEntity.LOCAL_REACTOR_ID)
         for (row in rows) {
             if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            val payload = runCatching {
+            val payload = try {
                 MessagingCodec.encodeReaction(UUID.fromString(row.messageId), row.updatedAt, row.emoji)
-            }.getOrElse {
-                Log.w(TAG, "stored reaction could not be encoded", it)
+            } catch (e: Exception) {
+                Log.w(TAG, "stored reaction could not be encoded", e)
                 continue
             }
-            if (!mgr.sendMessagingFrame(MessageType.REACTION, payload)) break
+            // Respect the same bounded outbound queue as live speech/control.
+            // If it is congested, wait for the sender to drain instead of
+            // silently abandoning the remainder of the reaction snapshot.
+            var waits = 0
+            while (mgr.outboundQueueFreeSlots() < 8 && waits < 50 &&
+                manager === mgr && _online.value && currentPeerId.value == peerId
+            ) {
+                delay(100)
+                waits++
+            }
+            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
+            if (mgr.outboundQueueFreeSlots() == 0 ||
+                !mgr.sendMessagingFrame(MessageType.REACTION, payload)
+            ) return
         }
     }
 

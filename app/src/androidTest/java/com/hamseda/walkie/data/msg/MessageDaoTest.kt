@@ -180,7 +180,7 @@ class MessageDaoTest {
         val got = dao.getPeer(fp)
         assertEquals("Ali", got?.displayName?.value)
         // Latest received name wins (REPLACE).
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali R."))
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali R.")))
         assertEquals("Ali R.", dao.getPeer(fp)?.displayName?.value)
         // Denormalized message names follow the profile.
         dao.insertOutgoing(msg("m9", peerId = fp), OutboxEntity("m9"))
@@ -293,6 +293,31 @@ class MessageDaoTest {
     }
 
     @Test
+    fun chatActions_persistFlagsReactionsAndCascadeLocalDelete() = runTest {
+        dao.insertOutgoing(msg("actions"), OutboxEntity("actions"))
+        assertEquals(1, dao.setPinned("peer1", "actions", true))
+        assertEquals(1, dao.setStarred("peer1", "actions", true))
+        val row = dao.getMessage("actions")
+        assertTrue(row?.isPinned == true)
+        assertTrue(row?.isStarred == true)
+
+        dao.upsertReaction(
+            MessageReactionEntity(
+                peerId = "peer1",
+                messageId = "actions",
+                reactorId = MessageReactionEntity.LOCAL_REACTOR_ID,
+                emoji = "👍",
+                updatedAt = 123L,
+            ),
+        )
+        assertEquals(1, dao.observeReactions("peer1").first().size)
+        assertEquals(1, dao.deleteMessageLocally("peer1", "actions"))
+        assertNull(dao.getMessage("actions"))
+        assertTrue(dao.observeReactions("peer1").first().isEmpty())
+        assertEquals(0, dao.outboxCount())
+    }
+
+    @Test
     fun updatePeerPhoto_linksOnlyOnHashMatch() = runTest {
         val fp = "bb".repeat(32)
         val h1 = ByteArray(32) { 1 }
@@ -308,7 +333,7 @@ class MessageDaoTest {
         dao.upsertPeer(
             PeerEntity(
                 fingerprint = fp,
-                displayName = "Ali",
+                displayName = SecureText("Ali"),
                 photoHash = h2,
                 photoPath = null,
                 lastSeen = 2000L,

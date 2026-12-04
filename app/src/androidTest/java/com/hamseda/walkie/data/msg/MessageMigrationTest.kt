@@ -134,7 +134,7 @@ class MessageMigrationTest {
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
 
-        // peers table exists with the exact v2 columns.
+        // peers table exists with the expected columns.
         v2.openHelper.writableDatabase
             .query("PRAGMA table_info(`peers`)")
             .use { c ->
@@ -145,6 +145,11 @@ class MessageMigrationTest {
                     cols,
                 )
             }
+        v2.openHelper.writableDatabase.query("PRAGMA table_info(`message_reactions`)").use { c ->
+            val columns = ArrayList<String>()
+            while (c.moveToNext()) columns.add(c.getString(1))
+            assertEquals(listOf("peerId", "messageId", "reactorId", "emoji", "updatedAt"), columns)
+        }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
         assertEquals("Peer", dao.getPeer("peer1")?.displayName?.value)

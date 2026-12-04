@@ -13,12 +13,14 @@ class MessagingCodecTest {
 
     @Test
     fun `text roundtrip preserves all fields`() {
-        val payload = MessagingCodec.encodeText(id, 42L, 1_700_000_000_000L, "سلام دنیا")
+        val replyTo = UUID.fromString("223e4567-e89b-12d3-a456-426614174000")
+        val payload = MessagingCodec.encodeText(id, 42L, 1_700_000_000_000L, "سلام دنیا", replyTo)
         val decoded = MessagingCodec.decodeText(payload)
         assertEquals(id, decoded.msgId)
         assertEquals(42L, decoded.senderSeq)
         assertEquals(1_700_000_000_000L, decoded.timestamp)
         assertEquals("سلام دنیا", decoded.text)
+        assertEquals(replyTo, decoded.replyToId)
     }
 
     @Test
@@ -35,7 +37,8 @@ class MessagingCodecTest {
     @Test
     fun `chunk splits and reassembles losslessly`() {
         val text = "ab".repeat(3000) // 6000 bytes -> 2 chunks
-        val chunks = MessagingCodec.chunk(id, 7L, 99L, text)
+        val replyTo = UUID.fromString("223e4567-e89b-12d3-a456-426614174000")
+        val chunks = MessagingCodec.chunk(id, 7L, 99L, text, replyTo)
         assertEquals(2, chunks.size)
         val decoded = chunks.map { MessagingCodec.decodeChunk(it) }
         assertEquals(0, decoded[0].index)
@@ -48,6 +51,7 @@ class MessagingCodecTest {
         // header fields survive chunking
         assertEquals(id, decoded[0].msgId)
         assertEquals(7L, decoded[0].senderSeq)
+        assertEquals(replyTo, decoded[0].replyToId)
     }
 
     @Test
@@ -82,10 +86,36 @@ class MessagingCodecTest {
         val chunks = MessagingCodec.chunk(id, 1L, 0L, "hello world, this is long enough to chunk ".repeat(200))
         val bad = chunks[0].copyOf()
         // corrupt total to 0
-        bad[36] = 0; bad[37] = 0; bad[38] = 0; bad[39] = 0
+        bad[52] = 0; bad[53] = 0; bad[54] = 0; bad[55] = 0
         try {
             MessagingCodec.decodeChunk(bad)
             throw AssertionError("expected MsgCodecException")
+        } catch (e: MsgCodecException) {
+        }
+    }
+
+    @Test
+    fun reactionRoundtripAndClearTombstone() {
+        val timestamp = 1_700_000_000_123L
+        val decoded = MessagingCodec.decodeReaction(MessagingCodec.encodeReaction(id, timestamp, "👍"))
+        assertEquals(id, decoded.msgId)
+        assertEquals(timestamp, decoded.updatedAt)
+        assertEquals("👍", decoded.emoji)
+
+        val cleared = MessagingCodec.decodeReaction(MessagingCodec.encodeReaction(id, timestamp + 1, ""))
+        assertEquals("", cleared.emoji)
+    }
+
+    @Test
+    fun reactionRejectsOversizeAndMalformedPayload() {
+        try {
+            MessagingCodec.encodeReaction(id, 1L, "😀".repeat(20))
+            throw AssertionError("expected oversized reaction rejection")
+        } catch (e: IllegalArgumentException) {
+        }
+        try {
+            MessagingCodec.decodeReaction(ByteArray(Protocol.REACTION_MIN_PAYLOAD_BYTES - 1))
+            throw AssertionError("expected malformed reaction rejection")
         } catch (e: MsgCodecException) {
         }
     }
@@ -167,11 +197,11 @@ class MessagingCodecTest {
     fun `encoded chunk header is big-endian`() {
         val chunks = MessagingCodec.chunk(id, 1L, 0L, "z".repeat(5000))
         val first = chunks[0]
-        // index at offset 32, total at 36
-        val index = ((first[32].toInt() and 0xFF) shl 24) or
-            ((first[33].toInt() and 0xFF) shl 16) or
-            ((first[34].toInt() and 0xFF) shl 8) or
-            (first[35].toInt() and 0xFF)
+        // reply target occupies bytes 32..47; index at 48, total at 52
+        val index = ((first[48].toInt() and 0xFF) shl 24) or
+            ((first[49].toInt() and 0xFF) shl 16) or
+            ((first[50].toInt() and 0xFF) shl 8) or
+            (first[51].toInt() and 0xFF)
         assertEquals(0, index)
         assertArrayEquals(
             "msgId must be first 16 bytes",
