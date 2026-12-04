@@ -20,7 +20,7 @@ import java.util.UUID
 object Protocol {
     const val MAGIC_0: Byte = 0x48 // 'H'
     const val MAGIC_1: Byte = 0x53 // 'S'
-    const val VERSION: Byte = 6
+    const val VERSION: Byte = 5
 
     /** Fixed header size in bytes: magic(2) + version(1) + type(1) + sessionId(8)
      * + seq(4) + timestamp(8) + codecId(1) + payloadLen(4). */
@@ -45,8 +45,7 @@ object Protocol {
     const val MSG_SEAL_OVERHEAD = 28
     const val MSG_CHUNK_PLAINTEXT = 4000
     /** Chunk header: msgId(16) + senderSeq(8) + timestamp(8) + index(4) + total(4). */
-    const val MSG_HEADER_BYTES = 48
-    const val MSG_CHUNK_HEADER_BYTES = 56
+    const val MSG_CHUNK_HEADER_BYTES = 40
     const val MSG_MAX_CHUNKS = 16
     /**
      * Maximum UTF-8 bytes of a single text message (~62 KiB): each chunk
@@ -62,10 +61,6 @@ object Protocol {
      * Profile exchange framing. PROFILE payload = nameLen(1) + nameUtf8
      * (0..64) + photoSha256(32; all zeros when no photo is set).
      */
-    const val REACTION_MIN_PAYLOAD_BYTES = 25
-    const val REACTION_MAX_EMOJI_BYTES = 32
-    const val REACTION_MAX_PAYLOAD_BYTES = 57
-
     const val PROFILE_MAX_NAME_BYTES = 64
     const val PROFILE_HASH_BYTES = 32
     /** Smallest PROFILE payload: nameLen(1) + empty name + hash(32). */
@@ -171,14 +166,13 @@ object MessageType {
     // channel as the messaging frames above; never plaintext.
     const val PROFILE: Byte = 0x56
     const val PROFILE_PHOTO: Byte = 0x57
-    const val REACTION: Byte = 0x58
 
     fun isKnown(type: Byte): Boolean = type in setOf(
         HELLO, KEY_EXCHANGE, KEY_CONFIRM, SAS_CONFIRM, KEY_COMMIT, AUDIO,
         FLOOR_REQUEST, FLOOR_GRANT, FLOOR_RELEASE, FLOOR_DENY,
         PING, PONG, DISCONNECT, ERROR,
         MSG, MSG_ACK, MSG_READ, TYPING, CHUNK, MSG_HELLO,
-        PROFILE, PROFILE_PHOTO, REACTION
+        PROFILE, PROFILE_PHOTO
     )
 
     /** Message types whose payload is sent in cleartext (handshake only). */
