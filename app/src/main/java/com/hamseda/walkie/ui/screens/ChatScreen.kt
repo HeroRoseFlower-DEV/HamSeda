@@ -206,7 +206,13 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    items(chatItems, key = { it.key }) { item ->
+                    items(
+                        chatItems,
+                        key = { it.key },
+                        contentType = { item ->
+                            if (item is ChatItem.Divider) "date-divider" else "message"
+                        },
+                    ) { item ->
                     when (item) {
                         is ChatItem.Divider -> {
                             DateDivider(label = item.label, dark = dark)
