@@ -184,6 +184,43 @@ jobs:
         timeout-minutes: 20
         run: ./gradlew :app:connectedDebugAndroidTest --stacktrace
 
+      - name: Verify connected instrumentation reports
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = Path("app/build/outputs/androidTest-results/connected")
+          reports = sorted(root.rglob("*.xml")) if root.exists() else []
+          if not reports:
+              print(f"::error::No connected Android instrumentation XML reports found under {root}")
+              sys.exit(1)
+
+          tests = failures = errors = 0
+          for report in reports:
+              try:
+                  tree = ET.parse(report)
+              except ET.ParseError as exc:
+                  print(f"::error file={report}::Invalid instrumentation XML: {exc}")
+                  sys.exit(1)
+              suite = tree.getroot()
+              cases = list(suite.iter("testcase"))
+              tests += len(cases)
+              failures += sum(1 for node in suite.iter("failure"))
+              errors += sum(1 for node in suite.iter("error"))
+              print(f"{report}: {len(cases)} test cases")
+
+          print(f"Connected instrumentation summary: tests={tests}, failures={failures}, errors={errors}")
+          if tests == 0:
+              print("::error::Connected instrumentation produced zero test cases")
+              sys.exit(1)
+          if failures or errors:
+              print("::error::Connected instrumentation reports failures")
+              sys.exit(1)
+          PY
+
       - name: Capture emulator diagnostics
         if: ${{ !cancelled() }}
         run: |
