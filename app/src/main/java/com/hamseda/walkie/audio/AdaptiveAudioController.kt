@@ -241,7 +241,11 @@ class AdaptiveAudioController(
                     // steps; FEC hint and jitter protection change only at
                     // these confirmed recovery stages, never on a single dip.
                     adaptationSeverity = when {
-                        adaptationSeverity >= 2 && nextBitrate >= MODERATE_BITRATE_BPS -> 1
+                        // Keep the severe FEC/jitter protection while bitrate
+                        // climbs from 16 to 20 kbps. Only after reaching the
+                        // moderate 24 kbps stage may protection be relaxed.
+                        adaptationSeverity >= 2 && nextBitrate < MODERATE_BITRATE_BPS -> 2
+                        adaptationSeverity >= 2 -> 1
                         adaptationSeverity == 1 -> 0
                         else -> 0
                     }
