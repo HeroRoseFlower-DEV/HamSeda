@@ -760,6 +760,185 @@ class MessagingEngine(
         }
     }
 
+
+    // --------------------------------------------------------- attachments
+
+    private data class AttachmentReassembly(
+        val metadata: MessagingCodec.DecodedAttachmentMeta,
+        val part: java.io.File,
+        val received: BitSet,
+        var deadline: Long,
+    )
+
+    /** At most two bounded (2 MiB each) receive transfers per live session. */
+    private val attachmentReassembly = ConcurrentHashMap<String, AttachmentReassembly>()
+
+    private fun attachmentKey(peerId: String, messageId: UUID): String =
+        peerId + ":" + messageId.toString()
+
+    private fun clearAttachmentReassembly() {
+        val partials = attachmentReassembly.values.map { it.part }
+        attachmentReassembly.clear()
+        partials.forEach { part ->
+            scope.launch { attachmentStore.deletePartial(part) }
+        }
+    }
+
+    private suspend fun onAttachmentMeta(
+        metadata: MessagingCodec.DecodedAttachmentMeta,
+        peerId: String,
+    ) {
+        // A completed attachment may be resent when its ACK was lost. ACK the
+        // persisted item again; never allocate another file or duplicate row.
+        val existing = dao.getMessage(metadata.msgId.toString())
+        if (existing != null) {
+            if (existing.peerId == peerId && existing.kind == MessageKind.ATTACHMENT) {
+                queueMessageAck(peerId, metadata.msgId)
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        for ((key, state) in attachmentReassembly.entries) {
+            if (state.deadline < now && attachmentReassembly.remove(key, state)) {
+                attachmentStore.deletePartial(state.part)
+            }
+        }
+
+        val key = attachmentKey(peerId, metadata.msgId)
+        val current = attachmentReassembly[key]
+        if (current != null) {
+            if (current.metadata == metadata) {
+                current.deadline = now + Protocol.ATTACHMENT_REASSEMBLY_TIMEOUT_MS
+            } else {
+                attachmentReassembly.remove(key, current)
+                attachmentStore.deletePartial(current.part)
+            }
+            return
+        }
+        if (attachmentReassembly.size >= Protocol.ATTACHMENT_MAX_IN_FLIGHT) {
+            Log.w(TAG, "attachment receive limit reached; deferring metadata")
+            return
+        }
+
+        val part = try {
+            attachmentStore.createIncomingPart(
+                peerId = peerId,
+                messageId = metadata.msgId.toString(),
+                sizeBytes = metadata.sizeBytes,
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "cannot create private attachment staging file", error)
+            return
+        }
+        attachmentReassembly[key] = AttachmentReassembly(
+            metadata = metadata,
+            part = part,
+            received = BitSet(metadata.totalChunks),
+            deadline = now + Protocol.ATTACHMENT_REASSEMBLY_TIMEOUT_MS,
+        )
+    }
+
+    private suspend fun onAttachmentChunk(
+        chunk: MessagingCodec.DecodedAttachmentChunk,
+        peerId: String,
+    ) {
+        val key = attachmentKey(peerId, chunk.msgId)
+        val state = attachmentReassembly[key] ?: return
+        val now = System.currentTimeMillis()
+        if (state.deadline < now || chunk.total != state.metadata.totalChunks ||
+            chunk.index !in 0 until state.metadata.totalChunks
+        ) {
+            if (attachmentReassembly.remove(key, state)) {
+                attachmentStore.deletePartial(state.part)
+            }
+            return
+        }
+        val remaining = state.metadata.sizeBytes -
+            chunk.index.toLong() * Protocol.ATTACHMENT_CHUNK_BYTES
+        val expectedBytes = minOf(
+            Protocol.ATTACHMENT_CHUNK_BYTES.toLong(),
+            remaining,
+        ).toInt()
+        if (expectedBytes <= 0 || chunk.bytes.size != expectedBytes) {
+            if (attachmentReassembly.remove(key, state)) {
+                attachmentStore.deletePartial(state.part)
+            }
+            Log.w(TAG, "attachment chunk length mismatch")
+            return
+        }
+
+        // Repeated authenticated chunks are harmless; the first accepted
+        // version remains in the staging file and contributes only once.
+        if (!state.received.get(chunk.index)) {
+            try {
+                attachmentStore.writeIncomingChunk(state.part, chunk.index, chunk.bytes)
+            } catch (error: Exception) {
+                attachmentReassembly.remove(key, state)
+                attachmentStore.deletePartial(state.part)
+                Log.w(TAG, "attachment chunk write failed", error)
+                return
+            }
+            state.received.set(chunk.index)
+        }
+        state.deadline = now + Protocol.ATTACHMENT_REASSEMBLY_TIMEOUT_MS
+        if (state.received.cardinality() != state.metadata.totalChunks) return
+        if (!attachmentReassembly.remove(key, state)) return
+
+        val metadata = state.metadata
+        val finalFile = attachmentStore.verifyAndPromote(
+            part = state.part,
+            peerId = peerId,
+            messageId = metadata.msgId.toString(),
+            expectedSize = metadata.sizeBytes,
+            expectedSha256 = metadata.sha256,
+        )
+        if (finalFile == null) {
+            attachmentStore.deletePartial(state.part)
+            Log.w(TAG, "attachment SHA-256 verification failed")
+            return
+        }
+
+        val entity = MessageEntity(
+            id = metadata.msgId.toString(),
+            peerId = peerId,
+            peerName = dao.getPeer(peerId)?.displayName.orEmpty().ifEmpty { peerDisplayName(peerId) },
+            isFromMe = false,
+            senderSeq = metadata.senderSeq,
+            body = metadata.fileName,
+            timestamp = metadata.timestamp,
+            state = MessageState.DELIVERED,
+            kind = MessageKind.ATTACHMENT,
+            attachmentName = metadata.fileName,
+            attachmentMimeType = metadata.mimeType,
+            attachmentSize = metadata.sizeBytes,
+            attachmentSha256 = metadata.sha256,
+            attachmentPath = finalFile.absolutePath,
+        )
+        val inserted = dao.insertIncomingDedup(entity)
+        if (!inserted) {
+            attachmentStore.deletePartial(finalFile)
+            val saved = dao.getMessage(metadata.msgId.toString())
+            if (saved?.peerId == peerId && saved.kind == MessageKind.ATTACHMENT) {
+                queueMessageAck(peerId, metadata.msgId)
+            }
+            return
+        }
+
+        // The durable database row and verified private file both exist now.
+        // Only at this point do we acknowledge the sender.
+        queueMessageAck(peerId, metadata.msgId)
+        if (activePeer.value == peerId) {
+            maybeSendReadReceipt(metadata.msgId.toString(), peerId)
+        }
+    }
+
+    private fun queueMessageAck(peerId: String, messageId: UUID) {
+        if (!ackChannel.trySend(peerId to messageId.toString()).isSuccess) {
+            Log.w(TAG, "ack queue full; dropping ack for $messageId")
+        }
+    }
+
     // ------------------------------------------------------ acks and receipts
 
     /**
@@ -1205,6 +1384,11 @@ class MessagingEngine(
     companion object {
         private const val TAG = "MessagingEngine"
         private const val DRAIN_BATCH = 20
+        private const val DEFAULT_PAGE_SIZE = 50
+        private const val ATTACHMENT_QUEUE_HEADROOM = 8
+        private const val ATTACHMENT_QUEUE_POLL_MS = 25L
+        private const val ATTACHMENT_QUEUE_WAIT_LIMIT_MS = 15_000L
+        private const val ATTACHMENT_RESEND_DELAY_MS = 60_000L
         private const val MAX_ATTEMPTS = 12
         /** Reserve headroom for up to 16 chunks plus live control/ACK frames. */
         private const val MIN_OUTBOX_QUEUE_HEADROOM = 20
