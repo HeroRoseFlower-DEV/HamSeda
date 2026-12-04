@@ -97,6 +97,120 @@ object MessagingCodec {
         return DecodedChunk(h.msgId, h.senderSeq, h.timestamp, index, total, bytes)
     }
 
+    // ---------------------------------------------------------- ATTACHMENTS
+
+    /**
+     * Encodes metadata for a file message. The metadata is sent before any
+     * data chunk and is bound to the same message id / sender sequence used
+     * by the durable inbox/outbox. The receiver ACKs only after hash checks.
+     */
+    fun encodeAttachmentMeta(
+        msgId: UUID,
+        senderSeq: Long,
+        timestamp: Long,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        sha256: ByteArray,
+    ): ByteArray {
+        val name = fileName.toByteArray(Charsets.UTF_8)
+        val mime = mimeType.toByteArray(Charsets.UTF_8)
+        require(name.isNotEmpty() && name.size <= Protocol.ATTACHMENT_NAME_MAX_BYTES)
+        require(mime.isNotEmpty() && mime.size <= Protocol.ATTACHMENT_MIME_MAX_BYTES)
+        require(fileName.none { it.isISOControl() || it == '/' || it == '\\\\' })
+        require(sizeBytes in 1..Protocol.ATTACHMENT_MAX_BYTES.toLong())
+        require(sha256.size == Protocol.PROFILE_HASH_BYTES)
+        val total = (sizeBytes + Protocol.ATTACHMENT_CHUNK_BYTES - 1) / Protocol.ATTACHMENT_CHUNK_BYTES
+        require(total in 1..Protocol.ATTACHMENT_MAX_CHUNKS.toLong())
+        val buf = ByteBuffer.allocate(
+            Header.SIZE + 8 + 2 + 2 + sha256.size + name.size + mime.size,
+        ).order(ByteOrder.BIG_ENDIAN)
+        Header.write(buf, msgId, senderSeq, timestamp)
+        buf.putLong(sizeBytes)
+        buf.putShort(name.size.toShort())
+        buf.putShort(mime.size.toShort())
+        buf.put(sha256)
+        buf.put(name)
+        buf.put(mime)
+        return buf.array()
+    }
+
+    fun decodeAttachmentMeta(payload: ByteArray): DecodedAttachmentMeta {
+        if (payload.size < Protocol.ATTACHMENT_META_FIXED_BYTES) {
+            throw MsgCodecException("attachment metadata too short")
+        }
+        val h = Header.read(payload, Protocol.ATTACHMENT_META_FIXED_BYTES)
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val size = buf.getLong(Header.SIZE)
+        val nameLen = buf.getShort(Header.SIZE + 8).toInt() and 0xFFFF
+        val mimeLen = buf.getShort(Header.SIZE + 10).toInt() and 0xFFFF
+        if (size !in 1..Protocol.ATTACHMENT_MAX_BYTES.toLong()) {
+            throw MsgCodecException("attachment size out of range: $size")
+        }
+        if (nameLen !in 1..Protocol.ATTACHMENT_NAME_MAX_BYTES ||
+            mimeLen !in 1..Protocol.ATTACHMENT_MIME_MAX_BYTES
+        ) throw MsgCodecException("attachment metadata string length out of range")
+        val expected = Protocol.ATTACHMENT_META_FIXED_BYTES + nameLen + mimeLen
+        if (payload.size != expected) throw MsgCodecException("attachment metadata length mismatch")
+        val hashStart = Header.SIZE + 12
+        val hash = payload.copyOfRange(hashStart, hashStart + Protocol.PROFILE_HASH_BYTES)
+        val nameStart = hashStart + Protocol.PROFILE_HASH_BYTES
+        val name = decodeUtf8(payload.copyOfRange(nameStart, nameStart + nameLen))
+        val mime = decodeUtf8(payload.copyOfRange(nameStart + nameLen, payload.size))
+        if (name.isBlank() || name.any { it.isISOControl() || it == '/' || it == '\\\\' }) {
+            throw MsgCodecException("invalid attachment filename")
+        }
+        if (mime.isBlank() || mime.any { it.isISOControl() }) {
+            throw MsgCodecException("invalid attachment MIME type")
+        }
+        val total = (size + Protocol.ATTACHMENT_CHUNK_BYTES - 1) / Protocol.ATTACHMENT_CHUNK_BYTES
+        return DecodedAttachmentMeta(
+            h.msgId, h.senderSeq, h.timestamp, name, mime, size, hash, total.toInt(),
+        )
+    }
+
+    /** Encodes one bounded attachment data chunk; callers stream from disk. */
+    fun encodeAttachmentChunk(msgId: UUID, index: Int, total: Int, bytes: ByteArray): ByteArray {
+        require(total in 1..Protocol.ATTACHMENT_MAX_CHUNKS)
+        require(index in 0 until total)
+        require(bytes.isNotEmpty() && bytes.size <= Protocol.ATTACHMENT_CHUNK_BYTES)
+        require(index < total - 1 || bytes.size <= Protocol.ATTACHMENT_CHUNK_BYTES)
+        val buf = ByteBuffer.allocate(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + bytes.size)
+            .order(ByteOrder.BIG_ENDIAN)
+        buf.putLong(msgId.mostSignificantBits)
+        buf.putLong(msgId.leastSignificantBits)
+        buf.putInt(index)
+        buf.putInt(total)
+        buf.put(bytes)
+        return buf.array()
+    }
+
+    fun decodeAttachmentChunk(payload: ByteArray): DecodedAttachmentChunk {
+        if (payload.size <= Protocol.ATTACHMENT_CHUNK_HEADER_BYTES ||
+            payload.size > Protocol.MSG_CHUNK_PLAINTEXT
+        ) throw MsgCodecException("attachment chunk size out of range")
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val id = UUID(buf.long, buf.long)
+        val index = buf.int
+        val total = buf.int
+        if (total !in 1..Protocol.ATTACHMENT_MAX_CHUNKS || index !in 0 until total) {
+            throw MsgCodecException("bad attachment chunk index/total: $index/$total")
+        }
+        return DecodedAttachmentChunk(
+            id, index, total,
+            payload.copyOfRange(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES, payload.size),
+        )
+    }
+
+    private fun decodeUtf8(bytes: ByteArray): String = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (e: Exception) {
+        throw MsgCodecException("invalid UTF-8 metadata")
+    }
+
     // ------------------------------------------------------------- ACK/READ
 
     fun encodeId(msgId: UUID): ByteArray {
@@ -226,6 +340,39 @@ object MessagingCodec {
     }
 
     // ----------------------------------------------------------------- model
+
+    data class DecodedAttachmentMeta(
+        val msgId: UUID,
+        val senderSeq: Long,
+        val timestamp: Long,
+        val fileName: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val sha256: ByteArray,
+        val totalChunks: Int,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is DecodedAttachmentMeta && msgId == other.msgId &&
+                senderSeq == other.senderSeq && timestamp == other.timestamp &&
+                fileName == other.fileName && mimeType == other.mimeType &&
+                sizeBytes == other.sizeBytes && sha256.contentEquals(other.sha256) &&
+                totalChunks == other.totalChunks
+
+        override fun hashCode(): Int = 31 * msgId.hashCode() + sha256.contentHashCode()
+    }
+
+    data class DecodedAttachmentChunk(
+        val msgId: UUID,
+        val index: Int,
+        val total: Int,
+        val bytes: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is DecodedAttachmentChunk && msgId == other.msgId &&
+                index == other.index && total == other.total && bytes.contentEquals(other.bytes)
+
+        override fun hashCode(): Int = 31 * (31 * msgId.hashCode() + index) + bytes.contentHashCode()
+    }
 
     data class DecodedText(
         val msgId: UUID,
