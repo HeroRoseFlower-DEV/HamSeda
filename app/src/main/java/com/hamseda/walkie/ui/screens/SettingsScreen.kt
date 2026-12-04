@@ -43,10 +43,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.BuildConfig
 import com.hamseda.walkie.R
 import com.hamseda.walkie.data.SettingsRepository
-import com.hamseda.walkie.proto.CodecId
 import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.transport.TransportPreference
-import com.hamseda.walkie.transport.TransportType
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.SettingsViewModel
@@ -67,11 +65,8 @@ fun SettingsScreen(
     vm: SettingsViewModel = viewModel(factory = VmFactory(deps)),
 ) {
     val transportPref by vm.transportPreference.collectAsStateWithLifecycle()
-    val activeTransportType by vm.activeTransportType.collectAsStateWithLifecycle()
-    val bluetoothVoiceOnly = activeTransportType == TransportType.BLUETOOTH
     val phase by vm.phase.collectAsStateWithLifecycle()
     val transportSelectionEnabled = phase == SessionManager.Phase.IDLE
-    val codecPref by vm.codecPref.collectAsStateWithLifecycle()
     val speakerphone by vm.speakerphone.collectAsStateWithLifecycle()
     val vibration by vm.vibration.collectAsStateWithLifecycle()
     val readReceipts by vm.readReceipts.collectAsStateWithLifecycle()
@@ -125,18 +120,21 @@ fun SettingsScreen(
                 RadioOption(
                     selected = transportPref == TransportPreference.AUTO_RECOMMEND,
                     title = stringResource(R.string.transport_auto),
+                    subtitle = stringResource(R.string.transport_auto_desc),
                     onClick = { vm.setTransportPreference(TransportPreference.AUTO_RECOMMEND) },
                     enabled = transportSelectionEnabled,
                 )
                 RadioOption(
                     selected = transportPref == TransportPreference.WIFI_DIRECT,
                     title = stringResource(R.string.transport_wifi_direct),
+                    subtitle = stringResource(R.string.transport_wifi_direct_desc),
                     onClick = { vm.setTransportPreference(TransportPreference.WIFI_DIRECT) },
                     enabled = transportSelectionEnabled,
                 )
                 RadioOption(
                     selected = transportPref == TransportPreference.BLUETOOTH,
                     title = stringResource(R.string.transport_bluetooth),
+                    subtitle = stringResource(R.string.transport_bluetooth_desc),
                     onClick = { vm.setTransportPreference(TransportPreference.BLUETOOTH) },
                     enabled = transportSelectionEnabled,
                 )
@@ -149,19 +147,12 @@ fun SettingsScreen(
                 )
             }
 
-            SettingSection(title = stringResource(R.string.settings_codec)) {
-                RadioOption(
-                    selected = codecPref == CodecId.OPUS || bluetoothVoiceOnly,
-                    title = stringResource(R.string.codec_opus),
-                    subtitle = stringResource(R.string.codec_opus_desc),
-                    onClick = { vm.setCodec(CodecId.OPUS) },
-                )
-                RadioOption(
-                    selected = codecPref == CodecId.PCM16 && !bluetoothVoiceOnly,
-                    title = stringResource(R.string.codec_pcm),
-                    subtitle = stringResource(R.string.codec_pcm_desc),
-                    onClick = { vm.setCodec(CodecId.PCM16) },
-                    enabled = !bluetoothVoiceOnly,
+            SettingSection(title = stringResource(R.string.settings_voice_quality)) {
+                Text(
+                    text = stringResource(R.string.settings_voice_quality_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }
 
