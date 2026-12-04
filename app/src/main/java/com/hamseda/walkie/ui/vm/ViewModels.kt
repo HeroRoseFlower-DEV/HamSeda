@@ -48,6 +48,7 @@ class HomeViewModel(private val deps: VmDeps) : ViewModel() {
     val phase = deps.manager.phase
     val peerName = deps.manager.peerName
     val transportType = deps.manager.transportType
+    val connectionQuality = deps.manager.connectionQuality
     val isTransmitting = deps.manager.isTransmitting
     val floorHolder = deps.manager.floorHolder
     val voiceLevel = deps.manager.voiceLevel
