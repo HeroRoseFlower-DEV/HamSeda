@@ -326,7 +326,10 @@ private fun ConnectionQualityPanel(quality: ConnectionQuality) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = stringResource(R.string.connection_auto_audio),
+                text = stringResource(
+                    if (quality.adaptiveEnabled) R.string.connection_auto_audio
+                    else R.string.connection_opus_required,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
