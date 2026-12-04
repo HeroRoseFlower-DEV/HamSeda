@@ -100,7 +100,7 @@ For each defect, record: **ID, exact file/symbol, reproduction steps, expected b
 - [x] Execute `:app:connectedDebugAndroidTest` rather than stopping at `:app:assembleAndroidTest`.
 - [x] Add instrumentation coverage for core manifest permissions and `MainActivity` lifecycle recreation; retain native Opus JNI and platform crypto tests.
 - [x] Upload connected-test reports and emulator diagnostics on success or failure.
-- [ ] Confirm the Phase 4 GitHub Actions run completes successfully; do not infer success from workflow edits alone.
+- [x] Confirm Phase 4 CI run [#518](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/runs/47385233692): 34 connected test cases, 0 failures, 0 errors, and uploaded reports/logs.
 - [ ] Run the separate two-physical-phone acceptance plan for Wi-Fi Direct, Bluetooth Classic, bidirectional audio, reconnect races, screen-off behavior, and real audio quality.
 - [ ] API 37-specific `ACCESS_LOCAL_NETWORK` enforcement is not proven by the API 35 emulator job and needs a compatible API 37 runtime test or device validation.
 
