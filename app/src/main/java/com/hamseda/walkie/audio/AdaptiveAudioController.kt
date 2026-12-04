@@ -57,6 +57,7 @@ class AdaptiveAudioController(
     private var rttVariationMs = 0.0
     private var receiveJitterMs: Double? = null
     private var lastAudioArrivalNanos = 0L
+    private var receiveFramesInWindow = 0
 
     private var hasSendWindow = false
     private var sendQueueAverageMs = 0.0
@@ -86,6 +87,7 @@ class AdaptiveAudioController(
         rttVariationMs = 0.0
         receiveJitterMs = null
         lastAudioArrivalNanos = 0L
+        receiveFramesInWindow = 0
         hasSendWindow = false
         sendQueueAverageMs = 0.0
         sendQueueMaxMs = 0.0
@@ -120,7 +122,10 @@ class AdaptiveAudioController(
             rttVariationMs += (abs(sample - previous) - rttVariationMs) * RTT_VARIATION_ALPHA
             rttEstimateMs = previous + (sample - previous) * RTT_SMOOTHING_ALPHA
         }
-        return recomputeLocked(allowRecovery = false)
+        return recomputeLocked(
+            allowTransmitRecovery = false,
+            allowReceiveRecovery = false,
+        )
     }
 
     /**
@@ -131,14 +136,33 @@ class AdaptiveAudioController(
     fun observeAudioArrival(nowNanos: Long): ConnectionQuality {
         val previous = lastAudioArrivalNanos
         lastAudioArrivalNanos = nowNanos
-        if (previous <= 0L || nowNanos <= previous) return snapshotLocked()
+        if (previous <= 0L || nowNanos <= previous) {
+            receiveFramesInWindow = 1
+            return snapshotLocked()
+        }
         val intervalMs = (nowNanos - previous) / NANOS_PER_MILLISECOND
-        if (intervalMs !in 1.0..MAX_SPEECH_BURST_GAP_MS) return snapshotLocked()
+        if (intervalMs !in 1.0..MAX_SPEECH_BURST_GAP_MS) {
+            // Start a fresh observation window after silence or a burst gap;
+            // do not classify normal PTT pauses as jitter or recovery time.
+            receiveFramesInWindow = 1
+            return snapshotLocked()
+        }
 
         val deviation = abs(intervalMs - EXPECTED_FRAME_INTERVAL_MS)
         val old = receiveJitterMs ?: 0.0
         receiveJitterMs = old + (deviation - old) * JITTER_SMOOTHING_ALPHA
-        return recomputeLocked(allowRecovery = false)
+        receiveFramesInWindow++
+        val receiveWindowReady = receiveFramesInWindow >= RECEIVE_FRAMES_PER_WINDOW
+        if (receiveWindowReady) receiveFramesInWindow = 0
+
+        val result = recomputeLocked(
+            allowTransmitRecovery = false,
+            allowReceiveRecovery = receiveWindowReady,
+        )
+        // Playback underruns are consumed by a receive window, not a local
+        // transmit window, because they belong to the playout direction.
+        if (receiveWindowReady) underrunsSinceWindow = 0
+        return result
     }
 
     /**
@@ -161,25 +185,29 @@ class AdaptiveAudioController(
         sendDurationMaxMs = sendMaxMs.coerceAtLeast(0.0)
         recentDroppedFrames = droppedFrames.coerceAtLeast(0L)
 
-        val result = recomputeLocked(allowRecovery = true)
-        // Playback underruns are consumed once per sender window. A one-off
-        // HAL scheduling hiccup therefore cannot hold the link in a degraded
-        // profile indefinitely.
-        underrunsSinceWindow = 0
-        return result
+        return recomputeLocked(
+            allowTransmitRecovery = true,
+            allowReceiveRecovery = false,
+        )
     }
 
     /** AudioTrack reports a cumulative count for the active playback track. */
     @Synchronized
     fun observePlaybackUnderruns(newUnderruns: Int): ConnectionQuality {
         underrunsSinceWindow += newUnderruns.coerceAtLeast(0)
-        return recomputeLocked(allowRecovery = false)
+        return recomputeLocked(
+            allowTransmitRecovery = false,
+            allowReceiveRecovery = false,
+        )
     }
 
     @Synchronized
     fun snapshot(): ConnectionQuality = snapshotLocked()
 
-    private fun recomputeLocked(allowRecovery: Boolean): ConnectionQuality {
+    private fun recomputeLocked(
+        allowTransmitRecovery: Boolean,
+        allowReceiveRecovery: Boolean,
+    ): ConnectionQuality {
         val rtt = rttEstimateMs
         // Keep directional measurements separate:
         // - RTT variation + local sender queue/write/drop metrics drive TX Opus.
@@ -246,7 +274,7 @@ class AdaptiveAudioController(
                     )
                 }
             }
-            allowRecovery && adaptationSeverity > 0 -> {
+            allowTransmitRecovery && adaptationSeverity > 0 -> {
                 healthyWindows++
                 if (healthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
                     now - lastProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
@@ -274,7 +302,7 @@ class AdaptiveAudioController(
                     healthyWindows = 0
                 }
             }
-            allowRecovery -> healthyWindows = 0
+            allowTransmitRecovery -> healthyWindows = 0
         }
 
         // RX buffer adaptation is independent. A poor incoming cadence or local
@@ -293,7 +321,7 @@ class AdaptiveAudioController(
                     applyReceiveBufferProfileLocked(jitterSeverity, now)
                 }
             }
-            allowRecovery && jitterSeverity > 0 -> {
+            allowReceiveRecovery && jitterSeverity > 0 -> {
                 jitterHealthyWindows++
                 if (jitterHealthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
                     now - lastJitterProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
@@ -303,7 +331,7 @@ class AdaptiveAudioController(
                     jitterHealthyWindows = 0
                 }
             }
-            allowRecovery -> jitterHealthyWindows = 0
+            allowReceiveRecovery -> jitterHealthyWindows = 0
         }
 
         val hasMeasurements = rtt != null || overallVariationMs != null || hasSendWindow || underrunsSinceWindow > 0
@@ -372,6 +400,7 @@ class AdaptiveAudioController(
         const val NANOS_PER_MILLISECOND = 1_000_000.0
         const val EXPECTED_FRAME_INTERVAL_MS = 20.0
         const val MAX_SPEECH_BURST_GAP_MS = 250.0
+        const val RECEIVE_FRAMES_PER_WINDOW = 50
         const val MAX_VALID_RTT_MS = 10_000L
         const val RTT_SMOOTHING_ALPHA = 0.125
         const val RTT_VARIATION_ALPHA = 0.25
