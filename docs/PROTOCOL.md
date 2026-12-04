@@ -1,4 +1,4 @@
-# HamSeda Wire Protocol v5
+# HamSeda Wire Protocol v6
 
 Transport-agnostic framing over a reliable byte stream (TCP socket for
 Wi-Fi Direct, RFCOMM socket stream for Bluetooth Classic). All integers are
@@ -19,7 +19,7 @@ protocol violation → drop the connection.
 
 ```
  0..1   magic        0x48 0x53 ("HS")
- 2      version      0x05
+ 2      version      0x06
  3      type         see below
  4..11  sessionId    8 bytes (zeros until keys are derived)
  12..15 seq          uint32, per-direction sequence number
@@ -29,7 +29,7 @@ protocol violation → drop the connection.
  29..   payload      payloadLen bytes
 ```
 
-Validation: magic, version == 5, known type, payloadLen bounds, exact
+Validation: magic, version == 6, known type, payloadLen bounds, exact
 `29 + payloadLen` total size. The timestamp is diagnostic only (HS-08) —
 it is NOT validated, because two offline phones may have different manual
 clock settings. Anti-replay relies on AEAD + sequence numbers.
@@ -86,6 +86,8 @@ retained where possible and can displace queued audio at the total queue cap.
 | 0x55 | MSG_HELLO | `lastSeenSeq(8)` — sealed (control key) |
 | 0x56 | PROFILE | `nameLen(1) \|\| nameUtf8(0..64) \|\| photoSha256(32)` — sealed (control key) |
 | 0x57 | PROFILE_PHOTO | `photoId(16) \|\| index(4) \|\| total(4) \|\| jpegBytes` — sealed (control key) |
+| 0x58 | ATTACHMENT_META | `msgId(16) \|\| senderSeq(8) \|\| timestamp(8) \|\| size(8) \|\| nameLen(2) \|\| mimeLen(2) \|\| sha256(32) \|\| nameUtf8 \|\| mimeUtf8` — sealed (control key) |
+| 0x59 | ATTACHMENT_CHUNK | `msgId(16) \|\| index(4) \|\| total(4) \|\| bytes (1..3976)` — sealed (control key) |
 
 Sealed payloads: `nonce(12) || ciphertext || tag(16)`; the 29-byte header
 plus the sender's role byte (0/1, derived by comparing public keys) is the
@@ -113,7 +115,7 @@ Commit/reveal: KEY_COMMIT is SHA-256 with domain HamSeda-v5/key-commitment over 
 Codec negotiation: `codec = min(prefA, prefB)` from the two HELLOs
 (Opus=0x00 wins unless both prefer PCM).
 
-## Audio profile (protocol v5)
+## Audio profile (unchanged in protocol v6)
 
 - Internal audio is 48 kHz, mono, signed 16-bit PCM.
 - Each frame spans 20 ms (960 samples/channel; 1920 bytes in PCM16 mode).
@@ -149,4 +151,14 @@ TRANSPORT_LOST / PEER_TIMEOUT). Session keys are wiped on teardown.
 
 ## Versioning
 
-`version` is checked strictly: any frame with `version != 5` is rejected. Protocol v5 is not wire-compatible with v1–v4; update both phones together. The v5 KEY_CONFIRM transcript includes both exact HELLO payloads (including codec preferences) and each peer's ephemeral public key and nonce. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS; removing the pin restores first-contact verification.
+`version` is checked strictly: any frame with `version != 6` is rejected. Protocol v6 is not wire-compatible with v1–v5; both phones must run a v6 build. The handshake and existing cryptographic KDF domain labels are unchanged; the negotiated HELLO now carries protocol version 6 and remains part of the authenticated KEY_CONFIRM transcript. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS; removing the pin restores first-contact verification.
+
+### File attachments (v6)
+
+- One-to-one attachments travel only inside the existing authenticated, AES-GCM-sealed control channel. There is no relay, server, or cloud storage.
+- The receiver accepts files from 1 byte through 2 MiB. Metadata contains the original message UUID and sender sequence, UTF-8 filename and MIME type, byte length, and SHA-256 digest.
+- Data is split into at most 528 chunks of at most 3,976 data bytes (24-byte chunk header). The sender streams from an app-private copy and applies outbound queue backpressure so it does not fill the 64-entry session queue in one burst.
+- The receiver allows at most two in-flight transfers per session, allocates a bounded private staging file, rejects mismatched chunk geometry, and verifies both exact file size and SHA-256 before promoting the file and inserting the durable inbox row. It sends MSG_ACK only after that succeeds.
+- Partial receives expire after 15 minutes and are removed on session teardown or at the next engine startup. A lost ACK causes an idempotent resend using the same message UUID; the receiver re-ACKs an already stored attachment without creating a duplicate chat row.
+- The file picker content URI is copied into app-private storage immediately. The receiver opens completed files only through a non-exported FileProvider with temporary read permission. No broad storage permission is requested.
+- A v5 peer cannot connect to a v6 peer; update both phones before using this build. Text, voice and attachment traffic all share the v6 authenticated session framing.
