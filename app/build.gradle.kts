@@ -1,3 +1,6 @@
+import java.net.HttpURLConnection
+import java.net.URL
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -39,11 +42,10 @@ val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
         hamSedaFontUrls.forEach { (fileName, sourceUrl) ->
             val destination = fontDir.resolve(fileName)
             if (!destination.exists() || destination.length() == 0L) {
-                val connection = java.net.URL(sourceUrl).openConnection().apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                }
-                connection.getInputStream().use { input ->
+                val connection = URL(sourceUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 30_000
+                connection.inputStream.use { input ->
                     destination.outputStream().use { output -> input.copyTo(output) }
                 }
             }
