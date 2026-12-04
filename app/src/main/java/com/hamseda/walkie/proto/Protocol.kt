@@ -3,7 +3,7 @@ package com.hamseda.walkie.proto
 import java.util.UUID
 
 /**
- * Wire protocol constants for HamSeda v5.
+ * Wire protocol constants for HamSeda v6.
  *
  * Every datagram on the wire is one [Frame]: a fixed 29-byte header followed
  * by a length-bounded payload. Frames travel inside a length-prefixed
@@ -20,7 +20,7 @@ import java.util.UUID
 object Protocol {
     const val MAGIC_0: Byte = 0x48 // 'H'
     const val MAGIC_1: Byte = 0x53 // 'S'
-    const val VERSION: Byte = 5
+    const val VERSION: Byte = 6
 
     /** Fixed header size in bytes: magic(2) + version(1) + type(1) + sessionId(8)
      * + seq(4) + timestamp(8) + codecId(1) + payloadLen(4). */
@@ -56,6 +56,23 @@ object Protocol {
         (MSG_CHUNK_PLAINTEXT - MSG_CHUNK_HEADER_BYTES) * MSG_MAX_CHUNKS
     /** Drop a partially-reassembled message after this long without progress. */
     const val MSG_REASSEMBLY_TIMEOUT_MS = 10 * 60 * 1000L
+
+    /**
+     * General one-to-one file attachments. Files are transferred only inside
+     * the authenticated encrypted session. At most 2 MiB, split into bounded
+     * 3,976-byte data chunks; the receiver validates the whole-file SHA-256
+     * before it stores the attachment or ACKs the message.
+     */
+    const val ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024
+    const val ATTACHMENT_NAME_MAX_BYTES = 128
+    const val ATTACHMENT_MIME_MAX_BYTES = 127
+    const val ATTACHMENT_CHUNK_HEADER_BYTES = 24 // msgId(16) + index(4) + total(4)
+    const val ATTACHMENT_CHUNK_BYTES = MSG_CHUNK_PLAINTEXT - ATTACHMENT_CHUNK_HEADER_BYTES
+    const val ATTACHMENT_MAX_CHUNKS =
+        (ATTACHMENT_MAX_BYTES + ATTACHMENT_CHUNK_BYTES - 1) / ATTACHMENT_CHUNK_BYTES
+    const val ATTACHMENT_META_FIXED_BYTES = MSG_CHUNK_HEADER_BYTES + 8 + 2 + 2 + PROFILE_HASH_BYTES
+    const val ATTACHMENT_REASSEMBLY_TIMEOUT_MS = 15 * 60 * 1000L
+    const val ATTACHMENT_MAX_IN_FLIGHT = 2
 
     /**
      * Profile exchange framing. PROFILE payload = nameLen(1) + nameUtf8
@@ -166,13 +183,16 @@ object MessageType {
     // channel as the messaging frames above; never plaintext.
     const val PROFILE: Byte = 0x56
     const val PROFILE_PHOTO: Byte = 0x57
+    // --- user file attachments (v6; metadata + bounded binary chunks).
+    const val ATTACHMENT_META: Byte = 0x58
+    const val ATTACHMENT_CHUNK: Byte = 0x59
 
     fun isKnown(type: Byte): Boolean = type in setOf(
         HELLO, KEY_EXCHANGE, KEY_CONFIRM, SAS_CONFIRM, KEY_COMMIT, AUDIO,
         FLOOR_REQUEST, FLOOR_GRANT, FLOOR_RELEASE, FLOOR_DENY,
         PING, PONG, DISCONNECT, ERROR,
         MSG, MSG_ACK, MSG_READ, TYPING, CHUNK, MSG_HELLO,
-        PROFILE, PROFILE_PHOTO
+        PROFILE, PROFILE_PHOTO, ATTACHMENT_META, ATTACHMENT_CHUNK
     )
 
     /** Message types whose payload is sent in cleartext (handshake only). */
