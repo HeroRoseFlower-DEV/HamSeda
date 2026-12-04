@@ -1,136 +1,91 @@
-# هم‌صدا (HamSeda)
+# هم‌صدا | HamSeda
 
-[![Android CI](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/HeroRoseFlower-DEV/HamSeda/actions/workflows/android.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="#فارسی">🇮🇷 فارسی</a>
+  &nbsp;·&nbsp;
+  <a href="#english">🇬🇧 English</a>
+</p>
 
-**هم‌صدا یک واکی‌تاکی آفلاین برای اندروید است که امکان گفتگوی صوتی مستقیم بین دو گوشی نزدیک را فراهم می‌کند.** ارتباط از طریق Wi‑Fi Direct (قفل ۲٫۴ گیگاهرتز در Android 10+ و کانال انتخابی سیستم در Android 8/9) یا بلوتوث هیبریدی (LE Coded PHY با L2CAP CoC و مسیر سازگار Classic RFCOMM) برقرار می‌شود؛ برای تماس به حساب کاربری، سرور یا اینترنت نیاز نیست. هر نشست فقط دو گوشی دارد و از Mesh یا رله استفاده نمی‌کند.
+---
 
-پروژه با Kotlin و Jetpack Compose ساخته شده و رابط کاربری فارسی و راست‌به‌چپ دارد.
+## فارسی
 
-> **وضعیت پروژه:** هم‌صدا همچنان در حال توسعه است. موفقیت ساخت در CI به‌تنهایی به معنی تکمیل آزمون‌های میدانی یا انجام ممیزی مستقل امنیتی نیست. وضعیت نسخه‌های قابل دریافت در بخش [انتشارها (Releases)](https://github.com/HeroRoseFlower-DEV/HamSeda/releases) مشخص می‌شود.
+<p dir="rtl" align="right">
+<strong>هم‌صدا</strong> یک واکی‌تاکی آفلاین برای اندروید است. با آن می‌توانید دو گوشی را مستقیماً به هم وصل کنید و بدون اینترنت، سرور یا حساب کاربری با هم صحبت کنید.
+</p>
 
-## قابلیت‌ها
+### چه امکاناتی دارد؟
 
-- **گفتگوی Push-to-talk:** دکمه را نگه دارید تا صحبت کنید؛ با رهاکردن آن، ارسال صدا متوقف می‌شود. در هر لحظه یک نفر صحبت می‌کند.
-- **Wi‑Fi Direct:** مسیر اصلی در Android 8 به بالا؛ از Android 10 باند ۲٫۴ گیگاهرتز به‌صورت رسمی قفل و فرکانس واقعی گروه بررسی می‌شود. در Android 8/9 کانال را خود سیستم انتخاب می‌کند.
-- **Bluetooth LE Long Range:** روی Android 10+ و سخت‌افزار سازگار، LE Coded PHY با درخواست S=8 و سوکت امن L2CAP CoC استفاده می‌شود.
-- **Bluetooth Classic RFCOMM:** مسیر جایگزین در صورت خاموش‌بودن/نبودن Wi‑Fi Direct یا پشتیبانی‌نشدن LE Coded PHY و Extended Advertising.
-- **بدون Mesh یا رله:** هیچ گوشی واسطه‌ای وجود ندارد؛ داده فقط بین دو گوشی انتهایی جابه‌جا می‌شود.
-- **جفت‌سازی امن:** دو گوشی پیش از افشای کلیدهای موقتی، commitment رمزنگاری‌شده ردوبدل می‌کنند و کلید موقتی را با هویت امضاشده پیوند می‌دهند؛ در نخستین اتصال، کد امنیتی شش‌رقمی باید روی هر دو گوشی مقایسه شود.
-- **صدای فشرده‌شده با Opus:** کتابخانهٔ بومی `libopus` با DTX برای کاهش حجم فریم‌های سکوت و FEC برای بازیابی احتمالی یک فریم افتاده هنگام وجود دادهٔ افزونه در بستهٔ بعدی.
-- **مسیر دریافت میکروفون:** برنامه نمونه‌های PCM را بدون تقویت نرم‌افزاری، نرمال‌سازی، فیلتر، حذف نویز یا تبدیل نمونه‌ها در سطح برنامه به کدک تحویل می‌دهد. فشرده‌سازی Opus ذاتاً اتلافی است و رفتار سخت‌افزار/درایور سازنده ممکن است متفاوت باشد.
-- **ادامهٔ نشست در پس‌زمینه:** نشست فعال از طریق سرویس صوتی پیش‌زمینه و اعلان قابل مشاهده مدیریت می‌شود.
-- **رابط فارسی:** پشتیبانی از چیدمان راست‌به‌چپ و پوستهٔ روشن و تیره.
+- **گفتگوی فشاری (Push-to-talk):** دکمهٔ صحبت را نگه دارید و حرف بزنید؛ با رهاکردن آن، ارسال صدا متوقف می‌شود.
+- **اتصال مستقیم با Wi‑Fi Direct:** بدون نیاز به مودم یا شبکهٔ اینترنت.
+- **اتصال بلوتوث:** برای گوشی‌هایی که Wi‑Fi Direct در دسترس نیست یا ترجیح می‌دهید از بلوتوث استفاده کنید.
+- **صدای Opus:** برای انتقال بهینهٔ صدا.
+- **جفت‌سازی امن:** در اولین اتصال، کد شش‌رقمی نمایش‌داده‌شده روی هر دو گوشی را با هم مقایسه کنید.
+- **کارکرد بدون اینترنت:** برای برقراری تماس نیازی به ثبت‌نام یا اتصال به سرویس آنلاین نیست.
 
-## نحوهٔ ارتباط
+### چه چیزهایی لازم است؟
 
-هم‌صدا دو گوشی را مستقیماً به یکدیگر متصل می‌کند:
+- هر دو گوشی باید اندروید **۸ یا بالاتر** داشته باشند.
+- هم‌صدا باید روی هر دو گوشی نصب باشد.
+- گوشی‌ها باید از دست‌کم یکی از روش‌های اتصال پشتیبانی کنند.
+- برای شروع، مجوزهای درخواستی برنامه، از جمله دسترسی به میکروفون و دستگاه‌های نزدیک، را فعال کنید.
 
-- **Wi‑Fi Direct:** ارتباط محلی بدون روتر یا اینترنت. Android 10+ باند ۲٫۴ گیگاهرتز را از طریق API عمومی قفل می‌کند؛ در Android 8/9 کانال را سیستم‌عامل انتخاب می‌کند.
-- **Bluetooth LE Long Range:** تبلیغ و کشف روی LE Coded PHY، درخواست S=8 و انتقال صدا روی LE L2CAP CoC امن.
-- **Bluetooth Classic (RFCOMM):** fallback برای گوشی‌های فاقد LE Coded PHY یا Extended Advertising.
+### چند نکته
 
-در نخستین اتصال، کاربران کد امنیتی شش‌رقمی را روی هر دو گوشی مقایسه می‌کنند. پس از تأیید موفق دوطرفه، کلید عمومی هویت هم‌صحبت به‌صورت محلی pin می‌شود؛ در اتصال‌های بعدی، اگر هر دو گوشی pin معتبر یکدیگر را داشته باشند، امضای هویت بررسی و کد نمایش داده نمی‌شود. اگر حتی یکی از طرفین pin خود را از دست بدهد یا حذف کند، هر دو گوشی دوباره کد را نمایش می‌دهند و باید آن را مقایسه کنند.
+- هم‌صدا برای ارتباط مستقیم بین **دو گوشی** طراحی شده است؛ شبکهٔ مش یا گوشی واسطه ندارد.
+- در اندروید ۸ و ۹، انتخاب کانال Wi‑Fi در اختیار سیستم‌عامل است؛ بنابراین محدودکردن و بررسی باند ۲٫۴ گیگاهرتز در این نسخه‌ها ممکن نیست.
+- برد و کیفیت صدا به گوشی‌ها، نسخهٔ اندروید و شرایط محیط بستگی دارد و مقدار ثابتی برای آن تضمین نمی‌شود.
+- هم‌صدا جایگزین تجهیزات ارتباطی اضطراری یا سامانه‌های دارای تضمین دسترس‌پذیری نیست.
 
-**برد، کیفیت صدا و تأخیر ثابت و تضمین‌شده نیستند.** این موارد به مدل گوشی، نسخهٔ اندروید، پیاده‌سازی رادیویی سازنده و شرایط محیط بستگی دارند.
+### دریافت هم‌صدا
 
-## حریم خصوصی
+برای دیدن نسخه‌های منتشرشده، به صفحهٔ [انتشارها در گیت‌هاب](https://github.com/HeroRoseFlower-DEV/HamSeda/releases) سر بزنید. اگر هنوز نسخه‌ای در آنجا منتشر نشده باشد، یعنی فایل نصب رسمی در دسترس نیست.
 
-حریم خصوصی از ابتدا یکی از اصول طراحی هم‌صدا بوده است:
+### بازخورد و گزارش مشکل
 
-- حساب کاربری، تبلیغات، تحلیل رفتار، گزارش خرابی ابری یا سرویس سرور برای تماس وجود ندارد.
-- صدا برای ذخیره‌سازی یا ایجاد تاریخچه ضبط نمی‌شود؛ در نشست فعال به هم‌صحبت احرازهویت‌شده ارسال می‌شود.
-- نام و فهرست مخاطبان ذخیره نمی‌شود؛ کلید خصوصی هویت دستگاه در Android Keystore و کلیدهای عمومی هم‌صحبت‌های مورداعتماد به‌صورت محلی نگهداری می‌شوند. pinها از بخش تنظیمات قابل حذف‌اند.
-- مجوز `INTERNET` برای سوکت TCP محلی موردنیاز Wi‑Fi Direct اعلام شده است؛ برنامه برای تماس به سرور عمومی متصل نمی‌شود.
-- میکروفون با اقدام کاربر برای ارسال صدا فعال می‌شود. مجوزهای بلوتوث، دستگاه‌های نزدیک و میکروفون برای قابلیت‌های مربوط درخواست می‌شوند. در نسخه‌های قدیمی‌تر اندروید، سیستم ممکن است برای کشف دستگاه‌ها مجوزهای مکان را نیز مطالبه کند؛ این قابلیت برای تعیین موقعیت جغرافیایی کاربر استفاده نمی‌شود.
+اگر با مشکلی روبه‌رو شدید یا پیشنهادی دارید، آن را در بخش [Issues](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) ثبت کنید. اگر ممکن است، مدل گوشی، نسخهٔ اندروید و روش اتصال را هم بنویسید.
 
-جزئیات طراحی، محدودهٔ حفاظت و محدودیت‌ها در [مدل تهدید و مستندات امنیتی](SECURITY.md) آمده است.
+### مجوز
 
-## مدل امنیتی
+هم‌صدا تحت مجوز [Apache License 2.0](LICENSE) منتشر شده است.
 
-ارتباط صوتی و کنترلی در لایهٔ برنامه با سازوکارهای زیر محافظت می‌شود:
+---
 
-- تبادل کلید موقتی ECDH روی P‑256
-- مشتق‌سازی کلید با HKDF‑SHA‑256
-- رمزنگاری و احراز اصالت فریم‌ها با AES‑256‑GCM
-- شماره‌های توالی و کنترل بازپخش فریم‌ها
-- تأیید کد شش‌رقمی در نخستین اتصال و TOFU برای هویت‌های تأییدشدهٔ قبلی
+## English
 
-برای جلوگیری از برداشت نادرست، این موارد **توصیف طراحی پیاده‌سازی فعلی هستند، نه گواهی امنیت یا تضمین نبود آسیب‌پذیری**. تاکنون ممیزی مستقل امنیتی انجام نشده است. برای کاربردهای حساس یا شرایطی که شکست ارتباط پیامد جدی دارد، صرفاً به این پروژه اتکا نکنید. جزئیات بیشتر در [`SECURITY.md`](SECURITY.md) در دسترس است.
+**HamSeda** is an offline walkie-talkie app for Android. It connects two phones directly, so you can talk without an internet connection, an online account, or a central server.
 
-## سازگاری و محدودیت‌ها
+### What you can do
 
-- حداقل نسخهٔ هدف برای نصب، **Android 8.0 (API 26)** است.
-- هر دو گوشی باید نسخه‌های سازگار برنامه و پروتکل ارتباطی را اجرا کنند.
-- دستگاه باید از میکروفون و دست‌کم یکی از روش‌های ارتباطی پشتیبانی کند.
-- Wi‑Fi Direct از حداقل نسخهٔ برنامه، یعنی Android 8.0 (API 26)، در دسترس است. در Android 8/9 از پیکربندی قدیمی و انتخاب کانال توسط سیستم‌عامل استفاده می‌شود؛ API عمومی برای خواندن فرکانس گروه و قفل رسمی باند ۲٫۴ گیگاهرتز فقط از Android 10 (API 29) موجود است. بنابراین در Android 8/9 فرکانس انتخابی سیستم قابل تأیید یا تحمیل نیست.
-- مسیر Bluetooth LE بردبلند به Android 10+ و پشتیبانی هم‌زمان چیپست از LE Coded PHY و Extended Advertising نیاز دارد. برنامه S=8 را درخواست و PHY مذاکره‌شده را ثبت می‌کند؛ انتخاب نهایی در اختیار کنترلرهای دو گوشی است.
-- در گوشی‌های فاقد این قابلیت، Bluetooth Classic RFCOMM حفظ شده است. پشتیبانی و پایداری رادیو به سخت‌افزار، درایور و محیط وابسته است؛ برد مشخصی تضمین نمی‌شود.
-- اتصال بلوتوث در نسخهٔ فعلی برای ارتباط صوتی یک‌به‌یک طراحی شده است.
-- این برنامه جایگزین تجهیزات ارتباطی اضطراری یا سامانه‌های دارای تضمین دسترس‌پذیری نیست.
+- **Push-to-talk:** Hold the talk button while speaking. Release it to stop transmitting.
+- **Wi‑Fi Direct:** Connect phones directly, with no router or internet access required.
+- **Bluetooth:** Use Bluetooth when Wi‑Fi Direct is unavailable or not the preferred option.
+- **Opus audio:** Efficient audio encoding for voice communication.
+- **Secure pairing:** On the first connection, compare the six-digit code shown on both phones before continuing.
+- **Works offline:** No sign-up or online service is needed to start a conversation.
 
-## دریافت برنامه
+### What you need
 
-نسخه‌های رسمی، در صورت انتشار، از صفحهٔ [Releases گیت‌هاب](https://github.com/HeroRoseFlower-DEV/HamSeda/releases) قابل دریافت خواهند بود. برای انتشار رسمی، APK و AAB امضاشده همراه فایل SHA-256 منتشر می‌شوند؛ پس از دانلود، هش فایل را با manifest همان انتشار تطبیق دهید. جزئیات فرایند امضا و انتشار در [راهنمای انتشار رسمی](docs/RELEASE_PROCESS.md) آمده است.
+- Android **8.0 or later** on both phones.
+- HamSeda installed on both devices.
+- Support for at least one of the available connection methods.
+- The permissions requested by the app, including microphone and nearby-device access.
 
-فایل‌های ساخته‌شده در GitHub Actions ممکن است نسخه‌های آزمایشی یا Debug باشند و لزوماً برای انتشار عمومی یا استفادهٔ روزمره آماده نیستند. برای گزارش باگ یا پیشنهاد، از بخش [Issues](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) استفاده کنید.
+### A few things to know
 
-## مشخصات فنی نسخهٔ فعلی
+- HamSeda is designed for a **direct connection between two phones**. It does not use mesh networking or relay devices.
+- On Android 8 and 9, Wi‑Fi channel selection is handled by the operating system. The app cannot reliably enforce or verify the 2.4 GHz band on those versions.
+- Range and audio quality depend on the phones, Android versions, and surrounding conditions. No fixed range or quality level is guaranteed.
+- HamSeda is not a replacement for emergency communication equipment or systems with guaranteed availability.
 
-| مورد | مقدار |
-|---|---|
-| نسخهٔ نمایشی برنامه (`versionName`) | `1.2` |
-| کد نسخه (`versionCode`) | `3` |
-| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `5` |
-| نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
-| حداقل نسخهٔ Android (`minSdk`) | `26` |
-| Android Gradle Plugin | `9.5.2` |
-| Gradle Wrapper | `9.9.2` |
+### Get HamSeda
 
-فناوری‌های اصلی: Kotlin، Jetpack Compose، Android SDK، NDK/CMake و کتابخانهٔ بومی Opus. کتابخانه‌های بومی برای معماری‌های `arm64-v8a`، `armeabi-v7a`، `x86_64` و `x86` پیکربندی شده‌اند.
+Check the [GitHub Releases page](https://github.com/HeroRoseFlower-DEV/HamSeda/releases) for published versions. If no release is listed, an official installable build is not currently available there.
 
-برای تصمیم‌های معماری و دلیل انتخاب روش‌های ارتباطی، [گزارش تصمیم‌های فنی](docs/TECHNOLOGY_DECISIONS.md) را ببینید.
+### Feedback and bug reports
 
-## ساخت از کد منبع
+Found a problem or have an idea? Open an [Issue](https://github.com/HeroRoseFlower-DEV/HamSeda/issues). If possible, include your phone model, Android version, and connection method.
 
-برای توسعه یا ساخت محلی به JDK 17، Android SDK Platform 37، Android NDK نسخهٔ `30.0.16248370` و CMake نسخهٔ `3.31.6` نیاز است. ساخت اولیه برای دریافت وابستگی‌ها و سورس Opus به اینترنت نیاز دارد؛ این موضوع با کارکرد خود برنامه بدون اینترنت تفاوت دارد.
+### License
 
-ساخت APK دیباگ:
-
-```bash
-./gradlew :app:assembleDebug
-```
-
-اجرای تست‌های واحد و بررسی کد:
-
-```bash
-./gradlew :app:testDebugUnitTest
-./gradlew :app:lintDebug
-```
-
-بررسی کامپایل تست‌های اندرویدی:
-
-```bash
-./gradlew :app:assembleAndroidTest
-```
-
-در ویندوز می‌توان همین وظایف را با `gradlew.bat` اجرا کرد. APK دیباگ در مسیر `app/build/outputs/apk/debug/` ساخته می‌شود.
-
-## آزمون‌ها و کیفیت
-
-GitHub Actions تست‌های واحد، بررسی Android Lint، ساخت APKها و بررسی بخشی از کتابخانه‌های بومی را اجرا می‌کند. آزمون‌های رادیویی، کیفیت شنیداری، تأخیر واقعی و رفتار گوشی در حالت صفحه‌خاموش نیازمند بررسی روی دستگاه واقعی هستند و صرفاً با موفقیت CI اثبات نمی‌شوند.
-
-- [فرایند انتشار رسمی، امضای امن و ماتریس سازگاری](docs/RELEASE_PROCESS.md)
-- [برنامهٔ آزمون و اعتبارسنجی دوگوشی](docs/TEST_PLAN.md)
-- [گزارش خط مبنا و محدودیت‌های اعتبارسنجی دستگاه](docs/MAIN_BASELINE_AUDIT.md)
-- [مدل تهدید و مستندات امنیتی](SECURITY.md)
-
-## مشارکت
-
-گزارش خطا، پیشنهاد بهبود و Pull Request خوش‌آمد است. لطفاً در گزارش باگ، نسخهٔ اندروید، مدل دستگاه، روش ارتباطی انتخاب‌شده و مراحل بازتولید مشکل را ذکر کنید و اطلاعات شخصی یا لاگ‌های حاوی دادهٔ حساس را منتشر نکنید.
-
-برای گزارش مشکلات امنیتی، راهنمای موجود در [`SECURITY.md`](SECURITY.md) را بخوانید.
-
-## مجوز
-
-کد پروژه تحت مجوز [Apache License 2.0](LICENSE) منتشر شده است. وابستگی‌های ثالث ممکن است مجوزهای جداگانه داشته باشند؛ متن مجوز آن‌ها در کنار منبع مربوط نگهداری می‌شود.
+HamSeda is released under the [Apache License 2.0](LICENSE).
