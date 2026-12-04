@@ -65,7 +65,7 @@ data class V1InboxEntity(
 abstract class V1MessageDatabase : RoomDatabase()
 
 /**
- * Verifies MIGRATION_1_2 through Room's real open path (round-7 L23).
+ * Verifies the complete v1-to-v3 migration through Room's real open path.
  *
  * The previous version of this test created the v1 database with
  * hand-copied DDL and invoked the migration directly on a raw
@@ -73,9 +73,8 @@ abstract class V1MessageDatabase : RoomDatabase()
  * DDL ever drifted from real v1 codegen, or Room's own open path would
  * have rejected the migrated database (identity-hash / TableInfo
  * validation), the test still passed. Here the v1 file is built by
- * Room, then opened with the production [MessageDatabase]: Room runs
- * the migration itself and validates the result against the v2 schema
- * before any assertion runs.
+ * Room, then opened with production [MessageDatabase]: Room runs both
+ * migrations and validates the final v3 schema before any assertion.
  */
 @RunWith(AndroidJUnit4::class)
 class MessageMigrationTest {
