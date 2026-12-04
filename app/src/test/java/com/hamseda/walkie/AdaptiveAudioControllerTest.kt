@@ -24,7 +24,7 @@ class AdaptiveAudioControllerTest {
     }
 
     @Test
-    fun `high measured RTT immediately lowers bitrate and expands jitter protection`() {
+    fun `high measured RTT lowers transmit bitrate without inflating receive jitter buffer` {
         val controller = AdaptiveAudioController()
 
         val result = controller.observeRoundTrip(700L)
@@ -32,8 +32,8 @@ class AdaptiveAudioControllerTest {
         assertEquals(ConnectionQualityLevel.POOR, result.level)
         assertEquals(16, result.bitrateKbps)
         assertEquals(35, result.expectedPacketLossPercent)
-        assertEquals(5, result.jitterTargetFrames)
-        assertEquals(80L, result.jitterWaitMs)
+        assertEquals(3, result.jitterTargetFrames)
+        assertEquals(40L, result.jitterWaitMs)
     }
 
     @Test
@@ -52,8 +52,8 @@ class AdaptiveAudioControllerTest {
         assertEquals(24, result.bitrateKbps)
         assertEquals(22, result.expectedPacketLossPercent)
         assertEquals(ConnectionQualityLevel.FAIR, controller.snapshot().level)
-        assertEquals(4, result.jitterTargetFrames)
-        assertEquals(60L, result.jitterWaitMs)
+        assertEquals(3, result.jitterTargetFrames)
+        assertEquals(40L, result.jitterWaitMs)
     }
 
     @Test
@@ -86,27 +86,27 @@ class AdaptiveAudioControllerTest {
         val severe = controller.observeSendWindow(120.0, 260.0, 5.0, 10.0, 3L)
         assertEquals(16, severe.bitrateKbps)
         assertEquals(35, severe.expectedPacketLossPercent)
-        assertEquals(5, severe.jitterTargetFrames)
+        assertEquals(3, severe.jitterTargetFrames)
 
         // A merely-moderate sample must not immediately relax a severe profile.
         val stillProtected = controller.observeSendWindow(60.0, 90.0, 10.0, 15.0, 0L)
         assertEquals(16, stillProtected.bitrateKbps)
         assertEquals(35, stillProtected.expectedPacketLossPercent)
-        assertEquals(5, stillProtected.jitterTargetFrames)
+        assertEquals(3, stillProtected.jitterTargetFrames)
 
         clock.now += 6_000
         repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
         val firstRecovery = controller.snapshot()
         assertEquals(20, firstRecovery.bitrateKbps)
         assertEquals(35, firstRecovery.expectedPacketLossPercent)
-        assertEquals(5, firstRecovery.jitterTargetFrames)
+        assertEquals(3, firstRecovery.jitterTargetFrames)
 
         clock.now += 6_000
         repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
         val secondRecovery = controller.snapshot()
         assertEquals(24, secondRecovery.bitrateKbps)
         assertEquals(22, secondRecovery.expectedPacketLossPercent)
-        assertEquals(4, secondRecovery.jitterTargetFrames)
+        assertEquals(3, secondRecovery.jitterTargetFrames)
 
         clock.now += 6_000
         repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
@@ -115,6 +115,53 @@ class AdaptiveAudioControllerTest {
         assertEquals(15, healthy.expectedPacketLossPercent)
         assertEquals(3, healthy.jitterTargetFrames)
         assertEquals(40L, healthy.jitterWaitMs)
+    }
+
+    @Test
+    fun `playback underruns increase receive buffer without lowering transmit bitrate`() {
+        val controller = AdaptiveAudioController()
+        val degraded = controller.observePlaybackUnderruns(3)
+
+        assertEquals(ConnectionQualityLevel.POOR, degraded.level)
+        assertEquals(32, degraded.bitrateKbps)
+        assertEquals(15, degraded.expectedPacketLossPercent)
+        assertEquals(5, degraded.jitterTargetFrames)
+        assertEquals(80L, degraded.jitterWaitMs)
+    }
+
+    @Test
+    fun `incoming cadence jitter adapts receive buffer but not transmit encoder`() {
+        val controller = AdaptiveAudioController()
+        var arrivalNanos = 1_000_000_000L
+        controller.observeAudioArrival(arrivalNanos)
+        repeat(40) {
+            arrivalNanos += 60_000_000L
+            controller.observeAudioArrival(arrivalNanos)
+        }
+        val degraded = controller.snapshot()
+
+        assertEquals(ConnectionQualityLevel.POOR, degraded.level)
+        assertEquals(32, degraded.bitrateKbps)
+        assertEquals(15, degraded.expectedPacketLossPercent)
+        assertEquals(5, degraded.jitterTargetFrames)
+        assertEquals(80L, degraded.jitterWaitMs)
+    }
+
+    @Test
+    fun `receive buffer recovers independently after healthy windows`() {
+        val clock = Clock()
+        val controller = AdaptiveAudioController(clock::get)
+        val degraded = controller.observePlaybackUnderruns(1)
+        assertEquals(4, degraded.jitterTargetFrames)
+        assertEquals(32, degraded.bitrateKbps)
+
+        clock.now += 6_000
+        repeat(4) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
+        val recovered = controller.snapshot()
+        assertEquals(3, recovered.jitterTargetFrames)
+        assertEquals(40L, recovered.jitterWaitMs)
+        assertEquals(32, recovered.bitrateKbps)
+        assertEquals(15, recovered.expectedPacketLossPercent)
     }
 
     @Test
@@ -131,6 +178,7 @@ class AdaptiveAudioControllerTest {
 
         assertEquals(ConnectionQualityLevel.FAIR, result.level)
         assertEquals(24, result.bitrateKbps)
+        assertEquals(3, result.jitterTargetFrames)
     }
 
     @Test
