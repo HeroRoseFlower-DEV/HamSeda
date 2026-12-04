@@ -1,0 +1,118 @@
+package com.hamseda.walkie
+
+import com.hamseda.walkie.audio.AdaptiveAudioController
+import com.hamseda.walkie.audio.ConnectionQualityLevel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdaptiveAudioControllerTest {
+    private class Clock(var now: Long = 0L) {
+        fun get(): Long = now
+    }
+
+    @Test
+    fun `starts with a safe Opus profile and measuring quality`() {
+        val controller = AdaptiveAudioController()
+        val snapshot = controller.snapshot()
+
+        assertEquals(ConnectionQualityLevel.MEASURING, snapshot.level)
+        assertEquals(32, snapshot.bitrateKbps)
+        assertEquals(3, snapshot.jitterTargetFrames)
+        assertEquals(40L, snapshot.jitterWaitMs)
+    }
+
+    @Test
+    fun `high measured RTT immediately lowers bitrate and expands jitter protection`() {
+        val controller = AdaptiveAudioController()
+
+        val result = controller.observeRoundTrip(700L)
+
+        assertEquals(ConnectionQualityLevel.POOR, result.level)
+        assertEquals(16, result.bitrateKbps)
+        assertEquals(35, result.expectedPacketLossPercent)
+        assertEquals(5, result.jitterTargetFrames)
+        assertEquals(80L, result.jitterWaitMs)
+    }
+
+    @Test
+    fun `moderate outbound pressure selects a balanced profile`() {
+        val controller = AdaptiveAudioController()
+
+        val result = controller.observeSendWindow(
+            queueAverageMs = 60.0,
+            queueMaxMs = 90.0,
+            sendAverageMs = 12.0,
+            sendMaxMs = 20.0,
+            droppedFrames = 0L,
+        )
+
+        assertEquals(ConnectionQualityLevel.FAIR, result.level)
+        assertEquals(24, result.bitrateKbps)
+        assertEquals(22, result.expectedPacketLossPercent)
+        assertEquals(4, result.jitterTargetFrames)
+        assertEquals(60L, result.jitterWaitMs)
+    }
+
+    @Test
+    fun `bitrate recovery is gradual and requires stable windows`() {
+        val clock = Clock()
+        val controller = AdaptiveAudioController(clock::get)
+        val degraded = controller.observeSendWindow(
+            queueAverageMs = 60.0,
+            queueMaxMs = 90.0,
+            sendAverageMs = 10.0,
+            sendMaxMs = 15.0,
+            droppedFrames = 0L,
+        )
+        assertEquals(24, degraded.bitrateKbps)
+
+        clock.now += 6_000
+        repeat(2) {
+            val stable = controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L)
+            assertEquals(24, stable.bitrateKbps)
+        }
+        val recovered = controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L)
+        assertEquals(28, recovered.bitrateKbps)
+        assertEquals(ConnectionQualityLevel.GOOD, recovered.level)
+    }
+
+    @Test
+    fun `a newly dropped frame degrades profile without waiting for RTT`() {
+        val controller = AdaptiveAudioController()
+
+        val result = controller.observeSendWindow(
+            queueAverageMs = 10.0,
+            queueMaxMs = 20.0,
+            sendAverageMs = 5.0,
+            sendMaxMs = 10.0,
+            droppedFrames = 1L,
+        )
+
+        assertEquals(ConnectionQualityLevel.FAIR, result.level)
+        assertEquals(24, result.bitrateKbps)
+    }
+
+    @Test
+    fun `round trip smoothing rejects a single extreme spike from dominating next sample`() {
+        val controller = AdaptiveAudioController()
+        controller.observeRoundTrip(80L)
+        val result = controller.observeRoundTrip(800L)
+
+        assertNotNull(result.roundTripMs)
+        assertTrue(result.roundTripMs!! < 800)
+        assertTrue(result.roundTripMs!! > 80)
+    }
+
+    @Test
+    fun `audio arrival estimator ignores inter-burst silence`() {
+        val controller = AdaptiveAudioController()
+        val first = 1_000_000_000L
+        controller.observeAudioArrival(first)
+        controller.observeAudioArrival(first + 20_000_000L)
+        val afterSilence = controller.observeAudioArrival(first + 1_000_000_000L)
+
+        assertEquals(null, afterSilence.jitterMs)
+    }
+}
