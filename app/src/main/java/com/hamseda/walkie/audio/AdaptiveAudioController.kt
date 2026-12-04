@@ -174,10 +174,13 @@ class AdaptiveAudioController(
         val rtt = rttEstimateMs
         // Use the worse of receive-cadence variation and RTT variation for
         // adaptation decisions, but expose receive jitter alone to the UI.
-        val linkVariationMs = listOfNotNull(
-            receiveJitterMs,
-            rtt?.let { rttVariationMs },
-        ).maxOrNull()
+        val receiveVariation = receiveJitterMs
+        val rttVariation = if (rtt != null) rttVariationMs else null
+        val linkVariationMs = when {
+            receiveVariation == null -> rttVariation
+            rttVariation == null -> receiveVariation
+            else -> maxOf(receiveVariation, rttVariation)
+        }
 
         val severe = (rtt != null && rtt >= SEVERE_RTT_MS) ||
             (linkVariationMs != null && linkVariationMs >= SEVERE_JITTER_MS) ||
