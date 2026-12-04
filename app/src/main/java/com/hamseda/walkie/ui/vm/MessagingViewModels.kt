@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -38,15 +39,22 @@ class ChatViewModel(
 ) : ViewModel() {
     private val engine: MessagingEngine = deps.messaging
 
-    private val recentMessages: StateFlow<List<MessagingEngine.MessageView>> =
-        engine.observeMessages(peerId, PAGE_SIZE)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     private val olderMessages = MutableStateFlow<List<MessagingEngine.MessageView>>(emptyList())
     private val _loadingOlder = MutableStateFlow(false)
     val loadingOlder: StateFlow<Boolean> = _loadingOlder
     private val _hasMoreOlder = MutableStateFlow(true)
     val hasMoreOlder: StateFlow<Boolean> = _hasMoreOlder
+    private var pagingInitialized = false
+
+    private val recentMessages: StateFlow<List<MessagingEngine.MessageView>> =
+        engine.observeMessages(peerId, PAGE_SIZE)
+            .onEach { rows ->
+                if (!pagingInitialized) {
+                    pagingInitialized = true
+                    _hasMoreOlder.value = rows.size == PAGE_SIZE
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Chronological merged history; only the newest 50 rows stay live-observed in Room. */
     val messages: StateFlow<List<MessagingEngine.MessageView>> =
@@ -84,21 +92,7 @@ class ChatViewModel(
     init {
         engine.setActivePeer(peerId)
         viewModelScope.launch { engine.markReadVisible(peerId) }
-        // Decide whether older history exists once, from the first Room page.
-        viewModelScope.launch {
-            recentMessages.collect { rows ->
-                if (!_pagingInitialized && rows.isNotEmpty()) {
-                    _pagingInitialized = true
-                    _hasMoreOlder.value = rows.size == PAGE_SIZE
-                } else if (!_pagingInitialized && rows.isEmpty()) {
-                    _pagingInitialized = true
-                    _hasMoreOlder.value = false
-                }
-            }
-        }
     }
-
-    private var _pagingInitialized = false
 
     /** Requests one older keyset page when the user reaches the top of loaded history. */
     fun loadOlderMessages() {
