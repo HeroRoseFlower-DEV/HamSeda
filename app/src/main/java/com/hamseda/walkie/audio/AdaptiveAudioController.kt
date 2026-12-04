@@ -70,6 +70,8 @@ class AdaptiveAudioController(
     private var jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
     private var jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
     private var healthyWindows = 0
+    /** 0=healthy, 1=moderate, 2=severe. Recovery is deliberately staged. */
+    private var adaptationSeverity = 0
     private var lastProfileChangeMs = -PROFILE_CHANGE_COOLDOWN_MS
 
     @Synchronized
@@ -91,6 +93,7 @@ class AdaptiveAudioController(
         jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
         jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
         healthyWindows = 0
+        adaptationSeverity = 0
         lastProfileChangeMs = nowMs() - PROFILE_CHANGE_COOLDOWN_MS
         return snapshotLocked()
     }
@@ -199,6 +202,7 @@ class AdaptiveAudioController(
         val now = nowMs()
         when {
             severe -> {
+                adaptationSeverity = 2
                 healthyWindows = 0
                 applyProfileLocked(
                     bitrate = SEVERE_BITRATE_BPS,
@@ -210,10 +214,10 @@ class AdaptiveAudioController(
             }
             moderate -> {
                 healthyWindows = 0
-                // Do not immediately raise bitrate just because a severe link
-                // improved to merely fair. The encoder must first see stable
-                // healthy windows, avoiding oscillation on marginal radios.
-                if (bitrateBps > MODERATE_BITRATE_BPS) {
+                // A severe profile is not relaxed by one merely-moderate
+                // sample. This hysteresis protects speech through fading links.
+                if (adaptationSeverity < 2) {
+                    adaptationSeverity = 1
                     applyProfileLocked(
                         bitrate = MODERATE_BITRATE_BPS,
                         lossPercent = MODERATE_PACKET_LOSS_PERCENT,
@@ -221,32 +225,45 @@ class AdaptiveAudioController(
                         waitMs = MODERATE_JITTER_WAIT_MS,
                         now = now,
                     )
-                } else {
-                    packetLossPercent = MODERATE_PACKET_LOSS_PERCENT
-                    jitterTargetFrames = MODERATE_JITTER_TARGET_FRAMES
-                    jitterWaitMs = MODERATE_JITTER_WAIT_MS
                 }
             }
-            else -> {
-                packetLossPercent = HEALTHY_PACKET_LOSS_PERCENT
-                jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
-                jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
-                if (allowRecovery && bitrateBps < ConnectionQuality.DEFAULT_BITRATE_BPS) {
-                    healthyWindows++
-                    if (healthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
-                        now - lastProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
-                    ) {
-                        applyProfileLocked(
-                            bitrate = (bitrateBps + BITRATE_RECOVERY_STEP_BPS)
-                                .coerceAtMost(ConnectionQuality.DEFAULT_BITRATE_BPS),
-                            lossPercent = HEALTHY_PACKET_LOSS_PERCENT,
-                            targetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES,
-                            waitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS,
-                            now = now,
-                        )
-                        healthyWindows = 0
+            allowRecovery -> {
+                healthyWindows++
+                if (healthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
+                    now - lastProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
+                ) {
+                    val nextBitrate = (bitrateBps + BITRATE_RECOVERY_STEP_BPS)
+                        .coerceAtMost(ConnectionQuality.DEFAULT_BITRATE_BPS)
+                    // Severe -> moderate -> healthy. Bitrate rises in 4 kbps
+                    // steps; FEC hint and jitter protection change only at
+                    // these confirmed recovery stages, never on a single dip.
+                    adaptationSeverity = when {
+                        adaptationSeverity >= 2 && nextBitrate >= MODERATE_BITRATE_BPS -> 1
+                        adaptationSeverity == 1 -> 0
+                        else -> 0
                     }
-                } else if (allowRecovery) {
+                    val lossPercent = when (adaptationSeverity) {
+                        2 -> SEVERE_PACKET_LOSS_PERCENT
+                        1 -> MODERATE_PACKET_LOSS_PERCENT
+                        else -> HEALTHY_PACKET_LOSS_PERCENT
+                    }
+                    val targetFrames = when (adaptationSeverity) {
+                        2 -> SEVERE_JITTER_TARGET_FRAMES
+                        1 -> MODERATE_JITTER_TARGET_FRAMES
+                        else -> ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
+                    }
+                    val waitMs = when (adaptationSeverity) {
+                        2 -> SEVERE_JITTER_WAIT_MS
+                        1 -> MODERATE_JITTER_WAIT_MS
+                        else -> ConnectionQuality.DEFAULT_JITTER_WAIT_MS
+                    }
+                    applyProfileLocked(
+                        bitrate = nextBitrate,
+                        lossPercent = lossPercent,
+                        targetFrames = targetFrames,
+                        waitMs = waitMs,
+                        now = now,
+                    )
                     healthyWindows = 0
                 }
             }
