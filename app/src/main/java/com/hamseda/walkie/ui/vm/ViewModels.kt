@@ -174,8 +174,7 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
                 // stopPeerDiscovery(), which can race connect() and yield ERROR(0).
                 transport.prepareForConnect()
                 VoiceService.start(deps.appContext)
-                val codec = deps.settings.codecPref()
-                deps.manager.startOutgoing(transport, peer, codec)
+                deps.manager.startOutgoing(transport, peer, CodecId.OPUS)
             } finally {
                 _starting.value = false
             }
@@ -197,8 +196,7 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
                 // this so modern startListening() cannot race stopPeerDiscovery().
                 transport.prepareForListen()
                 VoiceService.start(deps.appContext)
-                val codec = deps.settings.codecPref()
-                deps.manager.acceptIncoming(transport, codec) {
+                deps.manager.acceptIncoming(transport, CodecId.OPUS) {
                     onListeningReady?.let { ready ->
                         // Activity-result launchers must be invoked on the UI thread.
                         viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -247,8 +245,6 @@ class PairingViewModel(private val deps: VmDeps) : ViewModel() {
 class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
     val transportPreference = deps.settings.transportPreferenceFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransportPreference.AUTO_RECOMMEND)
-    val codecPref = deps.settings.codecPrefFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CodecId.OPUS)
     val speakerphone = deps.settings.speakerphoneFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val vibration = deps.settings.vibrationFlow
@@ -312,10 +308,6 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
             deps.transports.setPreference(p)
             deps.settings.setTransportPreference(p)
         }
-    }
-
-    fun setCodec(codecId: Byte) {
-        viewModelScope.launch { deps.settings.setCodecPref(codecId) }
     }
 
     fun setSpeakerphone(on: Boolean) {
