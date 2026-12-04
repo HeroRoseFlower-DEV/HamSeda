@@ -72,9 +72,13 @@ class AdaptiveAudioController(
     private var jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
     private var jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
     private var healthyWindows = 0
-    /** 0=healthy, 1=moderate, 2=severe. Recovery is deliberately staged. */
+    /** Outbound encoder state: 0=healthy, 1=moderate, 2=severe. */
     private var adaptationSeverity = 0
     private var lastProfileChangeMs = -PROFILE_CHANGE_COOLDOWN_MS
+    /** Receive playout state is independent of the local transmit encoder. */
+    private var jitterSeverity = 0
+    private var jitterHealthyWindows = 0
+    private var lastJitterProfileChangeMs = -PROFILE_CHANGE_COOLDOWN_MS
 
     @Synchronized
     fun reset(): ConnectionQuality {
@@ -97,6 +101,9 @@ class AdaptiveAudioController(
         healthyWindows = 0
         adaptationSeverity = 0
         lastProfileChangeMs = nowMs() - PROFILE_CHANGE_COOLDOWN_MS
+        jitterSeverity = 0
+        jitterHealthyWindows = 0
+        lastJitterProfileChangeMs = nowMs() - PROFILE_CHANGE_COOLDOWN_MS
         return snapshotLocked()
     }
 
@@ -174,81 +181,84 @@ class AdaptiveAudioController(
 
     private fun recomputeLocked(allowRecovery: Boolean): ConnectionQuality {
         val rtt = rttEstimateMs
-        // Use the worse of receive-cadence variation and RTT variation for
-        // adaptation decisions, but expose receive jitter alone to the UI.
-        val receiveVariation = receiveJitterMs
-        val rttVariation = if (rtt != null) rttVariationMs else null
-        val linkVariationMs = when {
-            receiveVariation == null -> rttVariation
-            rttVariation == null -> receiveVariation
-            else -> maxOf(receiveVariation, rttVariation)
+        // Keep directional measurements separate:
+        // - RTT variation + local sender queue/write/drop metrics drive TX Opus.
+        // - incoming frame cadence + AudioTrack underruns drive the RX jitter buffer.
+        // A bad peer-to-local stream must not unnecessarily lower this phone's uplink.
+        val receiveVariationMs = receiveJitterMs
+        val rttVariationForTxMs = if (rtt != null) rttVariationMs else null
+        val overallVariationMs = when {
+            receiveVariationMs == null -> rttVariationForTxMs
+            rttVariationForTxMs == null -> receiveVariationMs
+            else -> maxOf(receiveVariationMs, rttVariationForTxMs)
         }
 
-        val severe = (rtt != null && rtt >= SEVERE_RTT_MS) ||
-            (linkVariationMs != null && linkVariationMs >= SEVERE_JITTER_MS) ||
+        val severeTx = (rtt != null && rtt >= SEVERE_RTT_MS) ||
+            (rttVariationForTxMs != null && rttVariationForTxMs >= SEVERE_JITTER_MS) ||
             sendQueueAverageMs >= SEVERE_QUEUE_AVERAGE_MS ||
             sendQueueMaxMs >= SEVERE_QUEUE_MAX_MS ||
             sendDurationAverageMs >= SEVERE_SEND_AVERAGE_MS ||
             sendDurationMaxMs >= SEVERE_SEND_MAX_MS ||
-            recentDroppedFrames >= SEVERE_DROPPED_FRAMES ||
-            underrunsSinceWindow >= SEVERE_UNDERRUNS
+            recentDroppedFrames >= SEVERE_DROPPED_FRAMES
 
-        val moderate = !severe && (
+        val moderateTx = !severeTx && (
             (rtt != null && rtt >= MODERATE_RTT_MS) ||
-                (linkVariationMs != null && linkVariationMs >= MODERATE_JITTER_MS) ||
+                (rttVariationForTxMs != null && rttVariationForTxMs >= MODERATE_JITTER_MS) ||
                 sendQueueAverageMs >= MODERATE_QUEUE_AVERAGE_MS ||
                 sendQueueMaxMs >= MODERATE_QUEUE_MAX_MS ||
                 sendDurationAverageMs >= MODERATE_SEND_AVERAGE_MS ||
                 sendDurationMaxMs >= MODERATE_SEND_MAX_MS ||
-                recentDroppedFrames > 0L ||
+                recentDroppedFrames > 0L
+            )
+
+        val severeRx = (receiveVariationMs != null && receiveVariationMs >= SEVERE_JITTER_MS) ||
+            underrunsSinceWindow >= SEVERE_UNDERRUNS
+        val moderateRx = !severeRx && (
+            (receiveVariationMs != null && receiveVariationMs >= MODERATE_JITTER_MS) ||
                 underrunsSinceWindow > 0
             )
 
+        val severe = severeTx || severeRx
+        val moderate = !severe && (moderateTx || moderateRx)
         val now = nowMs()
+
+        // TX adaptation is driven only by outbound pressure and RTT. The encoder
+        // is the local uplink, so receive jitter and speaker underruns are excluded.
         when {
-            severe -> {
+            severeTx -> {
                 adaptationSeverity = 2
                 healthyWindows = 0
-                applyProfileLocked(
+                applyTransmitProfileLocked(
                     bitrate = SEVERE_BITRATE_BPS,
                     lossPercent = SEVERE_PACKET_LOSS_PERCENT,
-                    targetFrames = SEVERE_JITTER_TARGET_FRAMES,
-                    waitMs = SEVERE_JITTER_WAIT_MS,
                     now = now,
                 )
             }
-            moderate -> {
+            moderateTx -> {
                 healthyWindows = 0
-                // A severe profile is not relaxed by one merely-moderate
-                // sample. This hysteresis protects speech through fading links.
+                // A severe profile is not relaxed by one merely-moderate sample.
                 if (adaptationSeverity < 2) {
                     adaptationSeverity = 1
-                    applyProfileLocked(
+                    applyTransmitProfileLocked(
                         bitrate = MODERATE_BITRATE_BPS,
                         lossPercent = MODERATE_PACKET_LOSS_PERCENT,
-                        targetFrames = MODERATE_JITTER_TARGET_FRAMES,
-                        waitMs = MODERATE_JITTER_WAIT_MS,
                         now = now,
                     )
                 }
             }
-            allowRecovery -> {
+            allowRecovery && adaptationSeverity > 0 -> {
                 healthyWindows++
                 if (healthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
                     now - lastProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
                 ) {
                     val nextBitrate = (bitrateBps + BITRATE_RECOVERY_STEP_BPS)
                         .coerceAtMost(ConnectionQuality.DEFAULT_BITRATE_BPS)
-                    // Severe -> moderate -> healthy. Bitrate rises in 4 kbps
-                    // steps; FEC hint and jitter protection change only at
-                    // these confirmed recovery stages, never on a single dip.
+                    // Severe -> moderate -> healthy. Keep the severe loss hint
+                    // until 24 kbps, then step to the moderate hint; recover
+                    // from moderate to healthy only after another stable window set.
                     adaptationSeverity = when {
-                        // Keep the severe FEC/jitter protection while bitrate
-                        // climbs from 16 to 20 kbps. Only after reaching the
-                        // moderate 24 kbps stage may protection be relaxed.
                         adaptationSeverity >= 2 && nextBitrate < MODERATE_BITRATE_BPS -> 2
                         adaptationSeverity >= 2 -> 1
-                        adaptationSeverity == 1 -> 0
                         else -> 0
                     }
                     val lossPercent = when (adaptationSeverity) {
@@ -256,35 +266,53 @@ class AdaptiveAudioController(
                         1 -> MODERATE_PACKET_LOSS_PERCENT
                         else -> HEALTHY_PACKET_LOSS_PERCENT
                     }
-                    val targetFrames = when (adaptationSeverity) {
-                        2 -> SEVERE_JITTER_TARGET_FRAMES
-                        1 -> MODERATE_JITTER_TARGET_FRAMES
-                        else -> ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
-                    }
-                    val waitMs = when (adaptationSeverity) {
-                        2 -> SEVERE_JITTER_WAIT_MS
-                        1 -> MODERATE_JITTER_WAIT_MS
-                        else -> ConnectionQuality.DEFAULT_JITTER_WAIT_MS
-                    }
-                    applyProfileLocked(
+                    applyTransmitProfileLocked(
                         bitrate = nextBitrate,
                         lossPercent = lossPercent,
-                        targetFrames = targetFrames,
-                        waitMs = waitMs,
                         now = now,
                     )
                     healthyWindows = 0
                 }
             }
+            allowRecovery -> healthyWindows = 0
         }
 
-        val hasMeasurements = rtt != null || linkVariationMs != null || hasSendWindow || underrunsSinceWindow > 0
+        // RX buffer adaptation is independent. A poor incoming cadence or local
+        // playback starvation increases buffering; healthy windows reduce it
+        // gradually without touching the transmit Opus profile.
+        when {
+            severeRx -> {
+                jitterSeverity = 2
+                jitterHealthyWindows = 0
+                applyReceiveBufferProfileLocked(jitterSeverity, now)
+            }
+            moderateRx -> {
+                jitterHealthyWindows = 0
+                if (jitterSeverity < 2) {
+                    jitterSeverity = 1
+                    applyReceiveBufferProfileLocked(jitterSeverity, now)
+                }
+            }
+            allowRecovery && jitterSeverity > 0 -> {
+                jitterHealthyWindows++
+                if (jitterHealthyWindows >= HEALTHY_WINDOWS_TO_RECOVER &&
+                    now - lastJitterProfileChangeMs >= PROFILE_CHANGE_COOLDOWN_MS
+                ) {
+                    jitterSeverity = (jitterSeverity - 1).coerceAtLeast(0)
+                    applyReceiveBufferProfileLocked(jitterSeverity, now)
+                    jitterHealthyWindows = 0
+                }
+            }
+            allowRecovery -> jitterHealthyWindows = 0
+        }
+
+        val hasMeasurements = rtt != null || overallVariationMs != null || hasSendWindow || underrunsSinceWindow > 0
         qualityLevel = when {
             !hasMeasurements -> ConnectionQualityLevel.MEASURING
             severe -> ConnectionQualityLevel.POOR
             moderate -> ConnectionQualityLevel.FAIR
             rtt != null && rtt <= EXCELLENT_RTT_MS &&
-                (linkVariationMs == null || linkVariationMs <= EXCELLENT_JITTER_MS) &&
+                (overallVariationMs == null || overallVariationMs <= EXCELLENT_JITTER_MS) &&
                 sendQueueAverageMs <= EXCELLENT_QUEUE_MS &&
                 recentDroppedFrames == 0L && underrunsSinceWindow == 0 ->
                 ConnectionQualityLevel.EXCELLENT
@@ -302,22 +330,32 @@ class AdaptiveAudioController(
         )
     }
 
-    private fun applyProfileLocked(
+    private fun applyTransmitProfileLocked(
         bitrate: Int,
         lossPercent: Int,
-        targetFrames: Int,
-        waitMs: Long,
         now: Long,
     ) {
-        val changed = bitrateBps != bitrate ||
-            packetLossPercent != lossPercent ||
-            jitterTargetFrames != targetFrames ||
-            jitterWaitMs != waitMs
+        val changed = bitrateBps != bitrate || packetLossPercent != lossPercent
         bitrateBps = bitrate
         packetLossPercent = lossPercent
+        if (changed) lastProfileChangeMs = now
+    }
+
+    private fun applyReceiveBufferProfileLocked(severity: Int, now: Long) {
+        val targetFrames = when (severity) {
+            2 -> SEVERE_JITTER_TARGET_FRAMES
+            1 -> MODERATE_JITTER_TARGET_FRAMES
+            else -> ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
+        }
+        val waitMs = when (severity) {
+            2 -> SEVERE_JITTER_WAIT_MS
+            1 -> MODERATE_JITTER_WAIT_MS
+            else -> ConnectionQuality.DEFAULT_JITTER_WAIT_MS
+        }
+        val changed = jitterTargetFrames != targetFrames || jitterWaitMs != waitMs
         jitterTargetFrames = targetFrames
         jitterWaitMs = waitMs
-        if (changed) lastProfileChangeMs = now
+        if (changed) lastJitterProfileChangeMs = now
     }
 
     private fun snapshotLocked(): ConnectionQuality = ConnectionQuality(
