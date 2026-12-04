@@ -27,6 +27,8 @@ The workflow's third-party actions remain pinned to full commit SHAs. The emulat
 - Platform ECDH P-256, key derivation, and AES-GCM seal/open.
 - Actual packaged JNI library load and runtime libopus version.
 - 20 ms Opus encode/decode, signal energy/correlation, DTX, in-band FEC behavior, reset, and invalid-input rejection.
+- Room v1-to-v3 migration, transactional message DAO behavior, retry identity, and keyset-paged conversation history.
+- Private attachment staging, exact-size/SHA-256 verification, and rejection of mismatched file hashes.
 
 Existing JVM tests continue to cover protocol/session state machines, replay/security invariants, and transport framing. Emulator tests supplement those tests; they do not replace them.
 
