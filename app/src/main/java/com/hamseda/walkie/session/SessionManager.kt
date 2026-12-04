@@ -1,7 +1,9 @@
 package com.hamseda.walkie.session
 
 import android.util.Log
+import com.hamseda.walkie.audio.AdaptiveAudioController
 import com.hamseda.walkie.audio.AudioCodec
+import com.hamseda.walkie.audio.ConnectionQuality
 import com.hamseda.walkie.audio.AudioPipeline
 import com.hamseda.walkie.audio.JitterBuffer
 import com.hamseda.walkie.audio.OpusCodec
@@ -147,6 +149,10 @@ class SessionManager(
     private val _transportState = MutableStateFlow(TransportState.IDLE)
     val transportState: StateFlow<TransportState> = _transportState.asStateFlow()
 
+    private val _connectionQuality = MutableStateFlow(ConnectionQuality())
+    /** Live, smoothed connection quality for the active authenticated peer session. */
+    val connectionQuality: StateFlow<ConnectionQuality> = _connectionQuality.asStateFlow()
+
     private val _sasCode = MutableStateFlow<String?>(null)
     val sasCode: StateFlow<String?> = _sasCode.asStateFlow()
 
@@ -262,6 +268,12 @@ class SessionManager(
     private var receivedAudioSeq: Long = 0
     private val replay = ReplayProtection()
     private val jitter = JitterBuffer()
+    private val adaptiveAudio = AdaptiveAudioController()
+    private var lastAdaptiveDropCount = 0L
+    private var lastReportedPlaybackUnderruns = 0
+    private var lastQualityUiPublishAtMs = 0L
+    @Volatile private var pendingPingNonce = 0L
+    @Volatile private var pendingPingSentAtNanos = 0L
     private val floor = FloorController(elapsedClock, this)
 
     /**
@@ -520,6 +532,7 @@ class SessionManager(
 
     private fun recordAudioReceiveTiming() {
         val now = System.nanoTime()
+        publishAdaptiveQuality(adaptiveAudio.observeAudioArrival(now))
         val previous = lastAudioReceiveAtNanos
         lastAudioReceiveAtNanos = now
         audioReceiveWindowFrames++
@@ -598,6 +611,20 @@ class SessionManager(
         audioTransportMaxNanos = maxOf(audioTransportMaxNanos, transportNanos)
         if (audioTimingSamples < AUDIO_TIMING_LOG_INTERVAL) return
 
+        val droppedNow = outboundQueue.droppedAudioFrames
+        val droppedDelta = (droppedNow - lastAdaptiveDropCount).coerceAtLeast(0L)
+        lastAdaptiveDropCount = droppedNow
+        val frameCount = audioTimingSamples.coerceAtLeast(1)
+        publishAdaptiveQuality(
+            adaptiveAudio.observeSendWindow(
+                queueAverageMs = audioQueueWaitTotalNanos / frameCount / 1_000_000.0,
+                queueMaxMs = audioQueueWaitMaxNanos / 1_000_000.0,
+                sendAverageMs = audioTransportTotalNanos / frameCount / 1_000_000.0,
+                sendMaxMs = audioTransportMaxNanos / 1_000_000.0,
+                droppedFrames = droppedDelta,
+            ),
+        )
+
         fun avgMs(totalNanos: Long) =
             String.format(java.util.Locale.ROOT, "%.2f", totalNanos / audioTimingSamples / 1_000_000.0)
         fun maxMs(valueNanos: Long) =
@@ -617,6 +644,46 @@ class SessionManager(
                 "droppedAudioTotal=${outboundQueue.droppedAudioFrames}",
         )
         resetAudioTimingWindow()
+    }
+
+    /**
+     * Applies the controller's local uplink profile without replacing the
+     * live Opus encoder or resetting its prediction state. The receive-side
+     * decoder is never retuned. UI publication is throttled to avoid
+     * recomposing the Home screen for every 20 ms audio frame.
+     */
+    private fun publishAdaptiveQuality(profile: ConnectionQuality) {
+        val encoder = txCodec as? OpusCodec
+        if (encoder != null) {
+            val applied = try {
+                encoder.updateNetworkProfile(
+                    bitrateBps = profile.bitrateBps,
+                    expectedPacketLossPercent = profile.expectedPacketLossPercent,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "adaptive Opus profile update failed: ${e.javaClass.simpleName}")
+                false
+            }
+            if (!applied) {
+                AppLog.log(TAG, "adaptive Opus profile could not be applied to the active encoder")
+            }
+        }
+        jitter.updateNetworkTuning(
+            targetFrames = profile.jitterTargetFrames,
+            maxWaitMs = profile.jitterWaitMs,
+        )
+
+        val previous = _connectionQuality.value
+        val materialChange = previous.level != profile.level ||
+            previous.bitrateBps != profile.bitrateBps ||
+            previous.expectedPacketLossPercent != profile.expectedPacketLossPercent ||
+            previous.jitterTargetFrames != profile.jitterTargetFrames ||
+            previous.jitterWaitMs != profile.jitterWaitMs
+        val now = elapsedClock()
+        if (materialChange || now - lastQualityUiPublishAtMs >= QUALITY_UI_UPDATE_INTERVAL_MS) {
+            _connectionQuality.value = profile
+            lastQualityUiPublishAtMs = now
+        }
     }
 
     private fun stopSender() {
@@ -1008,6 +1075,8 @@ class SessionManager(
         stopTransmit()
         stopSenderAndJoin() // flush-then-wipe: join the sender before hs.keys are wiped below
         livenessJob?.cancel(); livenessJob = null
+        pendingPingNonce = 0L
+        pendingPingSentAtNanos = 0L
         synchronized(sessionEntryLock) {
             runOnAudioExecutor {
                 try { audio.stopPlayback() } catch (e: Exception) { Log.w(TAG, "teardown: stopPlayback failed: ${e.javaClass.simpleName}") }
@@ -1018,11 +1087,15 @@ class SessionManager(
             floor.reset()
             jitter.reset()
             replay.reset()
+            lastReportedPlaybackUnderruns = 0
             receivedAudioSeq = 0
             synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
             // hs.wipe() inside wipeSecrets() already reset all handshake flags
             // (sent markers, hello/codec state); do not duplicate them here.
             wipeSecrets()
+            _connectionQuality.value = adaptiveAudio.reset()
+            lastAdaptiveDropCount = outboundQueue.droppedAudioFrames
+            lastQualityUiPublishAtMs = 0L
         }
         pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
         pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
@@ -2009,6 +2082,17 @@ class SessionManager(
         }
         jitter.reset()
         replay.reset()
+        lastAdaptiveDropCount = outboundQueue.droppedAudioFrames
+        lastReportedPlaybackUnderruns = 0
+        pendingPingNonce = 0L
+        pendingPingSentAtNanos = 0L
+        lastQualityUiPublishAtMs = 0L
+        val initialAdaptiveProfile = adaptiveAudio.reset()
+        _connectionQuality.value = initialAdaptiveProfile
+        jitter.updateNetworkTuning(
+            initialAdaptiveProfile.jitterTargetFrames,
+            initialAdaptiveProfile.jitterWaitMs,
+        )
         lastPeerSeen = elapsedClock()
         receivedAudioSeq = 0
         resetAudioReceiveTiming()
@@ -2094,8 +2178,15 @@ class SessionManager(
                 }
                 if (now - lastPingSent > Protocol.PING_INTERVAL_MS) {
                     lastPingSent = now
+                    // The opaque 8-byte echo is already part of protocol v5.
+                    // Encode a monotonic token locally; the peer returns it
+                    // unchanged in the authenticated PONG so RTT is measured
+                    // without synchronized wall clocks or a protocol bump.
+                    val sentAtNanos = System.nanoTime()
+                    pendingPingNonce = sentAtNanos
+                    pendingPingSentAtNanos = sentAtNanos
                     val ping = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-                        .putLong(clock()).array()
+                        .putLong(sentAtNanos).array()
                     enqueueControl(MessageType.PING, ping)
                 }
             }
@@ -2170,7 +2261,17 @@ class SessionManager(
                 }
                 MessageType.FLOOR_DENY -> floor.onDeny(plaintext[0])
                 MessageType.PING -> enqueueControl(MessageType.PONG, plaintext)
-                MessageType.PONG -> Unit
+                MessageType.PONG -> {
+                    val echoedNonce = ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).long
+                    val expectedNonce = pendingPingNonce
+                    if (expectedNonce != 0L && echoedNonce == expectedNonce) {
+                        val sentAtNanos = pendingPingSentAtNanos
+                        pendingPingNonce = 0L
+                        pendingPingSentAtNanos = 0L
+                        val elapsedNanos = (System.nanoTime() - sentAtNanos).coerceAtLeast(0L)
+                        publishAdaptiveQuality(adaptiveAudio.observeRoundTrip(elapsedNanos / 1_000_000L))
+                    }
+                }
                 MessageType.SAS_CONFIRM -> _peerSasConfirmed.value = true
                 // Offline text messaging: hand the authenticated plaintext to
                 // the registered MessagingEngine. A copy is passed because the
@@ -2464,6 +2565,16 @@ class SessionManager(
         }
     }
 
+    override fun onPlaybackHealth(underruns: Int) {
+        val delta = (underruns - lastReportedPlaybackUnderruns).coerceAtLeast(0)
+        if (underruns > lastReportedPlaybackUnderruns) {
+            lastReportedPlaybackUnderruns = underruns
+        }
+        if (delta > 0) {
+            publishAdaptiveQuality(adaptiveAudio.observePlaybackUnderruns(delta))
+        }
+    }
+
     override fun onPlaybackError(message: String) {
         Log.w(TAG, "playback error: $message")
         AppLog.log(TAG, "playback error: $message")
@@ -2486,6 +2597,7 @@ class SessionManager(
         private const val AUDIO_DROP_LOG_INTERVAL = 50L
         private const val AUDIO_TIMING_LOG_INTERVAL = 50
         private const val AUDIO_RECEIVE_TIMING_LOG_INTERVAL = 50
+        private const val QUALITY_UI_UPDATE_INTERVAL_MS = 1_000L
         /** Intervals beyond this are reported separately from continuous speech cadence. */
         private const val AUDIO_BURST_GAP_THRESHOLD_MS = 250L
         /** Bounded join for the sender coroutine before key wipe (see stopSenderAndJoin). */
