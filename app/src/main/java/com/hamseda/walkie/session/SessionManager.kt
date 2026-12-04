@@ -2177,7 +2177,7 @@ class SessionManager(
                 // buffer is wiped in the finally block below.
                 MessageType.MSG, MessageType.MSG_ACK, MessageType.MSG_READ,
                 MessageType.TYPING, MessageType.CHUNK, MessageType.MSG_HELLO,
-                MessageType.PROFILE, MessageType.PROFILE_PHOTO ->
+                MessageType.PROFILE, MessageType.PROFILE_PHOTO, MessageType.REACTION ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
                     endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)
@@ -2255,13 +2255,16 @@ class SessionManager(
             // Offline messaging frames: bounds-checked here; deeper codec
             // validation happens in MessagingEngine after authentication.
             MessageType.MSG ->
-                if (plaintext.size in 33..(32 + Protocol.MSG_CHUNK_PLAINTEXT)) null
+                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..(Protocol.MSG_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
                 if (plaintext.size in
                     (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..
                     (Protocol.MSG_CHUNK_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid CHUNK payload length"
+            MessageType.REACTION ->
+                if (plaintext.size in Protocol.REACTION_MIN_PAYLOAD_BYTES..Protocol.REACTION_MAX_PAYLOAD_BYTES) null
+                else "invalid REACTION payload length"
             MessageType.MSG_ACK, MessageType.MSG_READ ->
                 if (plaintext.size == 16) null else "invalid messaging id payload length"
             MessageType.TYPING ->
