@@ -272,6 +272,7 @@ class SessionManager(
     private var lastAdaptiveDropCount = 0L
     private var lastReportedPlaybackUnderruns = 0
     private var lastQualityUiPublishAtMs = 0L
+    private val adaptiveQualityPublishLock = Any()
     @Volatile private var pendingPingNonce = 0L
     @Volatile private var pendingPingSentAtNanos = 0L
     private val floor = FloorController(elapsedClock, this)
@@ -652,8 +653,14 @@ class SessionManager(
      * decoder is never retuned. UI publication is throttled to avoid
      * recomposing the Home screen for every 20 ms audio frame.
      */
-    private fun publishAdaptiveQuality(profile: ConnectionQuality) {
-        if (_phase.value != Phase.IN_SESSION) return
+    private fun publishAdaptiveQuality(@Suppress("UNUSED_PARAMETER") update: ConnectionQuality) {
+        synchronized(adaptiveQualityPublishLock) {
+            if (_phase.value != Phase.IN_SESSION) return
+            // Metrics arrive concurrently from playback, receive and sender
+            // threads. Re-read the controller's latest atomic snapshot while
+            // holding the publisher lock so an older delayed callback cannot
+            // overwrite a newer, more conservative profile.
+            val profile = adaptiveAudio.snapshot()
         val encoder = txCodec as? OpusCodec
         val adaptiveApplied = if (encoder != null) {
             // Profile observations may arrive at 50 Hz. The active encoder is
@@ -692,6 +699,7 @@ class SessionManager(
         if (materialChange || now - lastQualityUiPublishAtMs >= QUALITY_UI_UPDATE_INTERVAL_MS) {
             _connectionQuality.value = displayProfile
             lastQualityUiPublishAtMs = now
+        }
         }
     }
 
