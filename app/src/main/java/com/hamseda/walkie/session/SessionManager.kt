@@ -653,6 +653,7 @@ class SessionManager(
      * recomposing the Home screen for every 20 ms audio frame.
      */
     private fun publishAdaptiveQuality(profile: ConnectionQuality) {
+        if (_phase.value != Phase.IN_SESSION) return
         val encoder = txCodec as? OpusCodec
         val adaptiveApplied = if (encoder != null) {
             val applied = try {
@@ -1174,6 +1175,7 @@ class SessionManager(
             }
             jitter.reset()
             replay.reset()
+            _connectionQuality.value = adaptiveAudio.reset().copy(adaptiveEnabled = false)
             pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
             pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
             handshakeStarted = false
