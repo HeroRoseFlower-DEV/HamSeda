@@ -51,6 +51,7 @@ class AdaptiveAudioControllerTest {
         assertEquals(ConnectionQualityLevel.FAIR, result.level)
         assertEquals(24, result.bitrateKbps)
         assertEquals(22, result.expectedPacketLossPercent)
+        assertEquals(ConnectionQualityLevel.FAIR, controller.snapshot().level)
         assertEquals(4, result.jitterTargetFrames)
         assertEquals(60L, result.jitterWaitMs)
     }
