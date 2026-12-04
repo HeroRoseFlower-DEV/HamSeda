@@ -18,6 +18,11 @@ object MessageState {
     const val FAILED = 4
 }
 
+object MessageKind {
+    const val TEXT = 0
+    const val ATTACHMENT = 1
+}
+
 /**
  * One chat message, either direction. `id` is the UUIDv7 string shared with
  * the peer (dedup key); `senderSeq` is the per-sender monotonic sequence used
@@ -26,7 +31,7 @@ object MessageState {
  */
 @Entity(
     tableName = "messages",
-    indices = [Index("peerId"), Index("senderSeq")],
+    indices = [Index("peerId"), Index("senderSeq"), Index(value = ["peerId", "createdAt", "id"])],
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -41,6 +46,14 @@ data class MessageEntity(
     val state: Int = MessageState.QUEUED,
     /** Local insert time; conversation ordering key. */
     val createdAt: Long = System.currentTimeMillis(),
+    /** TEXT for normal messages; ATTACHMENT for a verified private file. */
+    val kind: Int = MessageKind.TEXT,
+    val attachmentName: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSize: Long = 0L,
+    val attachmentSha256: ByteArray? = null,
+    /** Local app-private path; never transmitted to the other device. */
+    val attachmentPath: String? = null,
 )
 
 /**
