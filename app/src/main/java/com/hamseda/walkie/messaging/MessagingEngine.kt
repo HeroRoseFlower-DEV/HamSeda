@@ -418,7 +418,7 @@ class MessagingEngine(
                         dao.scheduleOutboxRetry(
                             item.msgId,
                             attempts,
-                            now + if (item.kind == MessageKind.ATTACHMENT) ATTACHMENT_RESEND_DELAY_MS else RESEND_DELAY_MS,
+                            System.currentTimeMillis() + if (item.kind == MessageKind.ATTACHMENT) ATTACHMENT_RESEND_DELAY_MS else RESEND_DELAY_MS,
                         )
                     }
                 } else {
@@ -1391,7 +1391,7 @@ class MessagingEngine(
         private const val TAG = "MessagingEngine"
         private const val DRAIN_BATCH = 20
         private const val DEFAULT_PAGE_SIZE = 50
-        private const val ATTACHMENT_QUEUE_HEADROOM = 8
+        private const val ATTACHMENT_QUEUE_HEADROOM = 60
         private const val ATTACHMENT_QUEUE_POLL_MS = 25L
         private const val ATTACHMENT_QUEUE_WAIT_LIMIT_MS = 15_000L
         private const val ATTACHMENT_RESEND_DELAY_MS = 60_000L
