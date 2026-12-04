@@ -21,7 +21,7 @@ Each phone adapts its own transmit Opus encoder independently. The native encode
 
 | Profile | Opus target | Opus expected-loss hint | Jitter prime | Gap wait |
 |---|---:|---:|---:|---:|
-| Healthy | 32 kbps | 12% | 3 frames | 40 ms |
+| Healthy | 32 kbps | 15% | 3 frames | 40 ms |
 | Moderate pressure | 24 kbps | 22% | 4 frames | 60 ms |
 | Severe pressure | 16 kbps | 35% | 5 frames | 80 ms |
 
