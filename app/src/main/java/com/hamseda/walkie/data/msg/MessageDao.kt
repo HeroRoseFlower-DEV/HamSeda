@@ -16,6 +16,12 @@ data class OutboxItem(
     val timestamp: Long,
     val attempts: Int,
     val nextRetryAt: Long,
+    val kind: Int,
+    val attachmentName: String?,
+    val attachmentMimeType: String?,
+    val attachmentSize: Long,
+    val attachmentSha256: ByteArray?,
+    val attachmentPath: String?,
 )
 
 /** Per-peer unread badge counts for the conversation list. */
@@ -62,6 +68,24 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOutbox(entry: OutboxEntity)
 
+    /**
+     * Explicit user retry preserves the original message id and senderSeq,
+     * so a message delivered just before its ACK was lost remains idempotent.
+     * Only our own terminal FAILED row can be reopened.
+     */
+    @Transaction
+    suspend fun retryFailedOutgoing(msgId: String): Boolean {
+        if (resetFailedOutgoing(msgId) == 0) return false
+        insertOutbox(OutboxEntity(msgId = msgId, attempts = 0, nextRetryAt = 0L))
+        return true
+    }
+
+    @Query(
+        "UPDATE messages SET state = " + MessageState.QUEUED +
+            " WHERE id = :msgId AND isFromMe = 1 AND state = " + MessageState.FAILED,
+    )
+    suspend fun resetFailedOutgoing(msgId: String): Int
+
     // ---------------------------------------------------------------- outbox
 
     /**
@@ -74,7 +98,10 @@ interface MessageDao {
     @Query(
         "SELECT m.id AS msgId, m.peerId AS peerId, m.senderSeq AS senderSeq, " +
             "m.body AS body, m.timestamp AS timestamp, o.attempts AS attempts, " +
-            "o.nextRetryAt AS nextRetryAt " +
+            "o.nextRetryAt AS nextRetryAt, m.kind AS kind, " +
+            "m.attachmentName AS attachmentName, m.attachmentMimeType AS attachmentMimeType, " +
+            "m.attachmentSize AS attachmentSize, m.attachmentSha256 AS attachmentSha256, " +
+            "m.attachmentPath AS attachmentPath " +
             "FROM outbox o INNER JOIN messages m ON o.msgId = m.id " +
             "WHERE m.peerId = :peerId AND o.nextRetryAt <= :now " +
             "ORDER BY m.senderSeq ASC LIMIT :limit",
@@ -211,6 +238,29 @@ interface MessageDao {
     /** One conversation's messages, oldest first. */
     @Query("SELECT * FROM messages WHERE peerId = :peerId ORDER BY createdAt ASC, id ASC")
     fun observeConversation(peerId: String): Flow<List<MessageEntity>>
+
+    /**
+     * Most recent bounded window, DESC for efficient keyset paging. The
+     * engine reverses it for the chronological UI model.
+     */
+    @Query(
+        "SELECT * FROM messages WHERE peerId = :peerId " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    fun observeRecentConversation(peerId: String, limit: Int): Flow<List<MessageEntity>>
+
+    /** Load the next older page without OFFSET scans or duplicates. */
+    @Query(
+        "SELECT * FROM messages WHERE peerId = :peerId AND " +
+            "(createdAt < :beforeCreatedAt OR (createdAt = :beforeCreatedAt AND id < :beforeId)) " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    suspend fun loadOlderConversationPage(
+        peerId: String,
+        beforeCreatedAt: Long,
+        beforeId: String,
+        limit: Int,
+    ): List<MessageEntity>
 
     /**
      * The latest message of EVERY peer (one row per peer), newest first.
