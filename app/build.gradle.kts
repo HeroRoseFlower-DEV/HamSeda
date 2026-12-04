@@ -141,8 +141,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 
-    // Instrumented tests: compiled in CI via :app:assembleAndroidTest
-    // (execution requires an emulator/device; see docs/TEST_PLAN.md)
+    // Instrumented tests: compiled and executed in CI on the API 35 emulator
+    // via :app:assembleAndroidTest and :app:connectedDebugAndroidTest.
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
