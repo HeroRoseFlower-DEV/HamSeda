@@ -21,6 +21,11 @@ internal class NativeOpusCodec {
         return nativeCreateEncoder(sampleRate, channels, bitrateBps, complexity)
     }
 
+    fun updateEncoderNetworkProfile(encoder: Long, bitrateBps: Int, packetLossPercent: Int): Boolean {
+        check(isAvailable) { "Native libopus is only available on Android." }
+        return nativeUpdateEncoderNetworkProfile(encoder, bitrateBps, packetLossPercent)
+    }
+
     fun createDecoder(sampleRate: Int, channels: Int): Long {
         check(isAvailable) { "Native libopus is only available on Android." }
         return nativeCreateDecoder(sampleRate, channels)
@@ -66,6 +71,12 @@ internal class NativeOpusCodec {
         bitrateBps: Int,
         complexity: Int,
     ): Long
+
+    private external fun nativeUpdateEncoderNetworkProfile(
+        encoder: Long,
+        bitrateBps: Int,
+        packetLossPercent: Int,
+    ): Boolean
 
     private external fun nativeCreateDecoder(sampleRate: Int, channels: Int): Long
 
