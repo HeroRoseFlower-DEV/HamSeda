@@ -7,12 +7,13 @@ import java.io.Closeable
 /**
  * Real-time speech codec backed by the official native libopus 1.6.1 build.
  *
- * Profile: 48 kHz mono PCM16, 20 ms frames, VOIP application, 32 kbps,
+ * Default profile: 48 kHz mono PCM16, 20 ms frames, VOIP application, 32 kbps,
  * voice signal hint, full-band maximum bandwidth, constrained VBR, DTX,
- * and in-band FEC with a 15% expected-loss hint. DTX reduces payload bitrate
- * during silence; FEC is only used when the jitter buffer sees one missing frame
- * and the following packet actually contains LBRR redundancy. This also covers
- * deliberate application-level freshness drops on otherwise reliable transports.
+ * and in-band FEC with a 15% initial expected-loss hint. During a live session,
+ * AdaptiveAudioController may retune the bitrate and loss hint in place using
+ * measured queue pressure, receive cadence, RTT and playback health. DTX reduces
+ * payload bitrate during silence; FEC is only consumed for a single missing
+ * frame when the following packet actually contains LBRR redundancy.
  * Android 8/9 use complexity 4 to leave more CPU headroom on older
  * hardware; API 29+ use complexity 8 for higher encoder analysis quality.
  * The upstream source archive is hash-pinned in CMake;
