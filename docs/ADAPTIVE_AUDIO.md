@@ -17,15 +17,24 @@ The quality label is a smoothed operational estimate, not a radio-signal meter. 
 
 ## Adaptation policy
 
-Each phone adapts its own transmit Opus encoder independently. The native encoder remains alive; the app changes libopus bitrate and expected-loss controls in place, between frames. It does not recreate the encoder, reset its prediction state, or modify the peer's decoder.
+Transmit and receive adaptation are intentionally independent:
 
-| Profile | Opus target | Opus expected-loss hint | Jitter prime | Gap wait |
-|---|---:|---:|---:|---:|
-| Healthy | 32 kbps | 15% | 3 frames | 40 ms |
-| Moderate pressure | 24 kbps | 22% | 4 frames | 60 ms |
-| Severe pressure | 16 kbps | 35% | 5 frames | 80 ms |
+- **TX Opus encoder:** each phone adapts only its own uplink. Authenticated RTT/RTT variation and local outbound queue age, transport write duration, and freshness drops control bitrate and the Opus expected-loss hint. The native encoder remains alive; libopus controls are changed in place between frames. It is not recreated, its prediction state is not reset, and the peer's decoder is not modified.
+- **RX jitter buffer:** incoming 20 ms frame cadence and local AudioTrack underruns control the receive-side buffering. Poor incoming speech does not, by itself, lower this phone's unrelated transmit bitrate.
 
-The app keeps the existing voice application, mono 48 kHz / 20 ms framing, DTX, and in-band FEC. More conservative profiles are applied immediately when sustained delay, queue pressure, frame drops, or playback underruns are observed. Recovery is deliberately slower: after multiple healthy windows and a cooldown, bitrate rises in 4 kbps steps to avoid oscillation.
+| TX profile | Opus target | Opus expected-loss hint |
+|---|---:|---:|
+| Healthy | 32 kbps | 15% |
+| Moderate pressure | 24 kbps | 22% |
+| Severe pressure | 16 kbps | 35% |
+
+| RX profile | Jitter prime | Gap wait |
+|---|---:|---:|
+| Healthy | 3 frames | 40 ms |
+| Moderate pressure | 4 frames | 60 ms |
+| Severe pressure | 5 frames | 80 ms |
+
+The app keeps the existing voice application, mono 48 kHz / 20 ms framing, DTX, and in-band FEC. More conservative profiles are applied immediately when the corresponding directional metrics degrade. Recovery is deliberately slower: after multiple healthy observation windows and a cooldown, bitrate rises in 4 kbps steps, while receive buffering relaxes one stage at a time.
 
 Jitter tuning is bounded and updates the existing queue in place. It does not clear pending packets or reset sequence state. The maximum adaptive gap wait is capped at 120 ms.
 
