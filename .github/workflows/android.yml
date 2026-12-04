@@ -107,8 +107,8 @@ jobs:
         run: ./gradlew :app:assembleRelease -PhamsedaMinify=true --stacktrace
 
       - name: Compile instrumented tests
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        # Keep a dedicated compile failure separate from emulator startup and execution.
+        # Run the Android test-source compile on every PR/push. Emulator install
+        # and execution remain manual because this workflow has no physical radios.
         run: ./gradlew :app:assembleAndroidTest --stacktrace
 
       - name: Start Android Emulator (API 35, x86_64)
