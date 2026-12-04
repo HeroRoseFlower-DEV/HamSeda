@@ -248,6 +248,7 @@ fun HomeScreen(
 
 @Composable
 private fun ConnectionQualityPanel(quality: ConnectionQuality) {
+    val numberLocale = androidx.compose.ui.text.intl.Locale.current.platformLocale
     val (label, tint) = when (quality.level) {
         ConnectionQualityLevel.MEASURING ->
             stringResource(R.string.connection_quality_measuring) to MaterialTheme.colorScheme.onSurfaceVariant
@@ -261,10 +262,10 @@ private fun ConnectionQualityPanel(quality: ConnectionQuality) {
             stringResource(R.string.connection_quality_poor) to MaterialTheme.colorScheme.error
     }
     val latencyText = quality.roundTripMs?.let {
-        stringResource(R.string.connection_value_ms, it.toString().toLocalizedDigits(androidx.compose.ui.text.intl.Locale.current.platformLocale))
+        stringResource(R.string.connection_value_ms, it.toString().toLocalizedDigits(numberLocale))
     } ?: stringResource(R.string.connection_metric_unavailable)
     val jitterText = quality.jitterMs?.let {
-        stringResource(R.string.connection_value_ms, it.toString().toFaDigits())
+        stringResource(R.string.connection_value_ms, it.toString().toLocalizedDigits(numberLocale))
     } ?: stringResource(R.string.connection_metric_unavailable)
 
     Card(
