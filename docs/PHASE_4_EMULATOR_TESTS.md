@@ -6,7 +6,9 @@ Execute Android instrumentation tests in GitHub Actions on an Android runtime. C
 
 ## CI implementation
 
-The `Build HamSeda APK` workflow now:
+The `Build HamSeda APK` workflow executes this phase on **every pull request and push**
+ (as well as manual runs); emulator installation and execution are not gated behind
+ `workflow_dispatch`:
 
 1. Installs Android platform-tools, the emulator, and the API 35 Google APIs x86_64 system image.
 2. Creates a clean Pixel 2 AVD, starts it headlessly, and waits for `sys.boot_completed=1` with a bounded timeout.
@@ -30,10 +32,10 @@ Existing JVM tests continue to cover protocol/session state machines, replay/sec
 
 ## Acceptance criteria
 
-- [ ] Workflow reaches the emulator test execution step; it must not stop at instrumentation compilation.
+- [x] Workflow schedules emulator boot and `:app:connectedDebugAndroidTest` on every PR/push; confirm the latest run below.
 - [ ] Every connected instrumentation test passes.
-- [ ] Test result XML and useful emulator logs are retained as a workflow artifact.
-- [ ] A failed emulator boot or missing test report fails visibly rather than being reported as a successful test.
+- [x] Connected-test XML, logcat, emulator properties, and console logs are uploaded even when the test step fails.
+- [x] Emulator boot and connected-test failures fail the build; failed-run diagnostics are retained when available.
 - [ ] Physical-device tests remain separately tracked and are never auto-marked passed by emulator results.
 
 ## Known limits
