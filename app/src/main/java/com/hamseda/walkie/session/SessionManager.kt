@@ -2177,7 +2177,8 @@ class SessionManager(
                 // buffer is wiped in the finally block below.
                 MessageType.MSG, MessageType.MSG_ACK, MessageType.MSG_READ,
                 MessageType.TYPING, MessageType.CHUNK, MessageType.MSG_HELLO,
-                MessageType.PROFILE, MessageType.PROFILE_PHOTO ->
+                MessageType.PROFILE, MessageType.PROFILE_PHOTO,
+                MessageType.ATTACHMENT_META, MessageType.ATTACHMENT_CHUNK ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
                     endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)
@@ -2278,6 +2279,15 @@ class SessionManager(
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid PROFILE_PHOTO payload length"
+            MessageType.ATTACHMENT_META ->
+                if (plaintext.size in Protocol.ATTACHMENT_META_FIXED_BYTES..
+                    (Protocol.ATTACHMENT_META_FIXED_BYTES + Protocol.ATTACHMENT_NAME_MAX_BYTES +
+                        Protocol.ATTACHMENT_MIME_MAX_BYTES)
+                ) null else "invalid ATTACHMENT_META payload length"
+            MessageType.ATTACHMENT_CHUNK ->
+                if (plaintext.size in
+                    (Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
+                ) null else "invalid ATTACHMENT_CHUNK payload length"
             MessageType.KEY_CONFIRM ->
                 if (plaintext.size == 33) null else "invalid KEY_CONFIRM payload length"
             MessageType.DISCONNECT -> {
