@@ -3,11 +3,10 @@ package com.hamseda.walkie.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
@@ -15,89 +14,76 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Subtle doodle wallpaper behind the chat message list, in the spirit of
- * Telegram's patterned chat background.
+ * Lightweight, clean-room Telegram-inspired wallpaper.
  *
- * Clean-room: hand-drawn abstract mini-shapes (rings, plus signs, dots,
- * arcs, diamonds, squiggles) scattered on a deterministic jittered grid —
- * no Telegram artwork or assets copied. A fixed seed makes the field
- * identical on every composition (no flicker, no remembered state).
+ * The pattern geometry is cached for the measured size and theme. The draw
+ * phase paints only two combined paths, avoiding per-frame random generation,
+ * Path allocation and dozens of individual draw operations on older phones.
  */
 @Composable
 fun ChatWallpaper(dark: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val ink = (if (dark) Color.White else Color(0xFF0E7C7B))
-            .copy(alpha = if (dark) 0.055f else 0.06f)
-        // Fresh deterministic sequence on every draw: same shapes, every frame.
-        val rng = Random(0x2A4D2048L)
-        val stroke = 1.6f.dp.toPx()
-        val cell = 104.dp.toPx()
-        var row = 0
-        var cy = cell * 0.5f
-        while (cy < size.height + cell) {
-            var cx = cell * 0.5f + (if (row % 2 == 1) cell * 0.5f else 0f)
-            while (cx < size.width + cell) {
-                // Jitter inside the cell so the grid doesn't look mechanical.
-                val jx = cx + (rng.nextFloat() - 0.5f) * cell * 0.45f
-                val jy = cy + (rng.nextFloat() - 0.5f) * cell * 0.45f
-                val s = 7.dp.toPx() + rng.nextFloat() * 6.dp.toPx()
-                when (rng.nextInt(6)) {
-                    0 -> drawDoodleRing(jx, jy, s, ink, stroke)
-                    1 -> drawDoodlePlus(jx, jy, s, rng.nextFloat() * 90f, ink, stroke)
-                    2 -> drawCircle(ink, s * 0.3f, Offset(jx, jy))
-                    3 -> drawDoodleArc(jx, jy, s, rng.nextFloat() * 360f, ink, stroke)
-                    4 -> drawDoodleDiamond(jx, jy, s, ink, stroke)
-                    else -> drawDoodleSquiggle(jx, jy, s, ink, stroke)
+    val ink = (if (dark) Color.White else Color(0xFF0E7C7B))
+        .copy(alpha = if (dark) 0.055f else 0.06f)
+
+    Canvas(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.6f.dp.toPx()
+            val cell = 104.dp.toPx()
+            val outlinePath = Path()
+            val dotPath = Path()
+            val rng = Random(0x2A4D2048L)
+
+            var row = 0
+            var cy = cell * 0.5f
+            while (cy < size.height + cell) {
+                var cx = cell * 0.5f + (if (row % 2 == 1) cell * 0.5f else 0f)
+                while (cx < size.width + cell) {
+                    val x = cx + (rng.nextFloat() - 0.5f) * cell * 0.45f
+                    val y = cy + (rng.nextFloat() - 0.5f) * cell * 0.45f
+                    val s = 7.dp.toPx() + rng.nextFloat() * 6.dp.toPx()
+                    when (rng.nextInt(6)) {
+                        0 -> outlinePath.addOval(Rect(x - s, y - s, x + s, y + s))
+                        1 -> {
+                            val angle = Math.toRadians((rng.nextFloat() * 90f).toDouble())
+                            val dx = cos(angle).toFloat() * s
+                            val dy = sin(angle).toFloat() * s
+                            outlinePath.moveTo(x - dx, y - dy)
+                            outlinePath.lineTo(x + dx, y + dy)
+                            outlinePath.moveTo(x + dy, y - dx)
+                            outlinePath.lineTo(x - dy, y + dx)
+                        }
+                        2 -> {
+                            val radius = s * 0.3f
+                            dotPath.addOval(Rect(x - radius, y - radius, x + radius, y + radius))
+                        }
+                        3 -> outlinePath.addArc(
+                            Rect(x - s, y - s, x + s, y + s),
+                            rng.nextFloat() * 360f,
+                            200f,
+                        )
+                        4 -> {
+                            outlinePath.moveTo(x, y - s)
+                            outlinePath.lineTo(x + s * 0.7f, y)
+                            outlinePath.lineTo(x, y + s)
+                            outlinePath.lineTo(x - s * 0.7f, y)
+                            outlinePath.close()
+                        }
+                        else -> {
+                            outlinePath.moveTo(x - s, y)
+                            outlinePath.quadraticTo(x - s * 0.5f, y - s * 0.85f, x, y)
+                            outlinePath.quadraticTo(x + s * 0.5f, y + s * 0.85f, x + s, y)
+                        }
+                    }
+                    cx += cell
                 }
-                cx += cell
+                cy += cell
+                row++
             }
-            cy += cell
-            row++
-        }
-    }
-}
 
-private fun DrawScope.drawDoodleRing(x: Float, y: Float, r: Float, c: Color, w: Float) {
-    drawCircle(c, r, Offset(x, y), style = Stroke(w))
-}
-
-private fun DrawScope.drawDoodlePlus(x: Float, y: Float, s: Float, rotDeg: Float, c: Color, w: Float) {
-    val a = Math.toRadians(rotDeg.toDouble())
-    val dx = cos(a).toFloat() * s
-    val dy = sin(a).toFloat() * s
-    drawLine(c, Offset(x - dx, y - dy), Offset(x + dx, y + dy), w)
-    // Perpendicular bar: (-dy, dx) is orthogonal to (dx, dy).
-    drawLine(c, Offset(x + dy, y - dx), Offset(x - dy, y + dx), w)
-}
-
-private fun DrawScope.drawDoodleArc(x: Float, y: Float, s: Float, startDeg: Float, c: Color, w: Float) {
-    drawArc(
-        color = c,
-        startAngle = startDeg,
-        sweepAngle = 200f,
-        useCenter = false,
-        topLeft = Offset(x - s, y - s),
-        size = Size(s * 2f, s * 2f),
-        style = Stroke(w),
-    )
-}
-
-private fun DrawScope.drawDoodleDiamond(x: Float, y: Float, s: Float, c: Color, w: Float) {
-    val p = Path().apply {
-        moveTo(x, y - s)
-        lineTo(x + s * 0.7f, y)
-        lineTo(x, y + s)
-        lineTo(x - s * 0.7f, y)
-        close()
-    }
-    drawPath(p, c, style = Stroke(w))
-}
-
-private fun DrawScope.drawDoodleSquiggle(x: Float, y: Float, s: Float, c: Color, w: Float) {
-    val p = Path().apply {
-        moveTo(x - s, y)
-        quadraticTo(x - s * 0.5f, y - s * 0.85f, x, y)
-        quadraticTo(x + s * 0.5f, y + s * 0.85f, x + s, y)
-    }
-    drawPath(p, c, style = Stroke(w))
+            onDrawBehind {
+                drawPath(outlinePath, ink, style = Stroke(width = strokeWidth))
+                drawPath(dotPath, ink)
+            }
+        },
+    ) {}
 }
