@@ -2,11 +2,13 @@ package com.hamseda.walkie.messaging
 
 import android.content.Context
 import android.util.Log
+import com.hamseda.walkie.data.AttachmentStore
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.data.SettingsRepository
 import com.hamseda.walkie.data.msg.MessageDao
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.msg.MessageEntity
+import com.hamseda.walkie.data.msg.MessageKind
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.data.msg.OutboxEntity
 import com.hamseda.walkie.data.msg.OutboxItem
@@ -17,6 +19,9 @@ import com.hamseda.walkie.proto.MsgCodecException
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.proto.Uuid7
 import com.hamseda.walkie.session.SessionManager
+import java.io.FileInputStream
+import java.security.MessageDigest
+import java.util.BitSet
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
@@ -41,6 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Offline text messaging over the existing E2E-encrypted session pipes
@@ -63,6 +69,7 @@ class MessagingEngine(
 ) {
     private val dao: MessageDao = MessageDatabase.get(appContext).messageDao()
     private val photoStore = ProfilePhotoStore(appContext)
+    private val attachmentStore = AttachmentStore(appContext)
 
     private var manager: SessionManager? = null
     private val sendMutex = Mutex()
@@ -107,6 +114,12 @@ class MessagingEngine(
         val body: String,
         val timestamp: Long,
         val state: Int,
+        val createdAt: Long = timestamp,
+        val kind: Int = MessageKind.TEXT,
+        val attachmentName: String? = null,
+        val attachmentMimeType: String? = null,
+        val attachmentSize: Long = 0L,
+        val attachmentPath: String? = null,
     )
 
     /** Conversations ordered by recency, with unread badges. */
@@ -143,12 +156,38 @@ class MessagingEngine(
     private val _online = MutableStateFlow(false)
     val online: StateFlow<Boolean> = _online.asStateFlow()
 
-    fun observeMessages(peerId: String): Flow<List<MessageView>> =
-        dao.observeConversation(peerId).map { list ->
-            list.map {
-                MessageView(it.id, it.isFromMe, it.body, it.timestamp, it.state)
-            }
+    /**
+     * Observes only the newest bounded page. Older history is fetched on demand
+     * using a (createdAt,id) cursor; no full-conversation query remains active.
+     */
+    fun observeMessages(peerId: String, limit: Int = DEFAULT_PAGE_SIZE): Flow<List<MessageView>> =
+        dao.observeRecentConversation(peerId, limit).map { rows ->
+            rows.asReversed().map(::toMessageView)
         }
+
+    suspend fun loadOlderMessages(
+        peerId: String,
+        beforeCreatedAt: Long,
+        beforeId: String,
+        limit: Int = DEFAULT_PAGE_SIZE,
+    ): List<MessageView> =
+        dao.loadOlderConversationPage(peerId, beforeCreatedAt, beforeId, limit)
+            .asReversed()
+            .map(::toMessageView)
+
+    private fun toMessageView(row: MessageEntity) = MessageView(
+        id = row.id,
+        isFromMe = row.isFromMe,
+        body = row.body,
+        timestamp = row.timestamp,
+        state = row.state,
+        createdAt = row.createdAt,
+        kind = row.kind,
+        attachmentName = row.attachmentName,
+        attachmentMimeType = row.attachmentMimeType,
+        attachmentSize = row.attachmentSize,
+        attachmentPath = row.attachmentPath,
+    )
 
     // ---------------------------------------------------------------- attach
 
@@ -179,6 +218,7 @@ class MessagingEngine(
                     typingTimeoutJob?.cancel()
                     reassembly.clear()
                     photoReassembly.clear()
+                    clearAttachmentReassembly()
                 }
             }
         }
@@ -211,6 +251,7 @@ class MessagingEngine(
         // key material and must never complete under a new one.
         reassembly.clear()
         photoReassembly.clear()
+        clearAttachmentReassembly()
         // Drain both queues (round-7 I1): entries still queued here were
         // delivered by the dead session and must never be processed or
         // flushed under the next one. The consumer/batcher jobs keep
@@ -260,6 +301,54 @@ class MessagingEngine(
         }
         drainOutbox()
         return entity.id
+    }
+
+
+    /** Imports a picker URI into private storage, then queues it durably with its outbox row. */
+    suspend fun sendAttachment(peerId: String, uri: android.net.Uri): String {
+        require(peerId.isNotBlank()) { "peer id is empty" }
+        val id = Uuid7.generate().toString()
+        val imported = attachmentStore.importOutgoing(uri, id)
+        try {
+            val now = System.currentTimeMillis()
+            sendMutex.withLock {
+                val seq = (dao.maxOwnSeq(peerId) ?: 0L) + 1
+                val entity = MessageEntity(
+                    id = id,
+                    peerId = peerId,
+                    peerName = peerDisplayName(peerId),
+                    isFromMe = true,
+                    senderSeq = seq,
+                    body = imported.displayName,
+                    timestamp = now,
+                    state = MessageState.QUEUED,
+                    kind = MessageKind.ATTACHMENT,
+                    attachmentName = imported.displayName,
+                    attachmentMimeType = imported.mimeType,
+                    attachmentSize = imported.sizeBytes,
+                    attachmentSha256 = imported.sha256,
+                    attachmentPath = imported.file.absolutePath,
+                )
+                dao.insertOutgoing(entity, OutboxEntity(msgId = id))
+            }
+        } catch (error: Exception) {
+            imported.file.delete()
+            throw error
+        }
+        drainOutbox()
+        return id
+    }
+
+    /** Reopens only a FAILED outgoing row; its original id remains the dedup key. */
+    suspend fun retryFailedMessage(peerId: String, messageId: String): Boolean {
+        val row = dao.getMessage(messageId) ?: return false
+        if (row.peerId != peerId || !row.isFromMe || row.state != MessageState.FAILED) return false
+        if (row.kind == MessageKind.ATTACHMENT &&
+            attachmentStore.outgoingFile(row.attachmentPath) == null
+        ) return false
+        val retried = dao.retryFailedOutgoing(messageId)
+        if (retried) drainOutbox()
+        return retried
     }
 
     /**
@@ -323,7 +412,7 @@ class MessagingEngine(
                         dao.scheduleOutboxRetry(
                             item.msgId,
                             attempts,
-                            now + RESEND_DELAY_MS,
+                            now + if (item.kind == MessageKind.ATTACHMENT) ATTACHMENT_RESEND_DELAY_MS else RESEND_DELAY_MS,
                         )
                     }
                 } else {
@@ -344,7 +433,7 @@ class MessagingEngine(
         }
     }
 
-    private fun sendItem(
+    private suspend fun sendItem(
         mgr: SessionManager,
         item: OutboxItem,
         peerId: String,
@@ -353,6 +442,9 @@ class MessagingEngine(
             UUID.fromString(item.msgId)
         } catch (e: IllegalArgumentException) {
             return false
+        }
+        if (item.kind == MessageKind.ATTACHMENT) {
+            return sendAttachmentItem(mgr, item, peerId, id)
         }
         // Single frame when it fits; chunked otherwise.
         val single = try {
@@ -379,6 +471,100 @@ class MessagingEngine(
         }
         return true
     }
+
+
+    /**
+     * Streams one file in bounded chunks. It deliberately waits for queue
+     * headroom while writing so a 2 MiB file cannot overflow the session's
+     * small real-time control queue or starve voice/control frames.
+     */
+    private suspend fun sendAttachmentItem(
+        mgr: SessionManager,
+        item: OutboxItem,
+        peerId: String,
+        id: UUID,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val file = attachmentStore.outgoingFile(item.attachmentPath) ?: return@withContext false
+        val expectedHash = item.attachmentSha256 ?: return@withContext false
+        if (file.length() != item.attachmentSize || expectedHash.size != Protocol.PROFILE_HASH_BYTES) {
+            return@withContext false
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val verifyBuffer = ByteArray(16 * 1024)
+            while (true) {
+                val count = input.read(verifyBuffer)
+                if (count < 0) break
+                if (count > 0) digest.update(verifyBuffer, 0, count)
+            }
+        }
+        if (!MessageDigest.isEqual(digest.digest(), expectedHash)) return@withContext false
+        if (!awaitAttachmentQueue(mgr, peerId)) return@withContext false
+        val metadata = try {
+            MessagingCodec.encodeAttachmentMeta(
+                msgId = id,
+                senderSeq = item.senderSeq,
+                timestamp = item.timestamp,
+                fileName = item.attachmentName ?: "attachment",
+                mimeType = item.attachmentMimeType ?: "application/octet-stream",
+                sizeBytes = item.attachmentSize,
+                sha256 = expectedHash,
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "attachment metadata encode failed", error)
+            return@withContext false
+        }
+        if (!mgr.sendMessagingFrame(MessageType.ATTACHMENT_META, metadata)) return@withContext false
+
+        val chunkSize = Protocol.ATTACHMENT_CHUNK_BYTES
+        val total = ((item.attachmentSize + chunkSize - 1) / chunkSize).toInt()
+        FileInputStream(file).use { input ->
+            for (index in 0 until total) {
+                if (manager !== mgr || currentPeerId.value != peerId ||
+                    mgr.phase.value != SessionManager.Phase.IN_SESSION
+                ) return@withContext false
+                if (!awaitAttachmentQueue(mgr, peerId)) return@withContext false
+                val expected = minOf(
+                    chunkSize.toLong(),
+                    item.attachmentSize - index.toLong() * chunkSize,
+                ).toInt()
+                val bytes = ByteArray(expected)
+                var offset = 0
+                while (offset < expected) {
+                    val count = input.read(bytes, offset, expected - offset)
+                    if (count < 0) return@withContext false
+                    if (count == 0) continue
+                    offset += count
+                }
+                val payload = try {
+                    MessagingCodec.encodeAttachmentChunk(id, index, total, bytes)
+                } catch (error: Exception) {
+                    Log.w(TAG, "attachment chunk encode failed", error)
+                    return@withContext false
+                }
+                if (!mgr.sendMessagingFrame(MessageType.ATTACHMENT_CHUNK, payload)) {
+                    return@withContext false
+                }
+            }
+            if (input.read() != -1) return@withContext false
+        }
+        true
+    }
+
+    private suspend fun awaitAttachmentQueue(mgr: SessionManager, peerId: String): Boolean {
+        var waitedMs = 0L
+        while (mgr.outboundQueueFreeSlots() < ATTACHMENT_QUEUE_HEADROOM) {
+            if (manager !== mgr || currentPeerId.value != peerId ||
+                mgr.phase.value != SessionManager.Phase.IN_SESSION
+            ) return false
+            if (waitedMs >= ATTACHMENT_QUEUE_WAIT_LIMIT_MS) return false
+            delay(ATTACHMENT_QUEUE_POLL_MS)
+            waitedMs += ATTACHMENT_QUEUE_POLL_MS
+        }
+        return manager === mgr && currentPeerId.value == peerId &&
+            mgr.phase.value == SessionManager.Phase.IN_SESSION
+    }
+
 
     // --------------------------------------------------------------- receive
 
@@ -466,6 +652,8 @@ class MessagingEngine(
                 MessageType.MSG_HELLO -> onHello(MessagingCodec.decodeHello(plaintext), peerId)
                 MessageType.PROFILE -> onProfileFrame(MessagingCodec.decodeProfile(plaintext), peerId)
                 MessageType.PROFILE_PHOTO -> onPhotoChunk(MessagingCodec.decodePhotoChunk(plaintext), peerId)
+                MessageType.ATTACHMENT_META -> onAttachmentMeta(MessagingCodec.decodeAttachmentMeta(plaintext), peerId)
+                MessageType.ATTACHMENT_CHUNK -> onAttachmentChunk(MessagingCodec.decodeAttachmentChunk(plaintext), peerId)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {
