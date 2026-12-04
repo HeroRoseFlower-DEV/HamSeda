@@ -44,15 +44,12 @@ class ChatViewModel(
     val loadingOlder: StateFlow<Boolean> = _loadingOlder
     private val _hasMoreOlder = MutableStateFlow(true)
     val hasMoreOlder: StateFlow<Boolean> = _hasMoreOlder
-    private var pagingInitialized = false
-
     private val recentMessages: StateFlow<List<MessagingEngine.MessageView>> =
         engine.observeMessages(peerId, PAGE_SIZE)
             .onEach { rows ->
-                if (!pagingInitialized) {
-                    pagingInitialized = true
-                    _hasMoreOlder.value = rows.size == PAGE_SIZE
-                }
+                // Keep this reactive: an initially short conversation can
+                // grow past PAGE_SIZE while this ViewModel remains alive.
+                _hasMoreOlder.value = rows.size == PAGE_SIZE
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
