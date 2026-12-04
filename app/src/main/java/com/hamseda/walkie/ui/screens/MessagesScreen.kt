@@ -132,7 +132,11 @@ fun MessagesScreen(
                 TelegramEmptyConversations(dark = dark)
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(conversations, key = { it.peerId }) { conv ->
+                    items(
+                        conversations,
+                        key = { it.peerId },
+                        contentType = { "conversation" },
+                    ) { conv ->
                         // Remember the Flow per peer: observePeerProfile builds a
                         // fresh combine() each call, and re-collecting it on every
                         // recomposition would re-subscribe (and re-query Room).
