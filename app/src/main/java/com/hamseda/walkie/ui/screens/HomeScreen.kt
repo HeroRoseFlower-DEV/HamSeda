@@ -65,7 +65,7 @@ import com.hamseda.walkie.ui.components.StatusLine
 import com.hamseda.walkie.ui.components.StatusTone
 import com.hamseda.walkie.ui.components.VoiceLevelBars
 import com.hamseda.walkie.ui.vm.HomeViewModel
-import com.hamseda.walkie.util.toFaDigits
+import com.hamseda.walkie.util.toLocalizedDigits
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
 
@@ -261,7 +261,7 @@ private fun ConnectionQualityPanel(quality: ConnectionQuality) {
             stringResource(R.string.connection_quality_poor) to MaterialTheme.colorScheme.error
     }
     val latencyText = quality.roundTripMs?.let {
-        stringResource(R.string.connection_value_ms, it.toString().toFaDigits())
+        stringResource(R.string.connection_value_ms, it.toString().toLocalizedDigits(androidx.compose.ui.text.intl.Locale.current.platformLocale))
     } ?: stringResource(R.string.connection_metric_unavailable)
     val jitterText = quality.jitterMs?.let {
         stringResource(R.string.connection_value_ms, it.toString().toFaDigits())
