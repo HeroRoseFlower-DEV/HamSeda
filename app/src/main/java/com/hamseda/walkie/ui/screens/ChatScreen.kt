@@ -379,7 +379,6 @@ fun ChatScreen(
                         }
                     }
                 }
-                }
             }
             TelegramInput(
                 peerId = peerId,
