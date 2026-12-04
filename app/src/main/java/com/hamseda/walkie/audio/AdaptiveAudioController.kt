@@ -19,6 +19,7 @@ data class ConnectionQuality(
     val jitterMs: Int? = null,
     /** Current target for the local transmit encoder. Each phone adapts its own uplink. */
     val bitrateBps: Int = DEFAULT_BITRATE_BPS,
+    val adaptiveEnabled: Boolean = true,
     val expectedPacketLossPercent: Int = DEFAULT_PACKET_LOSS_PERCENT,
     val jitterTargetFrames: Int = DEFAULT_JITTER_TARGET_FRAMES,
     val jitterWaitMs: Long = DEFAULT_JITTER_WAIT_MS,
