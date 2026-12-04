@@ -355,7 +355,7 @@ class AdaptiveAudioController(
         const val PROFILE_CHANGE_COOLDOWN_MS = 5_000L
         const val SEVERE_PACKET_LOSS_PERCENT = 35
         const val MODERATE_PACKET_LOSS_PERCENT = 22
-        const val HEALTHY_PACKET_LOSS_PERCENT = 12
+        const val HEALTHY_PACKET_LOSS_PERCENT = 15
         const val SEVERE_JITTER_TARGET_FRAMES = 5
         const val MODERATE_JITTER_TARGET_FRAMES = 4
         const val SEVERE_JITTER_WAIT_MS = 80L
