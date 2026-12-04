@@ -25,12 +25,42 @@ val releaseSigningConfigured = listOf(
     releaseKeyPassword,
 ).all { !it.isNullOrBlank() }
 
+val generatedHamSedaRes = layout.buildDirectory.dir("generated/hamSedaUi/res")
+val hamSedaFontUrls = mapOf(
+    "vazirmatn_regular.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklWgzOReZ72DF_QY.ttf",
+    "vazirmatn_bold.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklY80OReZ72DF_QY.ttf",
+)
+val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
+    inputs.properties(hamSedaFontUrls)
+    outputs.dir(generatedHamSedaRes)
+    doLast {
+        val fontDir = generatedHamSedaRes.get().dir("font").asFile
+        fontDir.mkdirs()
+        hamSedaFontUrls.forEach { (fileName, sourceUrl) ->
+            val destination = fontDir.resolve(fileName)
+            if (!destination.exists() || destination.length() == 0L) {
+                val connection = java.net.URL(sourceUrl).openConnection().apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
+                connection.getInputStream().use { input ->
+                    destination.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            check(destination.length() > 1_024L) {
+                "Downloaded UI font is missing or incomplete: $fileName"
+            }
+        }
+    }
+}
+
 android {
     namespace = "com.hamseda.walkie"
     compileSdk = 37
     // Compose BOM 2026.11 requires Android API 37.1 metadata.
     compileSdkMinor = 1
     ndkVersion = "30.0.16248370"
+    sourceSets.getByName("main").res.srcDir(generatedHamSedaRes)
 
     defaultConfig {
         applicationId = "com.hamseda.walkie"
@@ -112,6 +142,10 @@ android {
         // (explicit no-op). Do NOT re-enable isReturnDefaultValues: it would
         // silently stub every android.* call and hide real failures.
     }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(downloadHamSedaFonts)
 }
 
 dependencies {

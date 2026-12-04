@@ -47,6 +47,7 @@ import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.PeerAvatar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
+import com.hamseda.walkie.ui.theme.HamSedaColors
 import com.hamseda.walkie.ui.vm.MessagesViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -77,7 +78,7 @@ fun MessagesScreen(
     // Resolved theme passed from MainActivity (honors the user's ThemeMode
     // override) — not isSystemInDarkTheme().
     val headerBg = if (dark) TelegramColors.InputBarDark else Color.White
-    val screenBg = if (dark) TelegramColors.ChatBackgroundDark else Color.White
+    val screenBg = if (dark) TelegramColors.ChatBackgroundDark else HamSedaColors.IvoryBackground
 
     Scaffold(
         topBar = {

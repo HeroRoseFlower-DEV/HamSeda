@@ -2,6 +2,11 @@ package com.hamseda.walkie.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.hamseda.walkie.R
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -55,28 +60,28 @@ object HamSedaColors {
  */
 object TelegramColors {
     // ---- light ----
-    val ChatBackgroundLight = Color(0xFFE7EBF0)
+    val ChatBackgroundLight = Color(0xFFF3F6F3)
     val InBubbleLight = Color(0xFFFFFFFF)          // chat_inBubble
-    val OutBubbleLight = Color(0xFFEFFFDE)         // chat_outBubble
-    val MessageTextLight = Color(0xFF000000)       // chat_messageTextIn/Out
+    val OutBubbleLight = Color(0xFFE4F2E9)         // chat_outBubble
+    val MessageTextLight = Color(0xFF16233D)       // chat_messageTextIn/Out
     val InTimeTextLight = Color(0xFFA1AAB3)        // chat_inTimeText
-    val OutTimeTextLight = Color(0xFF70B15C)       // chat_outTimeText
-    val TickSentLight = Color(0xFF5DB050)          // chat_outSentCheck
-    val TickReadLight = Color(0xFF1B9BE6)          // blue read check (Blue theme)
+    val OutTimeTextLight = Color(0xFF628C70)       // chat_outTimeText
+    val TickSentLight = Color(0xFF628C70)          // chat_outSentCheck
+    val TickReadLight = Color(0xFF0E7C7B)          // blue read check (Blue theme)
     val DatePillBgLight = Color(0x80000000)        // dark translucent service pill
     val DatePillTextLight = Color(0xFFFFFFFF)      // chat_serviceText, 14sp
     val InputBarLight = Color(0xFFFFFFFF)          // chat_messagePanelBackground
     val InputTextLight = Color(0xFF000000)         // chat_messagePanelText
     val InputHintLight = Color(0xFF858A84)         // chat_messagePanelHint
-    val SendButton = Color(0xFF229AF0)             // chat_messagePanelSend
-    val UnreadBadgeLight = Color(0xFF229AF0)       // chats_unreadCounter
-    val DialogNameLight = Color(0xFF1A1D21)        // chats_name, 17sp
-    val DialogMessageLight = Color(0xFF75787A)     // chats_message, 16sp
-    val DialogDateLight = Color(0xFF848688)        // chats_date
-    val HeaderTitleLight = Color(0xFF222222)
-    val HeaderSubtitleLight = Color(0xFF79817E)    // actionBarDefaultSubtitle
-    val OnlineBlueLight = Color(0xFF298ACF)        // chat_status
-    val DividerLight = Color(0xFFD9D9D9)           // divider
+    val SendButton = Color(0xFF0E7C7B)             // chat_messagePanelSend
+    val UnreadBadgeLight = Color(0xFF0E7C7B)       // chats_unreadCounter
+    val DialogNameLight = Color(0xFF16233D)        // chats_name, 17sp
+    val DialogMessageLight = Color(0xFF667085)     // chats_message, 16sp
+    val DialogDateLight = Color(0xFF7B8492)        // chats_date
+    val HeaderTitleLight = Color(0xFF16233D)
+    val HeaderSubtitleLight = Color(0xFF6F7A8B)    // actionBarDefaultSubtitle
+    val OnlineBlueLight = Color(0xFF0E7C7B)        // chat_status
+    val DividerLight = Color(0xFFE9E2D6)           // divider
 
     // ---- dark (night.attheme) ----
     val ChatBackgroundDark = Color(0xFF0E1621)
@@ -109,6 +114,30 @@ object TelegramColors {
     /** Horizontal zone reserved for the tail on the outer edge. */
     val BubbleTailZone = 8.dp
 }
+
+private val HamSedaFontFamily = FontFamily(
+    Font(R.font.vazirmatn_regular, FontWeight.Normal),
+    Font(R.font.vazirmatn_bold, FontWeight.Bold),
+)
+
+private val DefaultTypography = Typography()
+private val HamSedaTypography = DefaultTypography.copy(
+    displayLarge = DefaultTypography.displayLarge.copy(fontFamily = HamSedaFontFamily),
+    displayMedium = DefaultTypography.displayMedium.copy(fontFamily = HamSedaFontFamily),
+    displaySmall = DefaultTypography.displaySmall.copy(fontFamily = HamSedaFontFamily),
+    headlineLarge = DefaultTypography.headlineLarge.copy(fontFamily = HamSedaFontFamily),
+    headlineMedium = DefaultTypography.headlineMedium.copy(fontFamily = HamSedaFontFamily),
+    headlineSmall = DefaultTypography.headlineSmall.copy(fontFamily = HamSedaFontFamily),
+    titleLarge = DefaultTypography.titleLarge.copy(fontFamily = HamSedaFontFamily),
+    titleMedium = DefaultTypography.titleMedium.copy(fontFamily = HamSedaFontFamily),
+    titleSmall = DefaultTypography.titleSmall.copy(fontFamily = HamSedaFontFamily),
+    bodyLarge = DefaultTypography.bodyLarge.copy(fontFamily = HamSedaFontFamily),
+    bodyMedium = DefaultTypography.bodyMedium.copy(fontFamily = HamSedaFontFamily),
+    bodySmall = DefaultTypography.bodySmall.copy(fontFamily = HamSedaFontFamily),
+    labelLarge = DefaultTypography.labelLarge.copy(fontFamily = HamSedaFontFamily),
+    labelMedium = DefaultTypography.labelMedium.copy(fontFamily = HamSedaFontFamily),
+    labelSmall = DefaultTypography.labelSmall.copy(fontFamily = HamSedaFontFamily),
+)
 
 private val LightScheme = lightColorScheme(
     primary = HamSedaColors.TealPrimary,
@@ -151,6 +180,7 @@ fun HamSedaTheme(
 ) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkScheme else LightScheme,
+        typography = HamSedaTypography,
         content = content,
     )
 }

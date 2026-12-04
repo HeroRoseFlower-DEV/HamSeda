@@ -206,4 +206,10 @@
     <string name="profile_desc">نام و عکس شما هنگام اتصال، به‌صورت رمزنگاری‌شده برای همتا ارسال می‌شود و هیچ‌جا آپلود نمی‌شود.</string>
     <string name="profile_last_seen">آخرین بازدید %1$s</string>
     <string name="settings_profile_desc">نام و عکسی که با همتا به اشتراک گذاشته می‌شود</string>
+    <string name="profile_setup_title">به هم‌صدا خوش آمدی</string>
+    <string name="profile_setup_heading">پروفایل خودت را بساز</string>
+    <string name="profile_setup_subtitle">یک نام نمایشی انتخاب کن تا هم‌صحبتت بداند با چه کسی در ارتباط است. تصویر دلخواهت را هم می‌توانی اضافه کنی.</string>
+    <string name="profile_setup_continue">ورود به هم‌صدا</string>
+    <string name="home_intro_title">ارتباط مستقیم، ساده و خصوصی</string>
+    <string name="home_intro_body">برای شروع، گوشی نزدیکت را پیدا کن و یک ارتباط امن دو نفره بساز.</string>
 </resources>

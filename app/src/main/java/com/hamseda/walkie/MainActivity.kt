@@ -192,7 +192,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Screen {
-    HOME, DISCOVERY, PAIRING, SETTINGS, PRIVACY, DIAGNOSTICS,
+    LOADING, PROFILE_SETUP, HOME, DISCOVERY, PAIRING, SETTINGS, PRIVACY, DIAGNOSTICS,
     MESSAGES, CHAT, PROFILE,
 }
 
@@ -200,8 +200,15 @@ private enum class Screen {
 private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () -> Unit) {
     // Saveable: rotating the phone on the Settings screen must not kick the
     // user back to Home.
-    var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
+    var screen by rememberSaveable { mutableStateOf(Screen.LOADING) }
     var chatPeerId by rememberSaveable { mutableStateOf<String?>(null) }
+    val ownProfileName by deps.settings.profileNameFlow
+        .collectAsStateWithLifecycle(initialValue = null as String?)
+    LaunchedEffect(ownProfileName) {
+        if (ownProfileName != null && screen == Screen.LOADING) {
+            screen = if (ownProfileName.isNullOrBlank()) Screen.PROFILE_SETUP else Screen.HOME
+        }
+    }
     val phase by deps.manager.phase.collectAsStateWithLifecycle()
     val sasCode by deps.manager.sasCode.collectAsStateWithLifecycle()
     val peerIdentityTrusted by deps.manager.peerIdentityTrusted.collectAsStateWithLifecycle()
@@ -214,7 +221,7 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
             Screen.DISCOVERY, Screen.SETTINGS, Screen.MESSAGES -> screen = Screen.HOME
             Screen.PRIVACY, Screen.DIAGNOSTICS, Screen.PROFILE -> screen = Screen.SETTINGS
             Screen.CHAT -> screen = Screen.MESSAGES
-            Screen.PAIRING -> Unit
+            Screen.PAIRING, Screen.PROFILE_SETUP, Screen.LOADING -> Unit
             Screen.HOME -> Unit
         }
     }
@@ -232,7 +239,8 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
     // navigation, e.g. opening Settings during IN_SESSION must not bounce
     // back to HOME.
     val inChat = screen == Screen.MESSAGES || screen == Screen.CHAT
-    LaunchedEffect(phase, sasCode, peerIdentityTrusted, inChat) {
+    LaunchedEffect(phase, sasCode, peerIdentityTrusted, inChat, screen) {
+        if (screen == Screen.LOADING || screen == Screen.PROFILE_SETUP) return@LaunchedEffect
         when (phase) {
             SessionManager.Phase.AWAITING_SAS_CONFIRM -> {
                 if (sasCode != null && !inChat) screen = Screen.PAIRING
@@ -277,6 +285,19 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
                 .consumeWindowInsets(appliedPadding),
         ) {
             when (screen) {
+                Screen.LOADING -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+                Screen.PROFILE_SETUP -> ProfileScreen(
+                    deps = deps,
+                    dark = darkTheme,
+                    onBack = {},
+                    onboarding = true,
+                    onComplete = { screen = Screen.HOME },
+                )
                 Screen.HOME -> HomeScreen(
                     deps = deps,
                     onOpenDiscovery = { screen = Screen.DISCOVERY },
@@ -346,7 +367,11 @@ private fun MainBottomBar(
     dark: Boolean,
     onSelect: (Screen) -> Unit,
 ) {
-    NavigationBar {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 2.dp,
+    ) {
         NavigationBarItem(
             selected = screen == Screen.HOME,
             onClick = { onSelect(Screen.HOME) },
