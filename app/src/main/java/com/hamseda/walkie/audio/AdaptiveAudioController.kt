@@ -64,6 +64,7 @@ class AdaptiveAudioController(
     private var underrunsSinceWindow = 0
 
     private var bitrateBps = ConnectionQuality.DEFAULT_BITRATE_BPS
+    private var qualityLevel = ConnectionQualityLevel.MEASURING
     private var packetLossPercent = ConnectionQuality.DEFAULT_PACKET_LOSS_PERCENT
     private var jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
     private var jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
@@ -84,6 +85,7 @@ class AdaptiveAudioController(
         recentDroppedFrames = 0L
         underrunsSinceWindow = 0
         bitrateBps = ConnectionQuality.DEFAULT_BITRATE_BPS
+        qualityLevel = ConnectionQualityLevel.MEASURING
         packetLossPercent = ConnectionQuality.DEFAULT_PACKET_LOSS_PERCENT
         jitterTargetFrames = ConnectionQuality.DEFAULT_JITTER_TARGET_FRAMES
         jitterWaitMs = ConnectionQuality.DEFAULT_JITTER_WAIT_MS
@@ -248,7 +250,7 @@ class AdaptiveAudioController(
         }
 
         val hasMeasurements = rtt != null || jitter != null || hasSendWindow || underrunsSinceWindow > 0
-        val level = when {
+        qualityLevel = when {
             !hasMeasurements -> ConnectionQualityLevel.MEASURING
             severe -> ConnectionQualityLevel.POOR
             moderate -> ConnectionQualityLevel.FAIR
@@ -290,7 +292,7 @@ class AdaptiveAudioController(
     }
 
     private fun snapshotLocked(): ConnectionQuality = ConnectionQuality(
-        level = ConnectionQualityLevel.MEASURING,
+        level = qualityLevel,
         roundTripMs = rttEstimateMs?.roundToInt(),
         jitterMs = listOfNotNull(receiveJitterMs, rttEstimateMs?.let { rttVariationMs })
             .maxOrNull()?.roundToInt(),
