@@ -1,0 +1,43 @@
+# Adaptive voice quality and connection health
+
+## Scope
+
+This feature improves the direct, authenticated two-phone session only. It does not add a relay, mesh, account, cloud service, external endpoint, new radio permission, or protocol-version change.
+
+## Measurements
+
+HamSeda derives a smoothed quality estimate from measurements already available inside the session:
+
+- **Round-trip time (RTT):** monotonic timestamp echoed in the existing authenticated v5 PING/PONG exchange. Both phones return the exact 8-byte payload; no wall-clock synchronization is required.
+- **Receive jitter estimate:** variation from the expected 20 ms audio-frame arrival cadence during a continuous speech burst. Inter-burst silence is excluded.
+- **Outbound pressure:** frame age in the bounded sender queue, transport write duration, and new freshness drops over each 50-frame observation window.
+- **Playback health:** cumulative Android AudioTrack underruns, reported relative to the active track's initial counter.
+
+The quality label is a smoothed operational estimate, not a radio-signal meter. Wi-Fi Direct and Bluetooth are stream transports, so the app does not claim to measure an IP-style packet-loss percentage from them. The percentage passed to Opus is an **encoder expected-loss hint**, not a measured loss report.
+
+## Adaptation policy
+
+Each phone adapts its own transmit Opus encoder independently. The native encoder remains alive; the app changes libopus bitrate and expected-loss controls in place, between frames. It does not recreate the encoder, reset its prediction state, or modify the peer's decoder.
+
+| Profile | Opus target | Opus expected-loss hint | Jitter prime | Gap wait |
+|---|---:|---:|---:|---:|
+| Healthy | 32 kbps | 12% | 3 frames | 40 ms |
+| Moderate pressure | 24 kbps | 22% | 4 frames | 60 ms |
+| Severe pressure | 16 kbps | 35% | 5 frames | 80 ms |
+
+The app keeps the existing voice application, mono 48 kHz / 20 ms framing, DTX, and in-band FEC. More conservative profiles are applied immediately when sustained delay, queue pressure, frame drops, or playback underruns are observed. Recovery is deliberately slower: after multiple healthy windows and a cooldown, bitrate rises in 4 kbps steps to avoid oscillation.
+
+Jitter tuning is bounded and updates the existing queue in place. It does not clear pending packets or reset sequence state. The maximum adaptive gap wait is capped at 120 ms.
+
+## UI
+
+During an active call, the Home screen displays the quality estimate, measured RTT, and receive-jitter estimate. Metrics are smoothed and UI publication is throttled so the app does not recompose at the 20 ms audio-frame rate.
+
+## Limits and validation
+
+- Current thresholds are conservative engineering heuristics, not universal RF limits. Real-world tuning requires a representative set of Android 8–17 phones and both supported radio paths.
+- An RTT sample includes application scheduling, encryption/framing and transport behaviour, not just the radio medium.
+- Audio-frame arrival jitter includes transport and Android scheduling. It is not a direct PHY-layer measurement.
+- AudioTrack underrun counters are device/track dependent and are used as corroborating evidence, not as the only quality input.
+- The current automated suite can verify controller decisions, queue tuning, JNI/Opus operation on an Android test runtime, and app compilation. It cannot certify range, mouth-to-ear latency, subjective speech intelligibility, OEM audio routing, or radio performance on physical devices.
+- Before claiming field performance, run repeatable two-phone tests on Android 8/9/10 and current Android releases, over Wi-Fi Direct and Bluetooth, including screen-off/background, obstacles, reconnects, and congested environments. Record device models, OS versions, radio path, distances/environment, RTT, observed queue drops, underruns, and subjective intelligibility.
