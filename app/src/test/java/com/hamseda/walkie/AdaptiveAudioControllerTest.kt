@@ -80,6 +80,44 @@ class AdaptiveAudioControllerTest {
     }
 
     @Test
+    fun `severe profile recovers in protected stages without oscillating`() {
+        val clock = Clock()
+        val controller = AdaptiveAudioController(clock::get)
+        val severe = controller.observeSendWindow(120.0, 260.0, 5.0, 10.0, 3L)
+        assertEquals(16, severe.bitrateKbps)
+        assertEquals(35, severe.expectedPacketLossPercent)
+        assertEquals(5, severe.jitterTargetFrames)
+
+        // A merely-moderate sample must not immediately relax a severe profile.
+        val stillProtected = controller.observeSendWindow(60.0, 90.0, 10.0, 15.0, 0L)
+        assertEquals(16, stillProtected.bitrateKbps)
+        assertEquals(35, stillProtected.expectedPacketLossPercent)
+        assertEquals(5, stillProtected.jitterTargetFrames)
+
+        clock.now += 6_000
+        repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
+        val firstRecovery = controller.snapshot()
+        assertEquals(20, firstRecovery.bitrateKbps)
+        assertEquals(35, firstRecovery.expectedPacketLossPercent)
+        assertEquals(5, firstRecovery.jitterTargetFrames)
+
+        clock.now += 6_000
+        repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
+        val secondRecovery = controller.snapshot()
+        assertEquals(24, secondRecovery.bitrateKbps)
+        assertEquals(22, secondRecovery.expectedPacketLossPercent)
+        assertEquals(4, secondRecovery.jitterTargetFrames)
+
+        clock.now += 6_000
+        repeat(3) { controller.observeSendWindow(5.0, 10.0, 4.0, 8.0, 0L) }
+        val healthy = controller.snapshot()
+        assertEquals(28, healthy.bitrateKbps)
+        assertEquals(15, healthy.expectedPacketLossPercent)
+        assertEquals(3, healthy.jitterTargetFrames)
+        assertEquals(40L, healthy.jitterWaitMs)
+    }
+
+    @Test
     fun `a newly dropped frame degrades profile without waiting for RTT`() {
         val controller = AdaptiveAudioController()
 
