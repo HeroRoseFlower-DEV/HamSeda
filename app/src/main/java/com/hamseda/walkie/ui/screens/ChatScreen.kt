@@ -1,5 +1,16 @@
 package com.hamseda.walkie.ui.screens
 
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.File
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,8 +71,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
+import com.hamseda.walkie.data.msg.MessageKind
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.messaging.MessagingEngine
+import com.hamseda.walkie.ui.components.AttachmentMessageCard
 import com.hamseda.walkie.ui.components.ChatWallpaper
 import com.hamseda.walkie.ui.components.PeerAvatar
 import com.hamseda.walkie.ui.components.TelegramBubble
@@ -115,6 +128,26 @@ fun ChatScreen(
     val online by vm.online.collectAsStateWithLifecycle()
     val peerProfile by vm.peerProfile.collectAsStateWithLifecycle()
     val peerName by vm.peerName.collectAsStateWithLifecycle()
+    val loadingOlder by vm.loadingOlder.collectAsStateWithLifecycle()
+    val hasMoreOlder by vm.hasMoreOlder.collectAsStateWithLifecycle()
+    val actionError by vm.actionError.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> uri?.let(vm::sendAttachment) },
+    )
+    LaunchedEffect(actionError) {
+        val message = when (actionError) {
+            ChatViewModel.ActionError.ATTACHMENT_TOO_LARGE -> context.getString(R.string.msg_attachment_too_large)
+            ChatViewModel.ActionError.ATTACHMENT_FAILED -> context.getString(R.string.msg_attachment_failed)
+            ChatViewModel.ActionError.RETRY_UNAVAILABLE -> context.getString(R.string.msg_retry_unavailable)
+            null -> null
+        }
+        if (message != null) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            vm.clearActionError()
+        }
+    }
     // `dark` is the RESOLVED theme (user's ThemeMode override applied by
     // MainActivity), passed in — never isSystemInDarkTheme(): an explicit
     // Dark choice on a light-system phone (or vice versa) must theme this
@@ -191,6 +224,17 @@ fun ChatScreen(
             val chatItems = remember(messages, todayLabel, yesterdayLabel, locale) {
                 withDateDividers(messages, todayLabel, yesterdayLabel, locale)
             }
+            LaunchedEffect(listState, chatItems.size, hasMoreOlder, loadingOlder) {
+                snapshotFlow {
+                    listState.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
+                }.collect { lastVisible ->
+                    if (hasMoreOlder && !loadingOlder && chatItems.isNotEmpty() &&
+                        lastVisible >= (chatItems.size - 8).coerceAtLeast(0)
+                    ) {
+                        vm.loadOlderMessages()
+                    }
+                }
+            }
             // Wallpaper behind the message list, like Telegram's patterned chat
             // background (original doodles drawn in ChatWallpaper — no
             // Telegram assets). The list itself stays transparent on top.
@@ -250,16 +294,72 @@ fun ChatScreen(
                                             modifier = Modifier
                                                 .absolutePadding(right = 12.dp, bottom = 2.dp),
                                         )
+                                        if (msg.state == MessageState.FAILED) {
+                                            TextButton(
+                                                onClick = { vm.retry(msg.id) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            ) {
+                                                Text(stringResource(R.string.msg_retry), fontSize = 12.sp)
+                                            }
+                                        }
                                     }
-                                    TelegramBubble(
-                                        body = msg.body,
-                                        isFromMe = msg.isFromMe,
-                                        time = time,
-                                        state = msg.state,
-                                        isFirstInGroup = item.isFirstInGroup,
-                                        isLastInGroup = item.isLastInGroup,
-                                        dark = dark,
-                                    )
+                                    if (msg.kind == MessageKind.ATTACHMENT) {
+                                        AttachmentMessageCard(
+                                            name = msg.attachmentName ?: msg.body,
+                                            mimeType = msg.attachmentMimeType ?: "application/octet-stream",
+                                            sizeBytes = msg.attachmentSize,
+                                            time = time,
+                                            isFromMe = msg.isFromMe,
+                                            dark = dark,
+                                            onClick = {
+                                                val file = msg.attachmentPath?.let(::File)
+                                                if (file == null || !file.isFile) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.msg_attachment_missing),
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } else {
+                                                    runCatching {
+                                                        val uri = FileProvider.getUriForFile(
+                                                            context,
+                                                            context.packageName + ".files",
+                                                            file,
+                                                        )
+                                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(
+                                                                uri,
+                                                                msg.attachmentMimeType ?: "application/octet-stream",
+                                                            )
+                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        }
+                                                        context.startActivity(
+                                                            Intent.createChooser(
+                                                                intent,
+                                                                context.getString(R.string.msg_open_attachment),
+                                                            ),
+                                                        )
+                                                    }.onFailure {
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.msg_attachment_open_failed),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        TelegramBubble(
+                                            body = msg.body,
+                                            isFromMe = msg.isFromMe,
+                                            time = time,
+                                            state = msg.state,
+                                            isFirstInGroup = item.isFirstInGroup,
+                                            isLastInGroup = item.isLastInGroup,
+                                            dark = dark,
+                                        )
+                                    }
                                 }
                             }
                             // Telegram-like grouping gaps: tight inside a run.
@@ -273,6 +373,7 @@ fun ChatScreen(
                 peerId = peerId,
                 onSend = { vm.send(it); vm.onTyping(false) },
                 onTyping = { vm.onTyping(it) },
+                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
                 dark = dark,
             )
             // The screen's single bottom inset, resolved in the LAYOUT
@@ -500,6 +601,7 @@ private fun TelegramInput(
     peerId: String,
     onSend: (String) -> Unit,
     onTyping: (Boolean) -> Unit,
+    onAttach: () -> Unit,
     dark: Boolean,
 ) {
     // rememberSaveable: rotating the phone must not discard the typed draft.
@@ -529,6 +631,16 @@ private fun TelegramInput(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            IconButton(
+                onClick = onAttach,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    Icons.Default.AttachFile,
+                    contentDescription = stringResource(R.string.msg_attach_file),
+                    tint = if (dark) TelegramColors.InputTextDark else TelegramColors.InputTextLight,
+                )
+            }
             TextField(
                 value = text,
                 onValueChange = {
