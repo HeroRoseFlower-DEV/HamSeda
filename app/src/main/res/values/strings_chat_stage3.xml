@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msg_retry">Retry</string>
+    <string name="msg_attach_file">Attach file</string>
+    <string name="msg_attachment_too_large">This file is larger than the 2 MiB limit.</string>
+    <string name="msg_attachment_failed">The file could not be prepared for sending. Check that it is readable and try again.</string>
+    <string name="msg_retry_unavailable">This message can no longer be retried. The original attachment may be missing.</string>
+    <string name="msg_attachment_missing">This attachment is not available on this device.</string>
+    <string name="msg_attachment_open_failed">No compatible app could open this attachment.</string>
+    <string name="msg_open_attachment">Open attachment</string>
+</resources>
