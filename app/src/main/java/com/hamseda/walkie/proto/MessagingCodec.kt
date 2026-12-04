@@ -117,7 +117,8 @@ object MessagingCodec {
         val mime = mimeType.toByteArray(Charsets.UTF_8)
         require(name.isNotEmpty() && name.size <= Protocol.ATTACHMENT_NAME_MAX_BYTES)
         require(mime.isNotEmpty() && mime.size <= Protocol.ATTACHMENT_MIME_MAX_BYTES)
-        require(mimeType.none { it.isISOControl() })
+        require(senderSeq >= 1L)
+        require(isSafeAttachmentMime(mimeType))
         require(fileName.none { it.isISOControl() || it == '/' || it == '\\' })
         require(sizeBytes in 1..Protocol.ATTACHMENT_MAX_BYTES.toLong())
         require(sha256.size == Protocol.PROFILE_HASH_BYTES)
@@ -161,7 +162,7 @@ object MessagingCodec {
         if (name.isBlank() || name.any { it.isISOControl() || it == '/' || it == '\\' }) {
             throw MsgCodecException("invalid attachment filename")
         }
-        if (mime.isBlank() || mime.any { it.isISOControl() }) {
+        if (!isSafeAttachmentMime(mime)) {
             throw MsgCodecException("invalid attachment MIME type")
         }
         val total = (size + Protocol.ATTACHMENT_CHUNK_BYTES - 1) / Protocol.ATTACHMENT_CHUNK_BYTES
@@ -201,6 +202,15 @@ object MessagingCodec {
             id, index, total,
             payload.copyOfRange(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES, payload.size),
         )
+    }
+
+    private fun isSafeAttachmentMime(value: String): Boolean {
+        if (value.isBlank() || value.length > Protocol.ATTACHMENT_MIME_MAX_BYTES ||
+            value.any { it.isISOControl() }
+        ) return false
+        return Regex(
+            "^[A-Za-z0-9][A-Za-z0-9!#    private fun decodeUtf8(bytes: ByteArray): String = try {^_.+-]{0,62}/[A-Za-z0-9][A-Za-z0-9!#    private fun decodeUtf8(bytes: ByteArray): String = try {^_.+-]{0,62}$",
+        ).matches(value)
     }
 
     private fun decodeUtf8(bytes: ByteArray): String = try {
