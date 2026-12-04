@@ -15,12 +15,14 @@ import java.util.TreeMap
  * [nowMs] is injectable for deterministic unit tests.
  */
 class JitterBuffer(
-    private val targetFrames: Int = 3,
+    targetFrames: Int = 3,
     private val maxFrames: Int = 8,
     private val maxLateMs: Long = 180,
-    private val maxWaitMs: Long = 40,
+    maxWaitMs: Long = 40,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    @Volatile private var targetFrames: Int = targetFrames.coerceIn(1, maxFrames.coerceAtLeast(1))
+    @Volatile private var maxWaitMs: Long = maxWaitMs.coerceIn(MIN_ADAPTIVE_WAIT_MS, MAX_ADAPTIVE_WAIT_MS)
     data class Packet(val seq: Long, val receivedAt: Long, val payload: ByteArray)
 
     sealed interface TakeResult {
@@ -42,6 +44,17 @@ class JitterBuffer(
     private var nextSeq: Long = -1 // -1 = not started
     private var waitStartedAt: Long = 0
     private var primed = false
+
+    /**
+     * Change the buffering trade-off without replacing the live queue or
+     * resetting decoder/playout sequence state. The values are intentionally
+     * bounded so a bad metric can never create unbounded voice latency.
+     */
+    @Synchronized
+    fun updateNetworkTuning(targetFrames: Int, maxWaitMs: Long) {
+        this.targetFrames = targetFrames.coerceIn(1, maxFrames.coerceAtLeast(1))
+        this.maxWaitMs = maxWaitMs.coerceIn(MIN_ADAPTIVE_WAIT_MS, MAX_ADAPTIVE_WAIT_MS)
+    }
 
     var received: Long = 0; private set
     var played: Long = 0; private set
@@ -152,4 +165,9 @@ class JitterBuffer(
 
     @Synchronized
     fun bufferedFrames(): Int = queue.size
+
+    private companion object {
+        const val MIN_ADAPTIVE_WAIT_MS = 20L
+        const val MAX_ADAPTIVE_WAIT_MS = 120L
+    }
 }
