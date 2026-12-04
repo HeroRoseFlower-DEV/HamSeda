@@ -133,6 +133,13 @@ fun ChatScreen(
     val loadingOlder by vm.loadingOlder.collectAsStateWithLifecycle()
     val hasMoreOlder by vm.hasMoreOlder.collectAsStateWithLifecycle()
     val actionError by vm.actionError.collectAsStateWithLifecycle()
+    // Resolve localized strings through Compose so they follow configuration changes.
+    val attachmentTooLargeMessage = stringResource(R.string.msg_attachment_too_large)
+    val attachmentFailedMessage = stringResource(R.string.msg_attachment_failed)
+    val retryUnavailableMessage = stringResource(R.string.msg_retry_unavailable)
+    val attachmentMissingMessage = stringResource(R.string.msg_attachment_missing)
+    val openAttachmentLabel = stringResource(R.string.msg_open_attachment)
+    val attachmentOpenFailedMessage = stringResource(R.string.msg_attachment_open_failed)
     val context = LocalContext.current
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -140,9 +147,9 @@ fun ChatScreen(
     )
     LaunchedEffect(actionError) {
         val message = when (actionError) {
-            ChatViewModel.ActionError.ATTACHMENT_TOO_LARGE -> context.getString(R.string.msg_attachment_too_large)
-            ChatViewModel.ActionError.ATTACHMENT_FAILED -> context.getString(R.string.msg_attachment_failed)
-            ChatViewModel.ActionError.RETRY_UNAVAILABLE -> context.getString(R.string.msg_retry_unavailable)
+            ChatViewModel.ActionError.ATTACHMENT_TOO_LARGE -> attachmentTooLargeMessage
+            ChatViewModel.ActionError.ATTACHMENT_FAILED -> attachmentFailedMessage
+            ChatViewModel.ActionError.RETRY_UNAVAILABLE -> retryUnavailableMessage
             null -> null
         }
         if (message != null) {
@@ -318,7 +325,7 @@ fun ChatScreen(
                                                 if (file == null || !file.isFile) {
                                                     Toast.makeText(
                                                         context,
-                                                        context.getString(R.string.msg_attachment_missing),
+                                                        attachmentMissingMessage,
                                                         Toast.LENGTH_SHORT,
                                                     ).show()
                                                 } else {
@@ -338,13 +345,13 @@ fun ChatScreen(
                                                         context.startActivity(
                                                             Intent.createChooser(
                                                                 intent,
-                                                                context.getString(R.string.msg_open_attachment),
+                                                                openAttachmentLabel,
                                                             ),
                                                         )
                                                     }.onFailure {
                                                         Toast.makeText(
                                                             context,
-                                                            context.getString(R.string.msg_attachment_open_failed),
+                                                            attachmentOpenFailedMessage,
                                                             Toast.LENGTH_SHORT,
                                                         ).show()
                                                     }
