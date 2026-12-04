@@ -1,6 +1,5 @@
 package com.hamseda.walkie.data.msg
 
-import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -33,15 +32,12 @@ data class MessageEntity(
     @PrimaryKey val id: String,
     val peerId: String,
     /** Display name captured at insert time (denormalized for offline list rendering). */
-    val peerName: SecureText = SecureText(""),
+    val peerName: String = "",
     val isFromMe: Boolean,
     val senderSeq: Long,
-    val body: SecureText,
+    val body: String,
     /** Sender wall-clock millis; display only — ordering uses senderSeq. */
     val timestamp: Long,
-    val replyToMessageId: String? = null,
-    @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
-    @ColumnInfo(defaultValue = "0") val isStarred: Boolean = false,
     val state: Int = MessageState.QUEUED,
     /** Local insert time; conversation ordering key. */
     val createdAt: Long = System.currentTimeMillis(),
@@ -82,38 +78,6 @@ data class InboxEntity(
     val seenAt: Long = System.currentTimeMillis(),
 )
 
-
-/**
- * One reaction per participant per message. Empty emoji is a persisted
- * tombstone so clears made offline can be replayed after reconnection.
- */
-@Entity(
-    tableName = "message_reactions",
-    primaryKeys = ["messageId", "reactorId"],
-    indices = [Index("peerId"), Index("messageId")],
-    foreignKeys = [
-        ForeignKey(
-            entity = MessageEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["messageId"],
-            onDelete = ForeignKey.CASCADE,
-        ),
-    ],
-)
-data class MessageReactionEntity(
-    val peerId: String,
-    val messageId: String,
-    /** "self" for this device, otherwise the verified peer identity. */
-    val reactorId: String,
-    /** Empty string means the participant explicitly cleared their reaction. */
-    val emoji: String,
-    val updatedAt: Long,
-) {
-    companion object {
-        const val LOCAL_REACTOR_ID = "self"
-    }
-}
-
 /**
  * Known peers, keyed by identity fingerprint (TOFU). The display name and
  * photo arrive over the sealed control channel via PROFILE frames; the
@@ -124,7 +88,7 @@ data class MessageReactionEntity(
 @Entity(tableName = "peers")
 data class PeerEntity(
     @PrimaryKey val fingerprint: String,
-    val displayName: SecureText = SecureText(""),
+    val displayName: String = "",
     val photoHash: ByteArray = ByteArray(0),
     val photoPath: String? = null,
     val lastSeen: Long = System.currentTimeMillis(),

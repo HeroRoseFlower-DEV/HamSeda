@@ -47,10 +47,10 @@ class MessageDaoTest {
     ) = MessageEntity(
         id = id,
         peerId = peerId,
-        peerName = SecureText("Peer"),
+        peerName = "Peer",
         isFromMe = fromMe,
         senderSeq = seq,
-        body = SecureText("hello $id"),
+        body = "hello $id",
         timestamp = 1_700_000_000_000L,
         state = state,
     )
@@ -62,7 +62,7 @@ class MessageDaoTest {
         val due = dao.dueOutbox("peer1", Long.MAX_VALUE, 10)
         assertEquals(1, due.size)
         assertEquals("m1", due[0].msgId)
-        assertEquals("hello m1", due[0].body.value)
+        assertEquals("hello m1", due[0].body)
     }
 
     /**
@@ -176,17 +176,17 @@ class MessageDaoTest {
     @Test
     fun peer_upsertAndObserve() = runTest {
         val fp = "aa".repeat(32)
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali")))
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali"))
         val got = dao.getPeer(fp)
-        assertEquals("Ali", got?.displayName?.value)
+        assertEquals("Ali", got?.displayName)
         // Latest received name wins (REPLACE).
         dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali R."))
-        assertEquals("Ali R.", dao.getPeer(fp)?.displayName?.value)
+        assertEquals("Ali R.", dao.getPeer(fp)?.displayName)
         // Denormalized message names follow the profile.
         dao.insertOutgoing(msg("m9", peerId = fp), OutboxEntity("m9"))
-        dao.updatePeerName(fp, SecureText("Ali R."))
+        dao.updatePeerName(fp, "Ali R.")
         val conv = dao.observeConversation(fp).first()
-        assertTrue(conv.all { it.peerName.value == "Ali R." })
+        assertTrue(conv.all { it.peerName == "Ali R." })
     }
 
     private suspend fun stateOf(id: String, peerId: String = "peer1"): Int =
@@ -297,7 +297,7 @@ class MessageDaoTest {
         val fp = "bb".repeat(32)
         val h1 = ByteArray(32) { 1 }
         val h2 = ByteArray(32) { 2 }
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali"), photoHash = h1))
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali", photoHash = h1))
         // Matching hash: links, returns 1.
         assertEquals(1, dao.updatePeerPhoto(fp, "/p/1.jpg", 1000L, h1))
         assertEquals("/p/1.jpg", dao.getPeer(fp)?.photoPath)

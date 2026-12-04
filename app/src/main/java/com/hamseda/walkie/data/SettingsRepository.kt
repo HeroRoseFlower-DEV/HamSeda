@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hamseda.walkie.proto.Protocol
-import com.hamseda.walkie.data.security.LocalContentCipher
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
 import kotlinx.coroutines.flow.Flow
@@ -83,7 +82,7 @@ class SettingsRepository(private val context: Context) {
      * control channel on session setup. Empty = not set.
      */
     val profileNameFlow: Flow<String> =
-        context.dataStore.data.map { LocalContentCipher.decryptIfEncrypted(it[Keys.PROFILE_NAME] ?: "") }
+        context.dataStore.data.map { it[Keys.PROFILE_NAME] ?: "" }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
 
@@ -118,7 +117,7 @@ class SettingsRepository(private val context: Context) {
      */
     suspend fun setProfileName(v: String) {
         context.dataStore.edit {
-            it[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(v.trim().takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES))
+            it[Keys.PROFILE_NAME] = v.trim().takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES)
         }
     }
 }

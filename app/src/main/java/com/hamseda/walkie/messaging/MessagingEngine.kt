@@ -8,7 +8,6 @@ import com.hamseda.walkie.data.msg.MessageDao
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.msg.MessageEntity
 import com.hamseda.walkie.data.msg.MessageState
-import com.hamseda.walkie.data.msg.SecureText
 import com.hamseda.walkie.data.msg.OutboxEntity
 import com.hamseda.walkie.data.msg.OutboxItem
 import com.hamseda.walkie.data.msg.PeerEntity
@@ -120,8 +119,8 @@ class MessagingEngine(
             latest.map { last ->
                 ConversationView(
                     peerId = last.peerId,
-                    peerName = last.peerName.value.ifEmpty { shortId(last.peerId) },
-                    lastBody = last.body.value,
+                    peerName = last.peerName.ifEmpty { shortId(last.peerId) },
+                    lastBody = last.body,
                     lastTimestamp = last.timestamp,
                     lastIsFromMe = last.isFromMe,
                     unread = unreadByPeer[last.peerId] ?: 0,
@@ -147,7 +146,7 @@ class MessagingEngine(
     fun observeMessages(peerId: String): Flow<List<MessageView>> =
         dao.observeConversation(peerId).map { list ->
             list.map {
-                MessageView(it.id, it.isFromMe, it.body.value, it.timestamp, it.state)
+                MessageView(it.id, it.isFromMe, it.body, it.timestamp, it.state)
             }
         }
 
@@ -250,10 +249,10 @@ class MessagingEngine(
             entity = MessageEntity(
                 id = msgId.toString(),
                 peerId = peerId,
-                peerName = SecureText(peerDisplayName(peerId)),
+                peerName = peerDisplayName(peerId),
                 isFromMe = true,
                 senderSeq = seq,
-                body = SecureText(trimmed),
+                body = trimmed,
                 timestamp = now,
                 state = MessageState.QUEUED,
             )
@@ -357,7 +356,7 @@ class MessagingEngine(
         }
         // Single frame when it fits; chunked otherwise.
         val single = try {
-            MessagingCodec.encodeText(id, item.senderSeq, item.timestamp, item.body.value, item.replyToMessageId?.let(UUID::fromString))
+            MessagingCodec.encodeText(id, item.senderSeq, item.timestamp, item.body)
         } catch (e: IllegalArgumentException) {
             null
         }
@@ -365,7 +364,7 @@ class MessagingEngine(
             return mgr.sendMessagingFrame(MessageType.MSG, single)
         }
         val chunks = try {
-            MessagingCodec.chunk(id, item.senderSeq, item.timestamp, item.body.value, item.replyToMessageId?.let(UUID::fromString))
+            MessagingCodec.chunk(id, item.senderSeq, item.timestamp, item.body)
         } catch (e: Exception) {
             Log.w(TAG, "chunk encode failed", e)
             return false
@@ -483,14 +482,14 @@ class MessagingEngine(
     }
 
     private suspend fun onTextFrame(decoded: MessagingCodec.DecodedText, peerId: String) {
-        val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+        val storedName = dao.getPeer(peerId)?.displayName.orEmpty()
         val entity = MessageEntity(
             id = decoded.msgId.toString(),
             peerId = peerId,
-            peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
+            peerName = storedName.ifEmpty { peerDisplayName(peerId) },
             isFromMe = false,
             senderSeq = decoded.senderSeq,
-            body = SecureText(decoded.text),
+            body = decoded.text,
             timestamp = decoded.timestamp,
             state = MessageState.DELIVERED,
         )
@@ -852,7 +851,7 @@ class MessagingEngine(
         dao.upsertPeer(
             PeerEntity(
                 fingerprint = peerId,
-                displayName = SecureText(profile.name),
+                displayName = profile.name,
                 photoHash = profile.photoHash,
                 photoPath = if (hashChanged) null else existing?.photoPath,
                 lastSeen = now,
@@ -870,7 +869,7 @@ class MessagingEngine(
         // Keep the denormalized names on past messages in sync when the peer
         // actually configured a profile name; avoid wiping transport names with "".
         if (profile.name.isNotEmpty()) {
-            dao.updatePeerName(peerId, SecureText(profile.name))
+            dao.updatePeerName(peerId, profile.name)
         }
         refreshPeerProfile()
     }
@@ -981,7 +980,7 @@ class MessagingEngine(
             entity?.let {
                 PeerProfile(
                     fingerprint = it.fingerprint,
-                    displayName = it.displayName.value,
+                    displayName = it.displayName,
                     photoPath = it.photoPath,
                     online = online && liveId == it.fingerprint,
                     lastSeen = it.lastSeen,

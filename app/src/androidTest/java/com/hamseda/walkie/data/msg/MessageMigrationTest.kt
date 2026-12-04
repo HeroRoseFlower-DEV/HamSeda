@@ -20,45 +20,8 @@ import org.junit.runner.RunWith
  * DDL, identity hash and `room_master_table` all come from Room's real
  * codegen — not from hand-written SQL "matching" it.
  */
-
-@androidx.room.Entity(tableName = "messages", indices = [androidx.room.Index("peerId"), androidx.room.Index("senderSeq")])
-data class V1MessageEntity(
-    @androidx.room.PrimaryKey val id: String,
-    val peerId: String,
-    val peerName: String = "",
-    val isFromMe: Boolean,
-    val senderSeq: Long,
-    val body: String,
-    val timestamp: Long,
-    val state: Int = MessageState.QUEUED,
-    val createdAt: Long = System.currentTimeMillis(),
-)
-
-@androidx.room.Entity(
-    tableName = "outbox",
-    foreignKeys = [
-        androidx.room.ForeignKey(
-            entity = V1MessageEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["msgId"],
-            onDelete = androidx.room.ForeignKey.CASCADE,
-        ),
-    ],
-)
-data class V1OutboxEntity(
-    @androidx.room.PrimaryKey val msgId: String,
-    val attempts: Int = 0,
-    val nextRetryAt: Long = 0L,
-)
-
-@androidx.room.Entity(tableName = "inbox")
-data class V1InboxEntity(
-    @androidx.room.PrimaryKey val msgId: String,
-    val seenAt: Long = System.currentTimeMillis(),
-)
-
 @Database(
-    entities = [V1MessageEntity::class, V1OutboxEntity::class, V1InboxEntity::class],
+    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class],
     version = 1,
     exportSchema = false,
 )
@@ -112,8 +75,7 @@ class MessageMigrationTest {
         // — a wrong peers table (or any drift) throws here, before the
         // assertions below ever run.
         val v2 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
-            .addMigrations(MessageDatabase.MIGRATION_1_2, MessageDatabase.MIGRATION_2_3)
-            .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
+            .addMigrations(MessageDatabase.MIGRATION_1_2)
             .build()
         val dao = v2.messageDao()
 
@@ -122,15 +84,9 @@ class MessageMigrationTest {
         assertEquals(1, conv.size)
         val m1 = conv.single()
         assertEquals("m1", m1.id)
-        assertEquals("hello v1", m1.body.value)
+        assertEquals("hello v1", m1.body)
         assertEquals(7L, m1.senderSeq)
         assertEquals(2, m1.state)
-        // Legacy plaintext is encrypted before the first repository read.
-        v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm1'").use { c ->
-            check(c.moveToFirst())
-            assertTrue(c.getString(0).startsWith("hsenc1:"))
-            assertTrue(!c.getString(0).contains("hello v1"))
-        }
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
 
@@ -146,8 +102,8 @@ class MessageMigrationTest {
                 )
             }
         // And it is fully usable through the production DAO.
-        dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
-        assertEquals("Peer", dao.getPeer("peer1")?.displayName?.value)
+        dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = "Peer"))
+        assertEquals("Peer", dao.getPeer("peer1")?.displayName)
 
         v2.close()
         context.deleteDatabase(TEST_DB)
