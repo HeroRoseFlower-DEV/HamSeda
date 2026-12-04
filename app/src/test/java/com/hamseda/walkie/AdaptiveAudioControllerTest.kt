@@ -114,6 +114,6 @@ class AdaptiveAudioControllerTest {
         controller.observeAudioArrival(first + 20_000_000L)
         val afterSilence = controller.observeAudioArrival(first + 1_000_000_000L)
 
-        assertEquals(null, afterSilence.jitterMs)
+        assertEquals(0, afterSilence.jitterMs)
     }
 }
