@@ -8,7 +8,6 @@ import com.hamseda.walkie.data.msg.MessageDao
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.msg.MessageEntity
 import com.hamseda.walkie.data.msg.MessageState
-import com.hamseda.walkie.data.msg.MessageReactionEntity
 import com.hamseda.walkie.data.msg.SecureText
 import com.hamseda.walkie.data.msg.OutboxEntity
 import com.hamseda.walkie.data.msg.OutboxItem
@@ -109,15 +108,6 @@ class MessagingEngine(
         val body: String,
         val timestamp: Long,
         val state: Int,
-        val replyToMessageId: String? = null,
-        val isPinned: Boolean = false,
-        val isStarred: Boolean = false,
-        val reactions: List<ReactionView> = emptyList(),
-    )
-
-    data class ReactionView(
-        val emoji: String,
-        val fromMe: Boolean,
     )
 
     /** Conversations ordered by recency, with unread badges. */
@@ -155,24 +145,9 @@ class MessagingEngine(
     val online: StateFlow<Boolean> = _online.asStateFlow()
 
     fun observeMessages(peerId: String): Flow<List<MessageView>> =
-        combine(dao.observeConversation(peerId), dao.observeReactions(peerId)) { list, reactionRows ->
-            val reactionsByMessage = reactionRows
-                .filter { it.emoji.isNotEmpty() }
-                .groupBy { it.messageId }
-            list.map { message ->
-                MessageView(
-                    id = message.id,
-                    isFromMe = message.isFromMe,
-                    body = message.body.value,
-                    timestamp = message.timestamp,
-                    state = message.state,
-                    replyToMessageId = message.replyToMessageId,
-                    isPinned = message.isPinned,
-                    isStarred = message.isStarred,
-                    reactions = reactionsByMessage[message.id].orEmpty().map {
-                        ReactionView(it.emoji, it.reactorId == MessageReactionEntity.LOCAL_REACTOR_ID)
-                    },
-                )
+        dao.observeConversation(peerId).map { list ->
+            list.map {
+                MessageView(it.id, it.isFromMe, it.body.value, it.timestamp, it.state)
             }
         }
 
@@ -199,7 +174,6 @@ class MessagingEngine(
                     sendHello()
                     sendProfile()
                     drainOutbox()
-                    sendLocalReactions(currentPeerId.value)
                 } else {
                     currentPeerId.value = ""
                     _peerTyping.value = false
@@ -256,96 +230,17 @@ class MessagingEngine(
         }
     }
 
-    // --------------------------------------------------------- local chat actions
-
-    suspend fun setPinned(peerId: String, msgId: String, pinned: Boolean) {
-        dao.setPinned(peerId, msgId, pinned)
-    }
-
-    suspend fun setStarred(peerId: String, msgId: String, starred: Boolean) {
-        dao.setStarred(peerId, msgId, starred)
-    }
-
-    suspend fun deleteMessageLocally(peerId: String, msgId: String) {
-        dao.deleteMessageLocally(peerId, msgId)
-    }
-
-    /** Persist the newest local reaction, including empty clear tombstones. */
-    suspend fun setReaction(peerId: String, msgId: String, emoji: String?) {
-        val message = dao.getMessage(msgId) ?: return
-        if (message.peerId != peerId) return
-        val normalized = emoji.orEmpty()
-        val previous = dao.getReaction(msgId, MessageReactionEntity.LOCAL_REACTOR_ID)
-        val updatedAt = maxOf(System.currentTimeMillis(), (previous?.updatedAt ?: 0L) + 1L)
-        dao.upsertReaction(
-            MessageReactionEntity(
-                peerId = peerId,
-                messageId = msgId,
-                reactorId = MessageReactionEntity.LOCAL_REACTOR_ID,
-                emoji = normalized,
-                updatedAt = updatedAt,
-            ),
-        )
-        if (currentPeerId.value == peerId && _online.value) {
-            val mgr = manager ?: return
-            runCatching {
-                mgr.sendMessagingFrame(
-                    MessageType.REACTION,
-                    MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized),
-                )
-            }.onFailure { Log.w(TAG, "reaction send failed", it) }
-        }
-    }
-
-    private suspend fun sendLocalReactions(peerId: String) {
-        val mgr = manager ?: return
-        if (!_online.value || currentPeerId.value != peerId) return
-        val rows = dao.reactionsByParticipant(peerId, MessageReactionEntity.LOCAL_REACTOR_ID)
-        for (row in rows) {
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            val payload = runCatching {
-                MessagingCodec.encodeReaction(UUID.fromString(row.messageId), row.updatedAt, row.emoji)
-            }.getOrElse {
-                Log.w(TAG, "stored reaction could not be encoded", it)
-                continue
-            }
-            if (!mgr.sendMessagingFrame(MessageType.REACTION, payload)) break
-        }
-    }
-
-    private suspend fun onReactionFrame(reaction: MessagingCodec.DecodedReaction, peerId: String) {
-        val messageId = reaction.msgId.toString()
-        val message = dao.getMessage(messageId) ?: return
-        if (message.peerId != peerId) return
-        val previous = dao.getReaction(messageId, peerId)
-        if (previous != null && previous.updatedAt >= reaction.updatedAt) return
-        dao.upsertReaction(
-            MessageReactionEntity(
-                peerId = peerId,
-                messageId = messageId,
-                reactorId = peerId,
-                emoji = reaction.emoji,
-                updatedAt = reaction.updatedAt,
-            ),
-        )
-    }
-
     // ------------------------------------------------------------------ send
 
     /**
      * Queues a text for [peerId]. Returns the message id. Throws
      * [IllegalArgumentException] for blank or oversize input.
      */
-    suspend fun sendText(peerId: String, text: String, replyToMessageId: String? = null): String {
+    suspend fun sendText(peerId: String, text: String): String {
         val trimmed = text.trim()
         require(trimmed.isNotEmpty()) { "empty message" }
         require(trimmed.toByteArray(Charsets.UTF_8).size <= Protocol.MSG_MAX_BYTES) {
             "message exceeds ${Protocol.MSG_MAX_BYTES} bytes"
-        }
-        if (replyToMessageId != null) {
-            require(dao.getMessage(replyToMessageId)?.peerId == peerId) {
-                "reply target does not belong to this conversation"
-            }
         }
         val msgId = Uuid7.generate()
         val now = System.currentTimeMillis()
@@ -360,7 +255,6 @@ class MessagingEngine(
                 senderSeq = seq,
                 body = SecureText(trimmed),
                 timestamp = now,
-                replyToMessageId = replyToMessageId,
                 state = MessageState.QUEUED,
             )
             dao.insertOutgoing(entity, OutboxEntity(msgId = msgId.toString()))
@@ -573,7 +467,6 @@ class MessagingEngine(
                 MessageType.MSG_HELLO -> onHello(MessagingCodec.decodeHello(plaintext), peerId)
                 MessageType.PROFILE -> onProfileFrame(MessagingCodec.decodeProfile(plaintext), peerId)
                 MessageType.PROFILE_PHOTO -> onPhotoChunk(MessagingCodec.decodePhotoChunk(plaintext), peerId)
-                MessageType.REACTION -> onReactionFrame(MessagingCodec.decodeReaction(plaintext), peerId)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {
@@ -599,7 +492,6 @@ class MessagingEngine(
             senderSeq = decoded.senderSeq,
             body = SecureText(decoded.text),
             timestamp = decoded.timestamp,
-            replyToMessageId = decoded.replyToId?.toString(),
             state = MessageState.DELIVERED,
         )
         // Idempotent: duplicates are ACKed but not stored twice.
@@ -621,7 +513,6 @@ class MessagingEngine(
         val parts: Array<ByteArray?>,
         val senderSeq: Long,
         val timestamp: Long,
-        val replyToId: UUID?,
         var deadline: Long,
     )
 
@@ -647,7 +538,6 @@ class MessagingEngine(
                 parts = arrayOfNulls(chunk.total),
                 senderSeq = chunk.senderSeq,
                 timestamp = chunk.timestamp,
-                replyToId = chunk.replyToId,
                 deadline = now + Protocol.MSG_REASSEMBLY_TIMEOUT_MS,
             )
         }
@@ -658,8 +548,7 @@ class MessagingEngine(
         // mismatch means the entry is poisoned — drop it entirely.
         if (state.total != chunk.total ||
             state.senderSeq != chunk.senderSeq ||
-            state.timestamp != chunk.timestamp ||
-            state.replyToId != chunk.replyToId
+            state.timestamp != chunk.timestamp
         ) {
             reassembly.remove(key)
             return
@@ -678,7 +567,7 @@ class MessagingEngine(
                 off += p.size
             }
             onTextFrame(
-                MessagingCodec.DecodedText(chunk.msgId, state.senderSeq, state.timestamp, bytes.toString(Charsets.UTF_8), state.replyToId),
+                MessagingCodec.DecodedText(chunk.msgId, state.senderSeq, state.timestamp, bytes.toString(Charsets.UTF_8)),
                 peerId,
             )
         }
