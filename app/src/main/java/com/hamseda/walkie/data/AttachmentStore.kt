@@ -147,6 +147,17 @@ class AttachmentStore(context: Context) {
         target
     }
 
+    /** Remove abandoned transfer .part files left behind by a process kill or reboot. */
+    suspend fun pruneStalePartials(
+        maxAgeMs: Long = Protocol.ATTACHMENT_REASSEMBLY_TIMEOUT_MS,
+    ) = withContext(Dispatchers.IO) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        if (!root.exists()) return@withContext
+        root.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".part") && it.lastModified() < cutoff }
+            .forEach { stale -> runCatching { stale.delete() } }
+    }
+
     suspend fun deletePartial(part: File?) = withContext(Dispatchers.IO) {
         if (part != null && isPrivateChild(part)) part.delete()
     }
