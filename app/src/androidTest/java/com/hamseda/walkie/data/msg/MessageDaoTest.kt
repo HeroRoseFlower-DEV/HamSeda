@@ -189,6 +189,61 @@ class MessageDaoTest {
         assertTrue(conv.all { it.peerName == "Ali R." })
     }
 
+    @Test
+    fun retryFailedOutgoing_preservesMessageIdentityAndResetsAttemptBudget() = runTest {
+        dao.insertOutgoing(msg("retry-1", seq = 9L), OutboxEntity("retry-1"))
+        dao.failOutbox("retry-1")
+
+        assertTrue(dao.retryFailedOutgoing("retry-1"))
+        assertEquals(1, dao.outboxCount())
+        val row = dao.observeConversation("peer1").first().single()
+        assertEquals("retry-1", row.id)
+        assertEquals(9L, row.senderSeq)
+        assertEquals(MessageState.QUEUED, row.state)
+
+        val due = dao.dueOutbox("peer1", Long.MAX_VALUE, 10).single()
+        assertEquals("retry-1", due.msgId)
+        assertEquals(0, due.attempts)
+        assertEquals(0L, due.nextRetryAt)
+        assertFalse(dao.retryFailedOutgoing("retry-1"))
+    }
+
+    @Test
+    fun conversationPaging_usesStableExclusiveCursorWithoutDuplicates() = runTest {
+        for (i in 1..120) {
+            val id = "page-" + i.toString().padStart(3, '0')
+            dao.insertIncomingDedup(
+                msg(id, fromMe = false, seq = i.toLong()).copy(createdAt = 10_000L + i),
+            )
+        }
+
+        val newest = dao.observeRecentConversation("peer1", 50).first()
+        assertEquals(50, newest.size)
+        assertEquals("page-120", newest.first().id)
+        assertEquals("page-071", newest.last().id)
+
+        val older = dao.loadOlderConversationPage(
+            peerId = "peer1",
+            beforeCreatedAt = newest.last().createdAt,
+            beforeId = newest.last().id,
+            limit = 50,
+        )
+        assertEquals(50, older.size)
+        assertEquals("page-070", older.first().id)
+        assertEquals("page-021", older.last().id)
+        assertTrue(older.none { it.id in newest.map(MessageEntity::id).toSet() })
+
+        val finalPage = dao.loadOlderConversationPage(
+            peerId = "peer1",
+            beforeCreatedAt = older.last().createdAt,
+            beforeId = older.last().id,
+            limit = 50,
+        )
+        assertEquals(20, finalPage.size)
+        assertEquals("page-020", finalPage.first().id)
+        assertEquals("page-001", finalPage.last().id)
+    }
+
     private suspend fun stateOf(id: String, peerId: String = "peer1"): Int =
         dao.observeConversation(peerId).first().single { it.id == id }.state
 
