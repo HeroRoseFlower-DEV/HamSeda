@@ -882,6 +882,13 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                     val healthNowNanos = System.nanoTime()
                     if (healthNowNanos - lastHealthLogNanos >= PLAYBACK_DIAGNOSTIC_INTERVAL_MS * 1_000_000L) {
                         val underruns = try { at.underrunCount } catch (_: Exception) { -1 }
+                        if (initialUnderruns >= 0 && underruns >= initialUnderruns) {
+                            try {
+                                pipelineListener?.onPlaybackHealth(underruns - initialUnderruns)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "playback health callback failed: ${e.javaClass.simpleName}")
+                            }
+                        }
                         AppLog.log(
                             TAG,
                             "playback health: underruns=$underruns, " +
