@@ -176,6 +176,29 @@ class JitterBufferTest {
 
 
     @Test
+    fun `live network tuning changes gap wait without resetting queued frames`() {
+        val clock = Clock()
+        val jb = JitterBuffer(targetFrames = 3, maxFrames = 8, maxWaitMs = 40, nowMs = clock::get)
+        jb.push(0, payload(0))
+        jb.push(2, payload(2))
+        assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
+
+        // The controller can lower initial priming to 2 frames and lengthen
+        // the missing-frame wait while preserving the packets already queued.
+        jb.updateNetworkTuning(targetFrames = 2, maxWaitMs = 80)
+        assertEquals(0L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
+        clock.now += 79
+        assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
+        clock.now += 1
+        val lost = jb.takeNext()
+        assertTrue(lost is JitterBuffer.TakeResult.Lost)
+        assertEquals(1L, (lost as JitterBuffer.TakeResult.Lost).skippedSeq)
+        lost.nextPacketForFec?.fill(0)
+        assertEquals(2L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+    }
+
+    @Test
     fun `jitter buffer keeps its own payload copy`() {
         val clock = Clock()
         val jb = JitterBuffer(targetFrames = 1, nowMs = clock::get)
