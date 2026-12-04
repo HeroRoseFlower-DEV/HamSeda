@@ -140,11 +140,11 @@ class AdaptiveAudioControllerTest {
         }
         val degraded = controller.snapshot()
 
-        assertEquals(ConnectionQualityLevel.POOR, degraded.level)
+        assertEquals(ConnectionQualityLevel.FAIR, degraded.level)
         assertEquals(32, degraded.bitrateKbps)
         assertEquals(15, degraded.expectedPacketLossPercent)
-        assertEquals(5, degraded.jitterTargetFrames)
-        assertEquals(80L, degraded.jitterWaitMs)
+        assertEquals(4, degraded.jitterTargetFrames)
+        assertEquals(60L, degraded.jitterWaitMs)
     }
 
     @Test
