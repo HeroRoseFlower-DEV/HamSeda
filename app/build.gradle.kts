@@ -62,7 +62,7 @@ android {
     // Compose BOM 2026.11 requires Android API 37.1 metadata.
     compileSdkMinor = 1
     ndkVersion = "30.0.16248370"
-    sourceSets.getByName("main").res.srcDir(generatedHamSedaRes)
+    sourceSets.getByName("main").res.srcDir(generatedHamSedaRes.get().asFile)
 
     defaultConfig {
         applicationId = "com.hamseda.walkie"
