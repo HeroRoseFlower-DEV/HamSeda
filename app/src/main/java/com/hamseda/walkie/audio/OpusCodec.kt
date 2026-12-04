@@ -36,6 +36,10 @@ class OpusCodec(
     private val encodeBuf = ByteArray(MAX_PACKET_BYTES)
     private val lock = Any()
     private val selectedEncoderComplexity = recommendedEncoderComplexity(Build.VERSION.SDK_INT)
+    @Volatile var currentBitrateBps: Int = bitrateBps
+        private set
+    @Volatile var currentPacketLossPercent: Int = DEFAULT_PACKET_LOSS_PERCENT
+        private set
 
     /** Actual encoder complexity selected for this Android API level (4 on API 26–28, 8 otherwise). */
     val encoderComplexityInUse: Int get() = selectedEncoderComplexity
@@ -68,6 +72,37 @@ class OpusCodec(
                 // The scratch array otherwise retains the last compressed voice frame.
                 encodeBuf.fill(0)
             }
+        }
+    }
+
+    /**
+     * Retunes only the active transmit encoder. libopus applies these CTLs
+     * between frames; encoder state and the peer's decoder remain intact.
+     * Returns false when native audio is unavailable (e.g. host JVM tests).
+     */
+    fun updateNetworkProfile(bitrateBps: Int, expectedPacketLossPercent: Int): Boolean {
+        require(bitrateBps in MIN_ADAPTIVE_BITRATE_BPS..MAX_ADAPTIVE_BITRATE_BPS) {
+            "adaptive Opus bitrate out of range"
+        }
+        require(expectedPacketLossPercent in 0..100) {
+            "expected packet loss must be 0..100"
+        }
+        synchronized(lock) {
+            val encoder = encoderHandle
+            if (encoder == 0L) return false
+            if (this.currentBitrateBps == bitrateBps &&
+                this.currentPacketLossPercent == expectedPacketLossPercent
+            ) return true
+            val applied = native.updateEncoderNetworkProfile(
+                encoder,
+                bitrateBps,
+                expectedPacketLossPercent,
+            )
+            if (applied) {
+                this.currentBitrateBps = bitrateBps
+                this.currentPacketLossPercent = expectedPacketLossPercent
+            }
+            return applied
         }
     }
 
@@ -145,6 +180,8 @@ class OpusCodec(
                 check(newDecoder != 0L) { "libopus could not create a decoder" }
                 encoderHandle = newEncoder
                 decoderHandle = newDecoder
+                currentBitrateBps = bitrateBps
+                currentPacketLossPercent = DEFAULT_PACKET_LOSS_PERCENT
             } catch (error: Throwable) {
                 native.destroyDecoder(newDecoder)
                 native.destroyEncoder(newEncoder)
@@ -175,6 +212,8 @@ class OpusCodec(
         const val ENCODER_COMPLEXITY = 8
         const val LEGACY_ANDROID_ENCODER_COMPLEXITY = 4
         const val MAX_PACKET_BYTES = 1275
+        const val MIN_ADAPTIVE_BITRATE_BPS = 12_000
+        const val MAX_ADAPTIVE_BITRATE_BPS = 64_000
 
         /** Pure selector for the conservative CPU profile used on Oreo/Pie-era devices. */
         fun recommendedEncoderComplexity(apiLevel: Int): Int =
