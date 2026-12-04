@@ -50,10 +50,16 @@ class JitterBuffer(
      * resetting decoder/playout sequence state. The values are intentionally
      * bounded so a bad metric can never create unbounded voice latency.
      */
-    @Synchronized
     fun updateNetworkTuning(targetFrames: Int, maxWaitMs: Long) {
-        this.targetFrames = targetFrames.coerceIn(1, maxFrames.coerceAtLeast(1))
-        this.maxWaitMs = maxWaitMs.coerceIn(MIN_ADAPTIVE_WAIT_MS, MAX_ADAPTIVE_WAIT_MS)
+        val safeTarget = targetFrames.coerceIn(1, maxFrames.coerceAtLeast(1))
+        val safeWait = maxWaitMs.coerceIn(MIN_ADAPTIVE_WAIT_MS, MAX_ADAPTIVE_WAIT_MS)
+        // The receive thread may report quality at 50 frames/s. Avoid taking
+        // the playout queue monitor on every frame when the profile is stable.
+        if (this.targetFrames == safeTarget && this.maxWaitMs == safeWait) return
+        synchronized(this) {
+            this.targetFrames = safeTarget
+            this.maxWaitMs = safeWait
+        }
     }
 
     var received: Long = 0; private set
