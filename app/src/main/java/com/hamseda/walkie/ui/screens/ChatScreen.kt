@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -364,6 +365,17 @@ fun ChatScreen(
                             }
                             // Telegram-like grouping gaps: tight inside a run.
                             Spacer(Modifier.size(if (item.isLastInGroup) 8.dp else 2.dp))
+                        }
+                    }
+                }
+                    item(key = "history-loading") {
+                        if (loadingOlder) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
