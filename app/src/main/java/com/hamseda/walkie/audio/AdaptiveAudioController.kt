@@ -169,13 +169,15 @@ class AdaptiveAudioController(
 
     private fun recomputeLocked(allowRecovery: Boolean): ConnectionQuality {
         val rtt = rttEstimateMs
-        val jitter = listOfNotNull(
+        // Use the worse of receive-cadence variation and RTT variation for
+        // adaptation decisions, but expose receive jitter alone to the UI.
+        val linkVariationMs = listOfNotNull(
             receiveJitterMs,
             rtt?.let { rttVariationMs },
         ).maxOrNull()
 
         val severe = (rtt != null && rtt >= SEVERE_RTT_MS) ||
-            (jitter != null && jitter >= SEVERE_JITTER_MS) ||
+            (linkVariationMs != null && linkVariationMs >= SEVERE_JITTER_MS) ||
             sendQueueAverageMs >= SEVERE_QUEUE_AVERAGE_MS ||
             sendQueueMaxMs >= SEVERE_QUEUE_MAX_MS ||
             sendDurationAverageMs >= SEVERE_SEND_AVERAGE_MS ||
@@ -185,7 +187,7 @@ class AdaptiveAudioController(
 
         val moderate = !severe && (
             (rtt != null && rtt >= MODERATE_RTT_MS) ||
-                (jitter != null && jitter >= MODERATE_JITTER_MS) ||
+                (linkVariationMs != null && linkVariationMs >= MODERATE_JITTER_MS) ||
                 sendQueueAverageMs >= MODERATE_QUEUE_AVERAGE_MS ||
                 sendQueueMaxMs >= MODERATE_QUEUE_MAX_MS ||
                 sendDurationAverageMs >= MODERATE_SEND_AVERAGE_MS ||
@@ -256,7 +258,7 @@ class AdaptiveAudioController(
             severe -> ConnectionQualityLevel.POOR
             moderate -> ConnectionQualityLevel.FAIR
             rtt != null && rtt <= EXCELLENT_RTT_MS &&
-                (jitter == null || jitter <= EXCELLENT_JITTER_MS) &&
+                (linkVariationMs == null || linkVariationMs <= EXCELLENT_JITTER_MS) &&
                 sendQueueAverageMs <= EXCELLENT_QUEUE_MS &&
                 recentDroppedFrames == 0L && underrunsSinceWindow == 0 ->
                 ConnectionQualityLevel.EXCELLENT
@@ -266,7 +268,7 @@ class AdaptiveAudioController(
         return ConnectionQuality(
             level = qualityLevel,
             roundTripMs = rtt?.roundToInt(),
-            jitterMs = jitter?.roundToInt(),
+            jitterMs = receiveJitterMs?.roundToInt(),
             bitrateBps = bitrateBps,
             expectedPacketLossPercent = packetLossPercent,
             jitterTargetFrames = jitterTargetFrames,
@@ -295,8 +297,7 @@ class AdaptiveAudioController(
     private fun snapshotLocked(): ConnectionQuality = ConnectionQuality(
         level = qualityLevel,
         roundTripMs = rttEstimateMs?.roundToInt(),
-        jitterMs = listOfNotNull(receiveJitterMs, rttEstimateMs?.let { rttVariationMs })
-            .maxOrNull()?.roundToInt(),
+        jitterMs = receiveJitterMs?.roundToInt(),
         bitrateBps = bitrateBps,
         expectedPacketLossPercent = packetLossPercent,
         jitterTargetFrames = jitterTargetFrames,
