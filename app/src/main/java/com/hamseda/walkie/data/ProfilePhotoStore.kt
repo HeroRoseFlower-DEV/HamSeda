@@ -105,9 +105,17 @@ class ProfilePhotoStore(private val appContext: Context) {
         }
     }
 
-    suspend fun removeOwnPhoto(): Unit = withContext(Dispatchers.IO) {
+    suspend fun removeOwnPhoto(): Boolean = withContext(Dispatchers.IO) {
         synchronized(FILE_LOCK) {
-            runCatching { File(profileDir(), "own.jpg").delete() }
+            val file = File(profileDir(), "own.jpg")
+            try {
+                !file.exists() || file.delete()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "removeOwnPhoto failed", error)
+                false
+            }
         }
     }
 
