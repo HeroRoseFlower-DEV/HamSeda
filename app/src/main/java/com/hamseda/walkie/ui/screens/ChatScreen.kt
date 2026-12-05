@@ -493,7 +493,15 @@ fun ChatScreen(
             }
             TelegramInput(
                 peerId = peerId,
-                onSend = { vm.send(it, replyToId); replyToId = null; vm.onTyping(false) },
+                onSend = { text, complete ->
+                    vm.send(text, replyToId) { saved ->
+                        if (saved) {
+                            replyToId = null
+                            vm.onTyping(false)
+                        }
+                        complete(saved)
+                    }
+                },
                 onTyping = { vm.onTyping(it) },
                 onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
                 dark = dark,
@@ -784,7 +792,7 @@ private fun DateDivider(label: String, dark: Boolean) {
 @Composable
 private fun TelegramInput(
     peerId: String,
-    onSend: (String) -> Unit,
+    onSend: (String, (Boolean) -> Unit) -> Unit,
     onTyping: (Boolean) -> Unit,
     onAttach: () -> Unit,
     dark: Boolean,
@@ -795,12 +803,23 @@ private fun TelegramInput(
     // and one Send tap away from going to the wrong person. (MainActivity
     // also keys the whole ChatScreen by peer; this is the second lock.)
     var text by rememberSaveable(key = "chatDraft/$peerId") { mutableStateOf("") }
+    var isSending by rememberSaveable(key = "chatSending/$peerId") { mutableStateOf(false) }
+    var sendFailed by rememberSaveable(key = "chatSendFailed/$peerId") { mutableStateOf(false) }
 
     fun submit() {
         val t = text.trim()
-        if (t.isEmpty()) return
-        onSend(t)
-        text = ""
+        if (t.isEmpty() || isSending) return
+        isSending = true
+        sendFailed = false
+        onSend(t) { saved ->
+            isSending = false
+            if (saved) {
+                text = ""
+            } else {
+                // Keep the draft and the reply target; the user can retry.
+                sendFailed = true
+            }
+        }
     }
 
     val barBg = if (dark) TelegramColors.InputBarDark else TelegramColors.InputBarLight
@@ -830,6 +849,7 @@ private fun TelegramInput(
                 value = text,
                 onValueChange = {
                     text = it
+                    sendFailed = false
                     onTyping(it.isNotBlank())
                 },
                 placeholder = {
@@ -841,6 +861,16 @@ private fun TelegramInput(
                     )
                 },
                 modifier = Modifier.weight(1f),
+                enabled = !isSending,
+                isError = sendFailed,
+                supportingText = {
+                    if (sendFailed) {
+                        Text(
+                            text = stringResource(R.string.msg_send_failed),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
@@ -862,7 +892,7 @@ private fun TelegramInput(
             Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = { submit() },
-                enabled = text.isNotBlank(),
+                enabled = text.isNotBlank() && !isSending,
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
