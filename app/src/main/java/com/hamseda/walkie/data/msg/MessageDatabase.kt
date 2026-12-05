@@ -14,8 +14,8 @@ import com.hamseda.walkie.data.security.LocalContentCipher
  * (user profiles keyed by identity fingerprint).
  */
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class],
-    version = 4,
+    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class, PeerSequenceEntity::class],
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(SecureTextConverter::class)
@@ -75,6 +75,24 @@ abstract class MessageDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentMimeType` TEXT")
                 db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSizeBytes` INTEGER")
                 db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSha256` TEXT")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `peer_sequences` (" +
+                        "`peerId` TEXT NOT NULL, " +
+                        "`lastOwnSeq` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`peerId`))",
+                )
+                // Preserve the highest known outgoing sequence for every peer.
+                // The ledger is intentionally retained when messages are deleted.
+                db.execSQL(
+                    "INSERT INTO `peer_sequences` (`peerId`, `lastOwnSeq`) " +
+                        "SELECT `peerId`, MAX(`senderSeq`) FROM `messages` " +
+                        "WHERE `isFromMe` = 1 GROUP BY `peerId`",
+                )
             }
         }
 
@@ -162,7 +180,7 @@ abstract class MessageDatabase : RoomDatabase() {
                     context.applicationContext,
                     MessageDatabase::class.java,
                     "hamseda_messages.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(SECURE_CONTENT_CALLBACK)
                     .build().also { instance = it }
             }
