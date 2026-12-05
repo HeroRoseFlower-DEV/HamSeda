@@ -803,7 +803,10 @@ private fun TelegramInput(
     // and one Send tap away from going to the wrong person. (MainActivity
     // also keys the whole ChatScreen by peer; this is the second lock.)
     var text by rememberSaveable(key = "chatDraft/$peerId") { mutableStateOf("") }
-    var isSending by rememberSaveable(key = "chatSending/$peerId") { mutableStateOf(false) }
+    // A pending operation is not durable UI state. Process death cancels the
+    // ViewModel coroutine, so restoring isSending=true would permanently
+    // disable this composer even though no send operation remains.
+    var isSending by remember { mutableStateOf(false) }
     var sendFailed by rememberSaveable(key = "chatSendFailed/$peerId") { mutableStateOf(false) }
 
     fun submit() {
