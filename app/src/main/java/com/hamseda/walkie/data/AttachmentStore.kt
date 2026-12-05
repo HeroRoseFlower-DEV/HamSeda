@@ -182,7 +182,7 @@ class AttachmentStore(private val context: Context) {
             return parts.all { part ->
                 part.isNotEmpty() && part.all { ch ->
                     ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
-                        ch in "!#        private fun sanitizeMimeType(value: String?): String {^_.+-"
+                        ch in "!#$&^_.+-"
                 }
             }
         }

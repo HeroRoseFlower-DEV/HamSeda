@@ -435,7 +435,7 @@ object MessagingCodec {
         return parts.all { part ->
             part.isNotEmpty() && part.all { ch ->
                 ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
-                    ch in "!#    private fun decodeUtf8Strict(bytes: ByteArray, label: String): String = try {^_.+-"
+                    ch in "!#$&^_.+-"
             }
         }
     }
