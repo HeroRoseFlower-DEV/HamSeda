@@ -7,6 +7,8 @@ import androidx.test.rule.GrantPermissionRule
 import com.hamseda.walkie.audio.AudioCodec
 import com.hamseda.walkie.audio.OpusCodec
 import com.hamseda.walkie.crypto.SessionCrypto
+import com.hamseda.walkie.data.msg.MessageDatabase
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -59,6 +61,15 @@ class HamSedaInstrumentedTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 assertNotNull("activity should be created", activity.window)
+            }
+            // Force the production Room database open while the Activity and
+            // bound VoiceService are alive. This exercises the real onOpen
+            // encryption callback, not only the isolated migration fixture.
+            val database = MessageDatabase.get(
+                InstrumentationRegistry.getInstrumentation().targetContext,
+            )
+            runBlocking {
+                assertTrue("production database should be queryable", database.messageDao().outboxCount() >= 0)
             }
             scenario.recreate()
             scenario.onActivity { activity ->
