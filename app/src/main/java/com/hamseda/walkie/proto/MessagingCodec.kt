@@ -13,8 +13,10 @@ import java.util.UUID
  *
  * Wire layouts (all integers big-endian):
  * ```
- * MSG:       msgId(16) | senderSeq(8) | timestamp(8) | textUtf8
- * CHUNK:     msgId(16) | senderSeq(8) | timestamp(8) | index(4) | total(4) | bytes
+ * MSG:       msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | textUtf8
+ * CHUNK:     msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | index(4) | total(4) | bytes
+ *             replyToId is all zero bytes when this is not a reply.
+ * REACTION:  msgId(16) | updatedAt(8) | emojiLength(1) | emojiUtf8(0..32)
  * MSG_ACK:   msgId(16)
  * MSG_READ:  msgId(16)
  * TYPING:    state(1)            // 0 = stopped, 1 = typing
@@ -102,6 +104,7 @@ object MessagingCodec {
 
     /** Empty emoji is a durable clear; updatedAt gives last-write-wins replay semantics. */
     fun encodeReaction(msgId: UUID, updatedAt: Long, emoji: String): ByteArray {
+        require(updatedAt >= 0L) { "reaction timestamp cannot be negative" }
         val bytes = emoji.toByteArray(Charsets.UTF_8)
         require(bytes.size <= Protocol.REACTION_MAX_EMOJI_BYTES) { "reaction is too large" }
         require(emoji.codePointCount(0, emoji.length) <= 8 && emoji.none { Character.isISOControl(it) }) {
@@ -124,6 +127,7 @@ object MessagingCodec {
         val buf = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
         val id = UUID(buf.long, buf.long)
         val updatedAt = buf.long
+        if (updatedAt < 0L) throw MsgCodecException("negative reaction timestamp")
         val length = buf.get().toInt() and 0xFF
         if (length > Protocol.REACTION_MAX_EMOJI_BYTES ||
             Protocol.REACTION_MIN_PAYLOAD_BYTES + length != payload.size

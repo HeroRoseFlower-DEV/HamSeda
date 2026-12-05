@@ -3,7 +3,7 @@ package com.hamseda.walkie.proto
 import java.util.UUID
 
 /**
- * Wire protocol constants for HamSeda v5.
+ * Wire protocol constants for HamSeda v6.
  *
  * Every datagram on the wire is one [Frame]: a fixed 29-byte header followed
  * by a length-bounded payload. Frames travel inside a length-prefixed
@@ -35,7 +35,8 @@ object Protocol {
     const val MAX_FRAME = HEADER_SIZE + MAX_PAYLOAD
 
     /**
-     * Offline messaging framing. Sealed control frames carry at most
+     * Offline messaging framing. V6 adds a 16-byte reply target to text headers
+ * and a dedicated REACTION frame. Sealed control frames carry at most
      * MAX_PAYLOAD bytes; the AES-GCM seal costs NONCE(12) + TAG(16) = 28
      * bytes, so a messaging plaintext chunk is capped at 4000 bytes with
      * margin. A single text message may span at most 16 chunks (~62 KiB
@@ -44,14 +45,14 @@ object Protocol {
      */
     const val MSG_SEAL_OVERHEAD = 28
     const val MSG_CHUNK_PLAINTEXT = 4000
-    /** Chunk header: msgId(16) + senderSeq(8) + timestamp(8) + index(4) + total(4). */
+    /** Text header: msgId(16) + senderSeq(8) + timestamp(8) + replyToId(16). */
     const val MSG_HEADER_BYTES = 48
     const val MSG_CHUNK_HEADER_BYTES = 56
     const val MSG_MAX_CHUNKS = 16
     /**
      * Maximum UTF-8 bytes of a single text message (~62 KiB): each chunk
      * frame carries MSG_CHUNK_PLAINTEXT bytes of sealed plaintext including
-     * its header, so the text capacity per chunk is (4000 - 40).
+     * its header, so the text capacity per chunk is (4000 - 56).
      */
     const val MSG_MAX_BYTES =
         (MSG_CHUNK_PLAINTEXT - MSG_CHUNK_HEADER_BYTES) * MSG_MAX_CHUNKS
