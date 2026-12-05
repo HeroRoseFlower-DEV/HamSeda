@@ -168,6 +168,12 @@ fun ChatScreen(
                 it.attachmentName.orEmpty().contains(searchQuery, ignoreCase = true)
         }
     }
+    // A changed query should show its newest matching message first, not keep
+    // the previous search's scroll offset (which could leave a short result
+    // set looking blank near its end).
+    LaunchedEffect(searchQuery) {
+        listState.scrollToItem(0)
+    }
 
     val displayName = peerProfile?.displayName?.takeIf { it.isNotEmpty() } ?: peerName
 
@@ -915,7 +921,7 @@ private fun TelegramInput(
         ) {
             IconButton(
                 onClick = onAttach,
-                enabled = !attachmentBusy,
+                enabled = !attachmentBusy && !isSending,
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
@@ -981,11 +987,19 @@ private fun TelegramInput(
                         else TelegramColors.DatePillBgLight).copy(alpha = 0.5f),
                     ),
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = stringResource(R.string.msg_send),
-                    tint = Color.White,
-                )
+                if (isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                    )
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.msg_send),
+                        tint = Color.White,
+                    )
+                }
             }
         }
     }
