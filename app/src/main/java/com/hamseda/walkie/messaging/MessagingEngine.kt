@@ -581,83 +581,113 @@ class MessagingEngine(
         item: OutboxItem,
         peerId: String,
     ): Boolean {
-        val file = attachmentStore.existingLocalFile(item.attachmentPath) ?: return false
-        val expectedSize = item.attachmentSizeBytes ?: return false
         val expectedHash = item.attachmentSha256?.let(::decodeSha256Hex) ?: return false
-        val displayName = item.attachmentName?.value ?: return false
-        val mimeType = item.attachmentMimeType ?: "application/octet-stream"
-        if (expectedSize !in 1L..Protocol.ATTACHMENT_MAX_BYTES ||
-            file.length() != expectedSize || expectedHash.size != 32
-        ) return false
+        try {
+            val file = attachmentStore.existingLocalFile(item.attachmentPath) ?: return false
+            val expectedSize = item.attachmentSizeBytes ?: return false
+            val displayName = item.attachmentName?.value ?: return false
+            val mimeType = item.attachmentMimeType ?: "application/octet-stream"
+            if (expectedSize !in 1L..Protocol.ATTACHMENT_MAX_BYTES ||
+                file.length() != expectedSize || expectedHash.size != 32
+            ) return false
 
-        val actualHash = withContext(Dispatchers.IO) {
-            val digest = MessageDigest.getInstance("SHA-256")
-            FileInputStream(file).use { input ->
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (count > 0) digest.update(buffer, 0, count)
-                }
-            }
-            digest.digest()
-        }
-        if (!MessageDigest.isEqual(actualHash, expectedHash)) {
-            Log.w(TAG, "staged attachment changed; refusing to send")
-            return false
-        }
-
-        val id = runCatching { UUID.fromString(item.msgId) }.getOrNull() ?: return false
-        val total = ((expectedSize + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
-            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
-        val start = runCatching {
-            MessagingCodec.encodeAttachmentStart(
-                id, item.senderSeq, item.timestamp, expectedSize,
-                displayName, mimeType, expectedHash,
-            )
-        }.getOrElse {
-            Log.w(TAG, "attachment metadata encode failed", it)
-            return false
-        }
-        if (!isLiveSession(mgr, peerId) ||
-            !mgr.sendMessagingFrame(MessageType.ATTACHMENT_START, start)
-        ) return false
-
-        val sent = withContext(Dispatchers.IO) {
-            FileInputStream(file).use { input ->
-                val buffer = ByteArray(Protocol.ATTACHMENT_CHUNK_DATA_BYTES)
-                var index = 0
-                var remaining = expectedSize
-                while (remaining > 0L) {
-                    if (!isLiveSession(mgr, peerId)) return@withContext false
-                    while (mgr.outboundQueueFreeSlots() < ATTACHMENT_QUEUE_HEADROOM &&
-                        isLiveSession(mgr, peerId)
-                    ) delay(40)
-                    if (!isLiveSession(mgr, peerId)) return@withContext false
-                    val wanted = minOf(buffer.size.toLong(), remaining).toInt()
-                    var offset = 0
-                    while (offset < wanted) {
-                        val count = input.read(buffer, offset, wanted - offset)
-                        if (count < 0) return@withContext false
-                        if (count == 0) continue
-                        offset += count
+            val actualHash = withContext(Dispatchers.IO) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                FileInputStream(file).use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    try {
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (count > 0) digest.update(buffer, 0, count)
+                        }
+                    } finally {
+                        buffer.fill(0)
                     }
-                    val payload = MessagingCodec.encodeAttachmentChunk(id, index, buffer.copyOf(wanted))
-                    val accepted = mgr.sendMessagingFrame(MessageType.ATTACHMENT_CHUNK, payload)
-                    payload.fill(0)
-                    buffer.fill(0, 0, wanted)
-                    if (!accepted) return@withContext false
-                    remaining -= wanted
-                    index++
                 }
-                index == total && input.read() == -1
+                digest.digest()
             }
+            try {
+                if (!MessageDigest.isEqual(actualHash, expectedHash)) {
+                    Log.w(TAG, "staged attachment changed; refusing to send")
+                    return false
+                }
+            } finally {
+                actualHash.fill(0)
+            }
+
+            val id = runCatching { UUID.fromString(item.msgId) }.getOrNull() ?: return false
+            val total = ((expectedSize + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+                Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+            val start = try {
+                MessagingCodec.encodeAttachmentStart(
+                    id, item.senderSeq, item.timestamp, expectedSize,
+                    displayName, mimeType, expectedHash,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "attachment metadata encode failed", e)
+                return false
+            }
+            val startAccepted = try {
+                isLiveSession(mgr, peerId) &&
+                    mgr.sendMessagingFrame(MessageType.ATTACHMENT_START, start)
+            } finally {
+                start.fill(0)
+            }
+            if (!startAccepted) return false
+
+            val sent = withContext(Dispatchers.IO) {
+                FileInputStream(file).use { input ->
+                    val buffer = ByteArray(Protocol.ATTACHMENT_CHUNK_DATA_BYTES)
+                    try {
+                        var index = 0
+                        var remaining = expectedSize
+                        while (remaining > 0L) {
+                            if (!isLiveSession(mgr, peerId)) return@withContext false
+                            while (mgr.outboundQueueFreeSlots() < ATTACHMENT_QUEUE_HEADROOM &&
+                                isLiveSession(mgr, peerId)
+                            ) delay(40)
+                            if (!isLiveSession(mgr, peerId)) return@withContext false
+                            val wanted = minOf(buffer.size.toLong(), remaining).toInt()
+                            var offset = 0
+                            while (offset < wanted) {
+                                val count = input.read(buffer, offset, wanted - offset)
+                                if (count < 0) return@withContext false
+                                if (count == 0) continue
+                                offset += count
+                            }
+                            val chunkData = buffer.copyOf(wanted)
+                            val payload = try {
+                                MessagingCodec.encodeAttachmentChunk(id, index, chunkData)
+                            } finally {
+                                chunkData.fill(0)
+                            }
+                            val accepted = try {
+                                mgr.sendMessagingFrame(MessageType.ATTACHMENT_CHUNK, payload)
+                            } finally {
+                                payload.fill(0)
+                                buffer.fill(0, 0, wanted)
+                            }
+                            if (!accepted) return@withContext false
+                            remaining -= wanted
+                            index++
+                        }
+                        index == total && input.read() == -1
+                    } finally {
+                        buffer.fill(0)
+                    }
+                }
+            }
+            if (!sent || !isLiveSession(mgr, peerId)) return false
+            val end = MessagingCodec.encodeAttachmentEnd(id, total, expectedSize)
+            return try {
+                isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.ATTACHMENT_END, end)
+            } finally {
+                end.fill(0)
+            }
+        } finally {
+            expectedHash.fill(0)
         }
-        if (!sent || !isLiveSession(mgr, peerId)) return false
-        return mgr.sendMessagingFrame(
-            MessageType.ATTACHMENT_END,
-            MessagingCodec.encodeAttachmentEnd(id, total, expectedSize),
-        )
     }
 
     private fun isLiveSession(mgr: SessionManager, peerId: String): Boolean =
