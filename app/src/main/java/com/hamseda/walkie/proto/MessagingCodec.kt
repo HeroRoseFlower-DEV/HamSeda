@@ -79,7 +79,7 @@ object MessagingCodec {
     /** Decodes an MSG payload. */
     fun decodeText(payload: ByteArray): DecodedText {
         val h = Header.read(payload, minSize = Header.SIZE + 1)
-        val text = payload.copyOfRange(Header.SIZE, payload.size).toString(Charsets.UTF_8)
+        val text = decodeUtf8Strict(payload.copyOfRange(Header.SIZE, payload.size), "message text")
         return DecodedText(h.msgId, h.senderSeq, h.timestamp, text, h.replyToId)
     }
 
@@ -177,12 +177,16 @@ object MessagingCodec {
 
     // ----------------------------------------------------------------- HELLO
 
-    fun encodeHello(lastSeenSeq: Long): ByteArray =
-        ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(lastSeenSeq).array()
+    fun encodeHello(lastSeenSeq: Long): ByteArray {
+        require(lastSeenSeq >= 0L) { "HELLO watermark cannot be negative" }
+        return ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(lastSeenSeq).array()
+    }
 
     fun decodeHello(payload: ByteArray): Long {
         if (payload.size != 8) throw MsgCodecException("hello payload must be 8 bytes")
-        return ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN).long
+        val lastSeenSeq = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN).long
+        if (lastSeenSeq < 0L) throw MsgCodecException("HELLO watermark cannot be negative")
+        return lastSeenSeq
     }
 
     // ---------------------------------------------------------------- PROFILE
@@ -219,7 +223,7 @@ object MessagingCodec {
         if (1 + nameLen + Protocol.PROFILE_HASH_BYTES != payload.size) {
             throw MsgCodecException("profile name length mismatch")
         }
-        val name = payload.copyOfRange(1, 1 + nameLen).toString(Charsets.UTF_8)
+        val name = decodeUtf8Strict(payload.copyOfRange(1, 1 + nameLen), "profile name")
         val hash = payload.copyOfRange(1 + nameLen, payload.size)
         return DecodedProfile(name, hash)
     }
@@ -571,6 +575,7 @@ object MessagingCodec {
     private object Header {
         const val SIZE = 48 // msgId(16) + senderSeq(8) + timestamp(8) + replyToId(16)
         fun write(buf: ByteBuffer, msgId: UUID, senderSeq: Long, timestamp: Long, replyToId: UUID?) {
+            require(senderSeq > 0L) { "sender sequence must be positive" }
             buf.putLong(msgId.mostSignificantBits)
             buf.putLong(msgId.leastSignificantBits)
             buf.putLong(senderSeq)
