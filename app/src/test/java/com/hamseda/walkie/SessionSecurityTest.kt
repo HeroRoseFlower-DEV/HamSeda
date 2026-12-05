@@ -176,6 +176,46 @@ class SessionSecurityTest {
     }
 
     @Test
+    fun `malformed attachment start is rejected before messaging dispatch`() {
+        val rig = newRig()
+        val delivered = CountDownLatch(1)
+        rig.a.messagingListener = SessionManager.MessagingFrameListener { _, plaintext ->
+            delivered.countDown()
+            plaintext.fill(0)
+        }
+        try {
+            rig.start()
+            rig.await("sas phase") {
+                rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                    rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+            }
+            rig.a.confirmSas(true)
+            rig.b.confirmSas(true)
+            rig.await("in session") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+
+            val enqueueControl = SessionManager::class.java.getDeclaredMethod(
+                "enqueueControl",
+                java.lang.Byte.TYPE,
+                ByteArray::class.java,
+            ).apply { isAccessible = true }
+            // Fixed header alone is too short: the smallest legal metadata
+            // also requires a one-byte name and a three-byte MIME type.
+            enqueueControl.invoke(rig.b, MessageType.ATTACHMENT_START, ByteArray(Protocol.ATTACHMENT_START_FIXED_BYTES))
+
+            rig.await("malformed attachment metadata rejected") {
+                rig.a.phase.value == SessionManager.Phase.IDLE &&
+                    rig.a.error.value == SessionManager.SessionError.PROTOCOL_ERROR
+            }
+            assertTrue("malformed attachment frame must not reach MessagingEngine", delivered.count == 1L)
+        } finally {
+            rig.close()
+        }
+    }
+
+    @Test
     fun `capture failure sends floor release to peer`() {
         val rig = newRig()
         rig.start()
