@@ -67,7 +67,9 @@ class AttachmentStore(private val context: Context) {
                     }
                 }
             }
-            require(reportedSize == null || reportedSize in 1..Protocol.ATTACHMENT_MAX_BYTES) {
+            // Some DocumentsProviders use -1 (rather than null) for unknown size.
+            // Treat it as unknown and enforce the real byte count while copying.
+            require(reportedSize == null || reportedSize < 0L || reportedSize in 1..Protocol.ATTACHMENT_MAX_BYTES) {
                 "File must be between 1 byte and 8 MiB"
             }
 
@@ -84,16 +86,20 @@ class AttachmentStore(private val context: Context) {
                 input.use { source ->
                     FileOutputStream(temp, false).buffered().use { output ->
                         val buffer = ByteArray(COPY_BUFFER_BYTES)
-                        while (true) {
-                            val count = source.read(buffer)
-                            if (count < 0) break
-                            if (count == 0) continue
-                            total += count
-                            require(total <= Protocol.ATTACHMENT_MAX_BYTES) {
-                                "File exceeds the 8 MiB transfer limit"
+                        try {
+                            while (true) {
+                                val count = source.read(buffer)
+                                if (count < 0) break
+                                if (count == 0) continue
+                                total += count
+                                require(total <= Protocol.ATTACHMENT_MAX_BYTES) {
+                                    "File exceeds the 8 MiB transfer limit"
+                                }
+                                digest.update(buffer, 0, count)
+                                output.write(buffer, 0, count)
                             }
-                            digest.update(buffer, 0, count)
-                            output.write(buffer, 0, count)
+                        } finally {
+                            buffer.fill(0)
                         }
                     }
                 }
@@ -139,13 +145,20 @@ class AttachmentStore(private val context: Context) {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(tempFile).use { input ->
             val buffer = ByteArray(COPY_BUFFER_BYTES)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (count > 0) digest.update(buffer, 0, count)
+            try {
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) digest.update(buffer, 0, count)
+                }
+            } finally {
+                buffer.fill(0)
             }
         }
-        if (!MessageDigest.isEqual(digest.digest(), expectedSha256)) {
+        val actualHash = digest.digest()
+        val matches = MessageDigest.isEqual(actualHash, expectedSha256)
+        actualHash.fill(0)
+        if (!matches) {
             tempFile.delete()
             return@withContext null
         }
