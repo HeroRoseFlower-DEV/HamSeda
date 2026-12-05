@@ -174,6 +174,10 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
     private val _nameSavedTick = MutableStateFlow(0L)
     val nameSavedTick: StateFlow<Long> = _nameSavedTick.asStateFlow()
 
+    fun clearNameSaveError() {
+        _nameSaveFailed.value = false
+    }
+
     private val _photoBusy = MutableStateFlow(false)
     val photoBusy: StateFlow<Boolean> = _photoBusy.asStateFlow()
     private val _photoActionFailed = MutableStateFlow(false)
