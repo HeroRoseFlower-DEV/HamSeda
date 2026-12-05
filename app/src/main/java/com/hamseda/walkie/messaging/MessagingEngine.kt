@@ -345,9 +345,13 @@ class MessagingEngine(
                 waits++
             }
             if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            if (mgr.outboundQueueFreeSlots() == 0 ||
-                !mgr.sendMessagingFrame(MessageType.REACTION, payload)
-            ) return
+            try {
+                if (mgr.outboundQueueFreeSlots() == 0 ||
+                    !mgr.sendMessagingFrame(MessageType.REACTION, payload)
+                ) return
+            } finally {
+                payload.fill(0)
+            }
         }
     }
 
@@ -1515,45 +1519,41 @@ class MessagingEngine(
                 Log.w(TAG, "could not verify completed attachment", e)
                 return
             } ?: return
-            val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
-            val incoming = MessageEntity(
-                id = end.fileId.toString(),
-                peerId = peerId,
-                peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
-                isFromMe = false,
-                senderSeq = state.metadata.senderSeq,
-                body = SecureText(""),
-                timestamp = state.metadata.timestamp,
-                attachmentPath = file.absolutePath,
-                attachmentName = SecureText(state.metadata.displayName),
-                attachmentMimeType = state.metadata.mimeType,
-                attachmentSizeBytes = state.metadata.fileSize,
-                attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
-                state = MessageState.DELIVERED,
-            )
             var messageStored = false
-            val inserted = try {
-                dao.insertIncomingDedup(incoming)
-            } catch (cancelled: CancellationException) {
-                attachmentStore.deleteLocalFile(file.absolutePath)
-                throw cancelled
-            } catch (e: Exception) {
-                attachmentStore.deleteLocalFile(file.absolutePath)
-                Log.w(TAG, "could not persist received attachment", e)
-                return
-            }
-            if (inserted) {
-                messageStored = true
-            } else {
-                attachmentStore.deleteLocalFile(file.absolutePath)
-            }
             try {
+                val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+                val incoming = MessageEntity(
+                    id = end.fileId.toString(),
+                    peerId = peerId,
+                    peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
+                    isFromMe = false,
+                    senderSeq = state.metadata.senderSeq,
+                    body = SecureText(""),
+                    timestamp = state.metadata.timestamp,
+                    attachmentPath = file.absolutePath,
+                    attachmentName = SecureText(state.metadata.displayName),
+                    attachmentMimeType = state.metadata.mimeType,
+                    attachmentSizeBytes = state.metadata.fileSize,
+                    attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
+                    state = MessageState.DELIVERED,
+                )
+                val inserted = dao.insertIncomingDedup(incoming)
+                if (inserted) {
+                    messageStored = true
+                } else {
+                    attachmentStore.deleteLocalFile(file.absolutePath)
+                }
                 if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
                     Log.w(TAG, "attachment ACK queue full; sender will retry")
                 }
                 if (activePeer.value == peerId) {
                     maybeSendReadReceipt(end.fileId.toString(), peerId)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "could not persist received attachment", e)
+                return
             } finally {
                 if (!messageStored) attachmentStore.deleteLocalFile(file.absolutePath)
             }
