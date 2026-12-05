@@ -211,6 +211,7 @@
     <string name="msg_starred">ذخیره‌شده</string>
     <string name="msg_state_queued">در صف</string>
     <string name="msg_state_failed">ارسال نشد</string>
+    <string name="msg_send_failed">ذخیرهٔ پیام انجام نشد. متن شما پاک نشده؛ دوباره تلاش کنید.</string>
     <string name="msg_today">امروز</string>
     <string name="msg_yesterday">دیروز</string>
     <string name="msg_new_conversation">گفتگوی جدید</string>
