@@ -44,12 +44,36 @@ completed the in-app pairing flow, against:
 | Data leakage via logs | No keys, audio, pairing material, or packet contents are logged; MAC addresses are redacted from the diagnostic log |
 | Clock-skew DoS (HS-08) | Wall-clock timestamps are diagnostic only; authentication uses AEAD + sequences, so offline phones with different clocks still connect |
 
+## Local data at rest
+
+Message bodies, denormalized peer display names, stored peer display names, and
+the local profile name are encrypted before persistence with AES-256-GCM.
+The data-encryption key is generated in Android Keystore under a versioned
+alias and is non-exportable to the app process. Each value receives a fresh
+96-bit nonce; ciphertext is tagged with the `hsenc1:` format marker so future
+key rotation can be explicit. Authentication failures fail closed: corrupted
+ciphertext is not displayed as plaintext.
+
+The Room database migration adds the reaction table and reply/pin/star metadata,
+then re-encrypts legacy message/profile-name columns in bounded batches. SQLite
+`secure_delete` is enabled during this migration and a WAL checkpoint is
+attempted after the batches. DataStore profile names are upgraded on first read.
+Existing message history and outbox obligations are preserved by the migration.
+
+This is field-level encryption, not whole-database encryption. Conversation
+peer IDs, message IDs, timestamps, delivery state, reply IDs, pin/star flags,
+reaction emoji, and other structural metadata remain ordinary SQLite values.
+The protection does not defend against a compromised app process, a rooted
+device with access to the unlocked app, or someone using the device while it
+is unlocked. If Android Keystore keys are lost or invalidated, encrypted
+content cannot be recovered from ciphertext alone. App backup remains disabled.
+
 ## Cryptographic construction
 
 1. **Key exchange:** ephemeral ECDH on NIST P-256 (`KeyPairGenerator("EC")`,
    `ECGenParameterSpec("secp256r1")`, `KeyAgreement("ECDH")`). Keys are
    generated per session and never persisted.
-2. **Commitment/reveal (wire protocol v5):** before either public key or nonce is
+2. **Commitment/reveal (introduced in wire protocol v5; unchanged in v6):** before either public key or nonce is
    revealed, each side sends a domain-separated SHA-256 commitment to its public
    key, nonce, exact HELLO payload and independent 32-byte random salt. KEY_EXCHANGE
    reveals those values only after the peer's commitment arrives. Each reveal is
@@ -61,7 +85,7 @@ completed the in-app pairing flow, against:
    32-byte SAS seed. Key separation is structural, not by convention.
 4. **Encryption:** AES-256-GCM (`AES/GCM/NoPadding`, 128-bit tag), random
    96-bit nonce per frame, header+role as AAD.
-5. **Authentication of the exchange (wire protocol v5):** KEY_CONFIRM
+5. **Authentication of the exchange (introduced in wire protocol v5; unchanged in v6):** KEY_CONFIRM
    authenticates a SHA-256 transcript with domain separator
    `HamSeda-v5/key-confirm`. The canonical, length-prefixed transcript binds
    each peer's exact two-byte HELLO payload (protocol version + codec preference),
@@ -141,13 +165,13 @@ separator is intentionally changed.
 
 ## Trust-on-first-use (TOFU) identity pinning
 
-Protocol v5 implements TOFU with a persistent P-256 identity-signing key. On Android, the private signing key is generated and retained by Android Keystore and is not exported by the app. A random 128-bit identity ID and peer public-key pins are kept in app-private preferences; the manifest disables app backup.
+The v6 wire protocol retains the TOFU exchange introduced in v5 with a persistent P-256 identity-signing key. On Android, the private signing key is generated and retained by Android Keystore and is not exported by the app. A random 128-bit identity ID and peer public-key pins are kept in app-private preferences; the manifest disables app backup.
 
 The commitment/reveal exchange remains mandatory. Each KEY_COMMIT binds the ephemeral ECDH public key, nonce, exact HELLO and salt to the identity ID and identity-signing public key. KEY_EXCHANGE reveals those values with an ECDSA/SHA-256 signature over a domain-separated identity proof. The receiver verifies the commitment, signature and any existing pin before running ECDH or entering SAS verification. A changed public key for an already-known identity ID is rejected; it is never silently overwritten.
 
 An unknown peer still requires users to compare the six-digit SAS out of band and both confirm it. A peer pin is saved only after both confirmations and successful playback initialization. Later sessions skip SAS only when each endpoint's local pin is valid and the peer's AEAD-authenticated KEY_CONFIRM flag says it also pins the local identity. If either side loses or forgets a pin, both show and compare SAS again; a valid peer signature remains mandatory. Removing a pin in Settings makes the next connection require SAS.
 
-If app-local data or the Keystore identity is lost, the device presents a new identity and peers must repeat SAS verification. Protocol v5 changes the KEY_EXCHANGE wire layout and is not compatible with v4: install the same v5 build on both phones.
+If app-local data or the Keystore identity is lost, the device presents a new identity and peers must repeat SAS verification. The v6 messaging payload extension is not wire-compatible with v5: install the same v6 build on both phones. The handshake/crypto domain strings remain versioned as HamSeda-v5 because their cryptographic construction did not change.
 
 ## Reporting
 

@@ -1,4 +1,4 @@
-# HamSeda Wire Protocol v5
+# HamSeda Wire Protocol v6
 
 Transport-agnostic framing over a reliable byte stream (TCP socket for
 Wi-Fi Direct, RFCOMM socket stream for Bluetooth Classic). All integers are
@@ -19,7 +19,7 @@ protocol violation → drop the connection.
 
 ```
  0..1   magic        0x48 0x53 ("HS")
- 2      version      0x05
+ 2      version      0x06
  3      type         see below
  4..11  sessionId    8 bytes (zeros until keys are derived)
  12..15 seq          uint32, per-direction sequence number
@@ -29,7 +29,7 @@ protocol violation → drop the connection.
  29..   payload      payloadLen bytes
 ```
 
-Validation: magic, version == 5, known type, payloadLen bounds, exact
+Validation: magic, version == 6, known type, payloadLen bounds, exact
 `29 + payloadLen` total size. The timestamp is diagnostic only (HS-08) —
 it is NOT validated, because two offline phones may have different manual
 clock settings. Anti-replay relies on AEAD + sequence numbers.
@@ -86,6 +86,7 @@ retained where possible and can displace queued audio at the total queue cap.
 | 0x55 | MSG_HELLO | `lastSeenSeq(8)` — sealed (control key) |
 | 0x56 | PROFILE | `nameLen(1) \|\| nameUtf8(0..64) \|\| photoSha256(32)` — sealed (control key) |
 | 0x57 | PROFILE_PHOTO | `photoId(16) \|\| index(4) \|\| total(4) \|\| jpegBytes` — sealed (control key) |
+| 0x58 | REACTION | `msgId(16) \\|\\| updatedAt(8) \\|\\| emojiLength(1) \\|\\| emojiUtf8(0..32)` — sealed (control key); empty emoji is a clear tombstone |
 
 Sealed payloads: `nonce(12) || ciphertext || tag(16)`; the 29-byte header
 plus the sender's role byte (0/1, derived by comparing public keys) is the
@@ -149,4 +150,4 @@ TRANSPORT_LOST / PEER_TIMEOUT). Session keys are wiped on teardown.
 
 ## Versioning
 
-`version` is checked strictly: any frame with `version != 5` is rejected. Protocol v5 is not wire-compatible with v1–v4; update both phones together. The v5 KEY_CONFIRM transcript includes both exact HELLO payloads (including codec preferences) and each peer's ephemeral public key and nonce. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS; removing the pin restores first-contact verification.
+`version` is checked strictly: any frame with `version != 6` is rejected. Protocol v6 is not wire-compatible with v5 or earlier; install the same v6 build on both phones. V6 retains the v5 handshake and cryptographic domains; its change is the encrypted messaging payload format (reply metadata and reactions). The KEY_CONFIRM transcript still includes both exact HELLO payloads (including protocol version and codec preferences) and each peer's ephemeral public key and nonce. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS; removing the pin restores first-contact verification.
