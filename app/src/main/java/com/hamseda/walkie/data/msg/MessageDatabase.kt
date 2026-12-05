@@ -117,9 +117,27 @@ abstract class MessageDatabase : RoomDatabase() {
                     LocalContentCipher.requireExistingKey()
                     return
                 }
-                // Version 1 already contains ciphertext; never silently create
-                // a replacement key while upgrading its legacy empty markers.
-                if (encryptedVersion >= 1) LocalContentCipher.requireExistingKey()
+                // Version 1 already contains ciphertext. Very old builds did
+                // not invoke AES-GCM for empty strings, so a marker-1 database
+                // can legitimately have no key ONLY when every secure field is
+                // the bare empty marker. A missing key with any non-empty field
+                // indicates key loss; never replace it and destroy readability.
+                if (encryptedVersion >= 1 && !LocalContentCipher.hasExistingKey()) {
+                    val hasNonEmptyStoredContent = db.query(
+                        "SELECT 1 FROM messages WHERE body != 'hsenc1:' OR peerName != 'hsenc1:' " +
+                            "OR (attachmentName IS NOT NULL AND attachmentName != 'hsenc1:') " +
+                            "UNION ALL SELECT 1 FROM peers WHERE displayName != 'hsenc1:' LIMIT 1",
+                    ).use { cursor -> cursor.moveToFirst() }
+                    if (hasNonEmptyStoredContent) {
+                        LocalContentCipher.requireExistingKey()
+                        throw IllegalStateException(
+                            "The existing HamSeda content key is missing; refusing to replace it",
+                        )
+                    }
+                    LocalContentCipher.ensureKeyForMigration()
+                } else if (encryptedVersion >= 1) {
+                    LocalContentCipher.requireExistingKey()
+                }
 
                 db.beginTransaction()
                 try {
