@@ -44,7 +44,7 @@ completed the in-app pairing flow, against:
 | Data leakage via logs | No keys, audio, pairing material, or packet contents are logged; MAC addresses are redacted from the diagnostic log |
 | Clock-skew DoS (HS-08) | Wall-clock timestamps are diagnostic only; authentication uses AEAD + sequences, so offline phones with different clocks still connect |
 
-## Local content at rest (wire v6 release)
+## Local content at rest (wire v7 release)
 
 Chat message bodies, denormalized peer display names, saved peer profile names,
 and the user's own profile name are encrypted locally with AES-256-GCM. The
@@ -63,10 +63,14 @@ marker, independent of user-controlled text.
 This is **local at-rest protection**, not additional end-to-end encryption:
 the peer still receives message plaintext inside the existing authenticated
 AES-GCM session. Message IDs, peer fingerprints, timestamps, sender sequence,
-delivery state, reactions, pin/star flags, photo hashes/paths, and other
-non-text database metadata are not encrypted by this phase. Profile photo
-files and future attachments are also outside this implementation. Plaintext
-necessarily exists in process memory while a message is displayed or sent.
+delivery state, reactions, pin/star flags, photo hashes/paths, attachment
+paths, sizes, digests, and other non-text database metadata are not encrypted
+by this phase. Profile-photo files and chat attachment bytes are stored only
+inside app-private storage, but the file contents are **not encrypted at rest**
+by HamSeda; the encrypted transport protects them only while in transit.
+Attachment display filenames are stored through the existing encrypted text
+converter. Plaintext necessarily exists in process memory while a message is
+displayed or sent.
 Loss or invalidation of the app's Keystore key makes its encrypted local text
 unreadable; no cloud recovery key exists.
 

@@ -112,7 +112,11 @@ class MessageMigrationTest {
         // — a wrong peers table (or any drift) throws here, before the
         // assertions below ever run.
         val v2 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
-            .addMigrations(MessageDatabase.MIGRATION_1_2, MessageDatabase.MIGRATION_2_3)
+            .addMigrations(
+                MessageDatabase.MIGRATION_1_2,
+                MessageDatabase.MIGRATION_2_3,
+                MessageDatabase.MIGRATION_3_4,
+            )
             .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
             .build()
         val dao = v2.messageDao()
@@ -145,6 +149,17 @@ class MessageMigrationTest {
                     cols,
                 )
             }
+        v2.openHelper.writableDatabase.query("PRAGMA table_info(`messages`)").use { c ->
+            val columns = ArrayList<String>()
+            while (c.moveToNext()) columns.add(c.getString(1))
+            assertTrue(columns.containsAll(listOf(
+                "attachmentPath",
+                "attachmentName",
+                "attachmentMimeType",
+                "attachmentSizeBytes",
+                "attachmentSha256",
+            )))
+        }
         v2.openHelper.writableDatabase.query("PRAGMA table_info(`message_reactions`)").use { c ->
             val columns = ArrayList<String>()
             while (c.moveToNext()) columns.add(c.getString(1))

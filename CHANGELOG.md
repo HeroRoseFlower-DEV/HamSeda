@@ -1,13 +1,22 @@
 # HamSeda Changelog
 
+## 2026-12-05 — Image and file transfer
+
+- Upgrade the wire protocol to v7 with sealed attachment start/chunk/end frames; both phones must run v7.
+- Add an Android document picker for images and files, app-private staging, an 8 MiB limit, ordered streaming chunks, and receiver-side exact-length/SHA-256 verification before message insertion and delivery ACK.
+- Add attachment names, MIME metadata, file-size labels, sampled image previews, and a FileProvider-based open action.
+- Add the Room v3→v4 migration and automated codec/migration regression coverage.
+- Attachment bytes are app-private but **not encrypted at rest**. Interrupted inbound parts are discarded and the persistent sender outbox retries the complete transfer after reconnect.
+- This is not a release. Wi-Fi Direct/Bluetooth two-phone acceptance and large-file/device compatibility tests remain outstanding.
+
 ## 2026-12-05 — Secure chat foundation and essential message actions
 
 - Encrypt message bodies, denormalized peer names, known peer display names, and the local profile name at rest with AES-256-GCM and an app-scoped Android Keystore key.
 - Migrate legacy Room text atomically using a dedicated content-security marker; keep the rewrite bounded in memory and make plaintext-looking prefixes safe.
-- Upgrade the wire protocol to v6 with reply metadata in text/chunk headers and a sealed REACTION frame with bounded UTF-8 payloads and clear tombstones.
+- Upgrade the wire protocol to v7 with reply metadata in text/chunk headers and a sealed REACTION frame with bounded UTF-8 payloads and clear tombstones.
 - Add message replies, reactions, local pin/star state, local-only deletion, copy, and in-chat text search.
 - Add Persian and English labels plus regression tests for protocol framing, migrations, authenticated storage, and chat actions.
-- This change is not a release. Both phones must install compatible v6 builds; two-device Wi-Fi Direct/Bluetooth behavior and the manual API 35 instrumentation workflow still require verification.
+- This change is not a release. Both phones must install compatible v7 builds; two-device Wi-Fi Direct/Bluetooth behavior and the manual API 35 instrumentation workflow still require verification.
 
 ## Phase 6 — Official release pipeline (2026-10-15)
 

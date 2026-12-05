@@ -20,7 +20,7 @@ import java.util.UUID
 object Protocol {
     const val MAGIC_0: Byte = 0x48 // 'H'
     const val MAGIC_1: Byte = 0x53 // 'S'
-    const val VERSION: Byte = 6
+    const val VERSION: Byte = 7
 
     /** Fixed header size in bytes: magic(2) + version(1) + type(1) + sessionId(8)
      * + seq(4) + timestamp(8) + codecId(1) + payloadLen(4). */
@@ -84,6 +84,21 @@ object Protocol {
     const val PROFILE_PHOTO_MAX_CHUNKS = 12
     const val PROFILE_PHOTO_MAX_BYTES =
         PROFILE_PHOTO_MAX_CHUNKS * (MSG_CHUNK_PLAINTEXT - PROFILE_PHOTO_HEADER_BYTES)
+
+    /**
+     * Chat attachments are streamed through the same sealed session channel.
+     * Each file is limited to 8 MiB; the receiver publishes it only after
+     * verifying the exact length and SHA-256 digest.
+     */
+    const val ATTACHMENT_MAX_BYTES = 8L * 1024L * 1024L
+    const val ATTACHMENT_CHUNK_HEADER_BYTES = 20 // fileId(16) + index(4)
+    const val ATTACHMENT_CHUNK_DATA_BYTES = MSG_CHUNK_PLAINTEXT - ATTACHMENT_CHUNK_HEADER_BYTES
+    // ceil(8 MiB / 3,980 bytes); kept literal because const val cannot call toInt().
+    const val ATTACHMENT_MAX_CHUNKS = 2108
+    const val ATTACHMENT_MAX_NAME_BYTES = 180
+    const val ATTACHMENT_MAX_MIME_BYTES = 128
+    const val ATTACHMENT_START_FIXED_BYTES = 80
+    const val ATTACHMENT_END_BYTES = 28 // fileId(16) + totalChunks(4) + fileSize(8)
 
     /**
      * HS-08: wall-clock skew is no longer enforced. The frame timestamp is
@@ -172,13 +187,17 @@ object MessageType {
     const val PROFILE: Byte = 0x56
     const val PROFILE_PHOTO: Byte = 0x57
     const val REACTION: Byte = 0x58
+    const val ATTACHMENT_START: Byte = 0x59
+    const val ATTACHMENT_CHUNK: Byte = 0x5A
+    const val ATTACHMENT_END: Byte = 0x5B
 
     fun isKnown(type: Byte): Boolean = type in setOf(
         HELLO, KEY_EXCHANGE, KEY_CONFIRM, SAS_CONFIRM, KEY_COMMIT, AUDIO,
         FLOOR_REQUEST, FLOOR_GRANT, FLOOR_RELEASE, FLOOR_DENY,
         PING, PONG, DISCONNECT, ERROR,
         MSG, MSG_ACK, MSG_READ, TYPING, CHUNK, MSG_HELLO,
-        PROFILE, PROFILE_PHOTO, REACTION
+        PROFILE, PROFILE_PHOTO, REACTION,
+        ATTACHMENT_START, ATTACHMENT_CHUNK, ATTACHMENT_END
     )
 
     /** Message types whose payload is sent in cleartext (handshake only). */

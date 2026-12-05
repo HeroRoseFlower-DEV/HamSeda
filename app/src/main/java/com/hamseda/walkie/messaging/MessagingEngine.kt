@@ -1,7 +1,9 @@
 package com.hamseda.walkie.messaging
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import com.hamseda.walkie.data.AttachmentStore
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.data.SettingsRepository
 import com.hamseda.walkie.data.msg.MessageDao
@@ -19,6 +21,11 @@ import com.hamseda.walkie.proto.MsgCodecException
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.proto.Uuid7
 import com.hamseda.walkie.session.SessionManager
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
@@ -43,6 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Offline text messaging over the existing E2E-encrypted session pipes
@@ -65,6 +73,7 @@ class MessagingEngine(
 ) {
     private val dao: MessageDao = MessageDatabase.get(appContext).messageDao()
     private val photoStore = ProfilePhotoStore(appContext)
+    private val attachmentStore = AttachmentStore(appContext)
 
     private var manager: SessionManager? = null
     private val sendMutex = Mutex()
@@ -113,6 +122,10 @@ class MessagingEngine(
         val isPinned: Boolean = false,
         val isStarred: Boolean = false,
         val reactions: List<ReactionView> = emptyList(),
+        val attachmentPath: String? = null,
+        val attachmentName: String? = null,
+        val attachmentMimeType: String? = null,
+        val attachmentSizeBytes: Long? = null,
     )
 
     data class ReactionView(
@@ -131,7 +144,7 @@ class MessagingEngine(
                 ConversationView(
                     peerId = last.peerId,
                     peerName = last.peerName.value.ifEmpty { shortId(last.peerId) },
-                    lastBody = last.body.value,
+                    lastBody = last.attachmentName?.value?.let { "📎 $it" } ?: last.body.value,
                     lastTimestamp = last.timestamp,
                     lastIsFromMe = last.isFromMe,
                     unread = unreadByPeer[last.peerId] ?: 0,
@@ -169,6 +182,10 @@ class MessagingEngine(
                     replyToMessageId = message.replyToMessageId,
                     isPinned = message.isPinned,
                     isStarred = message.isStarred,
+                    attachmentPath = message.attachmentPath,
+                    attachmentName = message.attachmentName?.value,
+                    attachmentMimeType = message.attachmentMimeType,
+                    attachmentSizeBytes = message.attachmentSizeBytes,
                     reactions = reactionsByMessage[message.id].orEmpty().map {
                         ReactionView(it.emoji, it.reactorId == MessageReactionEntity.LOCAL_REACTOR_ID)
                     },
@@ -206,6 +223,7 @@ class MessagingEngine(
                     typingTimeoutJob?.cancel()
                     reassembly.clear()
                     photoReassembly.clear()
+                    clearAttachmentTransfers()
                 }
             }
         }
@@ -214,6 +232,7 @@ class MessagingEngine(
             while (true) {
                 delay(RETRY_SWEEP_MS)
                 if (_online.value) drainOutbox()
+                pruneAttachmentTransfers()
             }
         }
     }
@@ -238,6 +257,7 @@ class MessagingEngine(
         // key material and must never complete under a new one.
         reassembly.clear()
         photoReassembly.clear()
+        clearAttachmentTransfers()
         // Drain both queues (round-7 I1): entries still queued here were
         // delivered by the dead session and must never be processed or
         // flushed under the next one. The consumer/batcher jobs keep
@@ -267,7 +287,11 @@ class MessagingEngine(
     }
 
     suspend fun deleteMessageLocally(peerId: String, msgId: String) {
-        dao.deleteMessageLocally(peerId, msgId)
+        val message = dao.getMessage(msgId) ?: return
+        if (message.peerId != peerId) return
+        if (dao.deleteMessageLocally(peerId, msgId) > 0) {
+            attachmentStore.deleteLocalFile(message.attachmentPath)
+        }
     }
 
     /** Persist the newest local reaction, including empty clear tombstones. */
@@ -383,6 +407,43 @@ class MessagingEngine(
     }
 
     /**
+     * Copies a selected SAF document into app-private storage and queues it
+     * as a normal durable chat item. The original picker URI is never stored.
+     */
+    suspend fun sendAttachment(peerId: String, uri: Uri): String {
+        require(peerId.isNotBlank()) { "peer id is empty" }
+        val id = Uuid7.generate()
+        val stored = attachmentStore.importFromUri(uri, id)
+        var queued = false
+        try {
+            sendMutex.withLock {
+                val sequence = (dao.maxOwnSeq(peerId) ?: 0L) + 1L
+                val entity = MessageEntity(
+                    id = id.toString(),
+                    peerId = peerId,
+                    peerName = SecureText(peerDisplayName(peerId)),
+                    isFromMe = true,
+                    senderSeq = sequence,
+                    body = SecureText(""),
+                    timestamp = System.currentTimeMillis(),
+                    attachmentPath = stored.file.absolutePath,
+                    attachmentName = SecureText(stored.displayName),
+                    attachmentMimeType = stored.mimeType,
+                    attachmentSizeBytes = stored.sizeBytes,
+                    attachmentSha256 = stored.sha256Hex,
+                    state = MessageState.QUEUED,
+                )
+                dao.insertOutgoing(entity, OutboxEntity(msgId = id.toString()))
+                queued = true
+            }
+            drainOutbox()
+            return id.toString()
+        } finally {
+            if (!queued) attachmentStore.deleteLocalFile(stored.file.absolutePath)
+        }
+    }
+
+    /**
      * Drains due outbox entries for the CONNECTED peer only, while its
      * session is up. Serialized. Strictly scoped: a row queued for peer A
      * must never be sent on peer B's session (confidentiality) nor be
@@ -464,11 +525,14 @@ class MessagingEngine(
         }
     }
 
-    private fun sendItem(
+    private suspend fun sendItem(
         mgr: SessionManager,
         item: OutboxItem,
         peerId: String,
     ): Boolean {
+        if (item.attachmentPath != null) {
+            return sendAttachmentItem(mgr, item, peerId)
+        }
         val id = try {
             UUID.fromString(item.msgId)
         } catch (e: IllegalArgumentException) {
@@ -498,6 +562,110 @@ class MessagingEngine(
             if (!mgr.sendMessagingFrame(MessageType.CHUNK, payload)) return false
         }
         return true
+    }
+
+    /**
+     * Streams an app-private file in bounded 3,980-byte pieces. The hash is
+     * checked before announcing the transfer; the receiver independently
+     * checks exact byte count and SHA-256 before inserting/ACKing it.
+     * Queue headroom is maintained so a large transfer cannot monopolize
+     * the bounded realtime/control outbound queue.
+     */
+    private suspend fun sendAttachmentItem(
+        mgr: SessionManager,
+        item: OutboxItem,
+        peerId: String,
+    ): Boolean {
+        val file = attachmentStore.existingLocalFile(item.attachmentPath) ?: return false
+        val expectedSize = item.attachmentSizeBytes ?: return false
+        val expectedHash = item.attachmentSha256?.let(::decodeSha256Hex) ?: return false
+        val displayName = item.attachmentName?.value ?: return false
+        val mimeType = item.attachmentMimeType ?: "application/octet-stream"
+        if (expectedSize !in 1L..Protocol.ATTACHMENT_MAX_BYTES ||
+            file.length() != expectedSize || expectedHash.size != 32
+        ) return false
+
+        val actualHash = withContext(Dispatchers.IO) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) digest.update(buffer, 0, count)
+                }
+            }
+            digest.digest()
+        }
+        if (!MessageDigest.isEqual(actualHash, expectedHash)) {
+            Log.w(TAG, "staged attachment changed; refusing to send")
+            return false
+        }
+
+        val id = runCatching { UUID.fromString(item.msgId) }.getOrNull() ?: return false
+        val total = ((expectedSize + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+        val start = runCatching {
+            MessagingCodec.encodeAttachmentStart(
+                id, item.senderSeq, item.timestamp, expectedSize,
+                displayName, mimeType, expectedHash,
+            )
+        }.getOrElse {
+            Log.w(TAG, "attachment metadata encode failed", it)
+            return false
+        }
+        if (!isLiveSession(mgr, peerId) ||
+            !mgr.sendMessagingFrame(MessageType.ATTACHMENT_START, start)
+        ) return false
+
+        val sent = withContext(Dispatchers.IO) {
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(Protocol.ATTACHMENT_CHUNK_DATA_BYTES)
+                var index = 0
+                var remaining = expectedSize
+                while (remaining > 0L) {
+                    if (!isLiveSession(mgr, peerId)) return@withContext false
+                    while (mgr.outboundQueueFreeSlots() < ATTACHMENT_QUEUE_HEADROOM &&
+                        isLiveSession(mgr, peerId)
+                    ) delay(40)
+                    if (!isLiveSession(mgr, peerId)) return@withContext false
+                    val wanted = minOf(buffer.size.toLong(), remaining).toInt()
+                    var offset = 0
+                    while (offset < wanted) {
+                        val count = input.read(buffer, offset, wanted - offset)
+                        if (count < 0) return@withContext false
+                        if (count == 0) continue
+                        offset += count
+                    }
+                    val payload = MessagingCodec.encodeAttachmentChunk(id, index, buffer.copyOf(wanted))
+                    val accepted = mgr.sendMessagingFrame(MessageType.ATTACHMENT_CHUNK, payload)
+                    payload.fill(0)
+                    buffer.fill(0, 0, wanted)
+                    if (!accepted) return@withContext false
+                    remaining -= wanted
+                    index++
+                }
+                index == total && input.read() == -1
+            }
+        }
+        if (!sent || !isLiveSession(mgr, peerId)) return false
+        return mgr.sendMessagingFrame(
+            MessageType.ATTACHMENT_END,
+            MessagingCodec.encodeAttachmentEnd(id, total, expectedSize),
+        )
+    }
+
+    private fun isLiveSession(mgr: SessionManager, peerId: String): Boolean =
+        manager === mgr && _online.value && currentPeerId.value == peerId &&
+            mgr.phase.value == SessionManager.Phase.IN_SESSION
+
+    private fun decodeSha256Hex(value: String): ByteArray? {
+        if (value.length != 64 || value.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+        return runCatching {
+            ByteArray(32) { index ->
+                value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+            }
+        }.getOrNull()
     }
 
     // --------------------------------------------------------------- receive
@@ -587,6 +755,9 @@ class MessagingEngine(
                 MessageType.PROFILE -> onProfileFrame(MessagingCodec.decodeProfile(plaintext), peerId)
                 MessageType.PROFILE_PHOTO -> onPhotoChunk(MessagingCodec.decodePhotoChunk(plaintext), peerId)
                 MessageType.REACTION -> onReactionFrame(MessagingCodec.decodeReaction(plaintext), peerId)
+                MessageType.ATTACHMENT_START -> onAttachmentStart(MessagingCodec.decodeAttachmentStart(plaintext), peerId)
+                MessageType.ATTACHMENT_CHUNK -> onAttachmentChunk(MessagingCodec.decodeAttachmentChunk(plaintext), peerId)
+                MessageType.ATTACHMENT_END -> onAttachmentEnd(MessagingCodec.decodeAttachmentEnd(plaintext), peerId)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {
@@ -1074,6 +1245,169 @@ class MessagingEngine(
         }
     }
 
+    // ------------------------------------------------------ chat attachments
+
+    private data class IncomingAttachment(
+        val metadata: MessagingCodec.DecodedAttachmentStart,
+        val tempFile: File,
+        val output: BufferedOutputStream,
+        var nextIndex: Int = 0,
+        var receivedBytes: Long = 0L,
+        var deadline: Long = System.currentTimeMillis() + Protocol.MSG_REASSEMBLY_TIMEOUT_MS,
+    )
+
+    private val incomingAttachments = ConcurrentHashMap<String, IncomingAttachment>()
+
+    private fun attachmentKey(peerId: String, id: UUID) = "$peerId:$id"
+
+    private suspend fun onAttachmentStart(
+        metadata: MessagingCodec.DecodedAttachmentStart,
+        peerId: String,
+    ) {
+        val id = metadata.msgId.toString()
+        val existing = dao.getMessage(id)
+        if (existing != null) {
+            if (existing.peerId == peerId && !ackChannel.trySend(peerId to id).isSuccess) {
+                Log.w(TAG, "attachment duplicate ACK queue full")
+            }
+            return
+        }
+
+        pruneAttachmentTransfers()
+        val key = attachmentKey(peerId, metadata.msgId)
+        incomingAttachments.remove(key)?.let(::discardIncomingAttachment)
+        if (incomingAttachments.size >= MAX_INCOMING_ATTACHMENTS) {
+            Log.w(TAG, "too many concurrent incoming attachments; rejecting $id")
+            return
+        }
+        val temp = try {
+            attachmentStore.createIncomingTemp(metadata.msgId)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not create incoming attachment file", e)
+            return
+        }
+        val writer = try {
+            withContext(Dispatchers.IO) { FileOutputStream(temp, false).buffered() }
+        } catch (e: Exception) {
+            attachmentStore.discardPartial(temp)
+            Log.w(TAG, "could not open incoming attachment file", e)
+            return
+        }
+        incomingAttachments[key] = IncomingAttachment(metadata, temp, writer)
+    }
+
+    private suspend fun onAttachmentChunk(
+        chunk: MessagingCodec.DecodedAttachmentChunk,
+        peerId: String,
+    ) {
+        val key = attachmentKey(peerId, chunk.fileId)
+        val state = incomingAttachments[key] ?: run {
+            chunk.bytes.fill(0)
+            return
+        }
+        val remainingBefore = state.metadata.fileSize -
+            state.nextIndex.toLong() * Protocol.ATTACHMENT_CHUNK_DATA_BYTES
+        val expectedBytes = minOf(
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES.toLong(),
+            remainingBefore,
+        ).toInt()
+        if (chunk.index != state.nextIndex ||
+            chunk.bytes.size != expectedBytes ||
+            expectedBytes <= 0 ||
+            state.receivedBytes + chunk.bytes.size > state.metadata.fileSize
+        ) {
+            incomingAttachments.remove(key)
+            discardIncomingAttachment(state)
+            chunk.bytes.fill(0)
+            return
+        }
+        try {
+            withContext(Dispatchers.IO) { state.output.write(chunk.bytes) }
+        } catch (e: Exception) {
+            incomingAttachments.remove(key)
+            discardIncomingAttachment(state)
+            Log.w(TAG, "incoming attachment write failed", e)
+            return
+        } finally {
+            chunk.bytes.fill(0)
+        }
+        state.nextIndex++
+        state.receivedBytes += chunk.bytes.size
+        state.deadline = System.currentTimeMillis() + Protocol.MSG_REASSEMBLY_TIMEOUT_MS
+    }
+
+    private suspend fun onAttachmentEnd(
+        end: MessagingCodec.DecodedAttachmentEnd,
+        peerId: String,
+    ) {
+        val key = attachmentKey(peerId, end.fileId)
+        val state = incomingAttachments.remove(key) ?: return
+        withContext(Dispatchers.IO) { runCatching { state.output.close() } }
+        if (state.nextIndex != state.metadata.totalChunks ||
+            end.totalChunks != state.metadata.totalChunks ||
+            end.fileSize != state.metadata.fileSize ||
+            state.receivedBytes != state.metadata.fileSize
+        ) {
+            attachmentStore.discardPartial(state.tempFile)
+            return
+        }
+
+        val file = attachmentStore.commitReceived(
+            end.fileId, state.tempFile, state.metadata.fileSize, state.metadata.sha256,
+        ) ?: return
+        val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+        val incoming = MessageEntity(
+            id = end.fileId.toString(),
+            peerId = peerId,
+            peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
+            isFromMe = false,
+            senderSeq = state.metadata.senderSeq,
+            body = SecureText(""),
+            timestamp = state.metadata.timestamp,
+            attachmentPath = file.absolutePath,
+            attachmentName = SecureText(state.metadata.displayName),
+            attachmentMimeType = state.metadata.mimeType,
+            attachmentSizeBytes = state.metadata.fileSize,
+            attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
+            state = MessageState.DELIVERED,
+        )
+        val inserted = try {
+            dao.insertIncomingDedup(incoming)
+        } catch (e: Exception) {
+            attachmentStore.deleteLocalFile(file.absolutePath)
+            Log.w(TAG, "could not persist received attachment", e)
+            return
+        }
+        if (!inserted) attachmentStore.deleteLocalFile(file.absolutePath)
+        if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
+            Log.w(TAG, "attachment ACK queue full; sender will retry")
+        }
+        if (activePeer.value == peerId) {
+            maybeSendReadReceipt(end.fileId.toString(), peerId)
+        }
+    }
+
+    private fun discardIncomingAttachment(state: IncomingAttachment) {
+        runCatching { state.output.close() }
+        attachmentStore.discardPartial(state.tempFile)
+    }
+
+    private fun pruneAttachmentTransfers() {
+        val now = System.currentTimeMillis()
+        incomingAttachments.entries
+            .filter { it.value.deadline < now }
+            .forEach { entry ->
+                if (incomingAttachments.remove(entry.key, entry.value)) {
+                    discardIncomingAttachment(entry.value)
+                }
+            }
+    }
+
+    private fun clearAttachmentTransfers() {
+        incomingAttachments.values.forEach(::discardIncomingAttachment)
+        incomingAttachments.clear()
+    }
+
     // --------------------------------------------------------- peer profile
 
     /** UI-facing peer profile: stored name + photo + online state. */
@@ -1157,6 +1491,8 @@ class MessagingEngine(
         /** Max distinct in-flight reassemblies (round-7 M5). */
         private const val MAX_REASSEMBLY_ENTRIES = 64
         private const val MAX_PHOTO_REASSEMBLY_ENTRIES = 16
+        private const val MAX_INCOMING_ATTACHMENTS = 2
+        private const val ATTACHMENT_QUEUE_HEADROOM = 8
 
         /** Short, stable display fallback for identity-based peer ids. */
         fun shortId(peerId: String): String =

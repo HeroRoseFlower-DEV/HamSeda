@@ -14,6 +14,11 @@ data class OutboxItem(
     val senderSeq: Long,
     val body: SecureText,
     val replyToMessageId: String?,
+    val attachmentPath: String?,
+    val attachmentName: SecureText?,
+    val attachmentMimeType: String?,
+    val attachmentSizeBytes: Long?,
+    val attachmentSha256: String?,
     val timestamp: Long,
     val attempts: Int,
     val nextRetryAt: Long,
@@ -75,7 +80,9 @@ interface MessageDao {
     @Query(
         "SELECT m.id AS msgId, m.peerId AS peerId, m.senderSeq AS senderSeq, " +
             "m.body AS body, m.replyToMessageId AS replyToMessageId, " +
-            "m.timestamp AS timestamp, o.attempts AS attempts, " +
+            "m.attachmentPath AS attachmentPath, m.attachmentName AS attachmentName, " +
+            "m.attachmentMimeType AS attachmentMimeType, m.attachmentSizeBytes AS attachmentSizeBytes, " +
+            "m.attachmentSha256 AS attachmentSha256, m.timestamp AS timestamp, o.attempts AS attempts, " +
             "o.nextRetryAt AS nextRetryAt " +
             "FROM outbox o INNER JOIN messages m ON o.msgId = m.id " +
             "WHERE m.peerId = :peerId AND o.nextRetryAt <= :now " +

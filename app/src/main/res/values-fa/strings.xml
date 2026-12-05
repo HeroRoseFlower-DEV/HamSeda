@@ -189,6 +189,10 @@
     <string name="msg_input_hint">پیام…</string>
     <string name="msg_send">ارسال</string>
 
+    <string name="msg_attach">پیوست تصویر یا فایل</string>
+    <string name="msg_open_attachment">باز کردن فایل پیوست</string>
+    <string name="msg_image_attachment">تصویر پیوست‌شده</string>
+    <string name="msg_attachment_label">📎 %1$s · %2$s</string>
     <string name="msg_search">جست‌وجو</string>
     <string name="msg_search_hint">جست‌وجو در این گفتگو</string>
     <string name="msg_search_results">%1$d پیام پیدا شد</string>

@@ -7,7 +7,7 @@ are synchronized with source by `.github/scripts/verify-consistency.sh`.
 |---|---|
 | نسخهٔ نمایشی برنامه (`versionName`) | `1.2` |
 | کد نسخه (`versionCode`) | `3` |
-| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `6` |
+| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `7` |
 | نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
 | Android Gradle Plugin | `9.5.2` |
 | Gradle Wrapper | `9.9.2` |

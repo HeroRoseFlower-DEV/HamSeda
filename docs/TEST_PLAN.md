@@ -304,3 +304,19 @@ A successful build is recorded as build-only evidence unless the relevant runtim
 | 37+ | Pure JVM policy boundary and merged-manifest declaration only | Actual system permission prompt and local-network socket enforcement NOT RUN |
 
 For every physical test, record the device model, Android build/API level, app versionCode/versionName, transport, permission decisions, result, and evidence link. Do not promote a row from not verified to tested without a reproducible run record.
+
+
+## Stage 2 — Image and file transfer (wire v7)
+
+Automated JVM tests cover attachment metadata/chunk/end codecs, UTF-8 and size bounds, exact chunk geometry, and Room v3→v4 migration. The sender stages SAF documents in app-private storage and streams chunks through the sealed control channel. The receiver writes bounded sequential chunks to a temporary file and inserts the chat item / sends the normal delivery ACK only after exact byte count and SHA-256 verification.
+
+Physical acceptance (NOT RUN until tested with two real devices):
+- [ ] Transfer a small JPEG, PNG, PDF, and generic binary file over Wi-Fi Direct; verify the received bytes match the source SHA-256.
+- [ ] Repeat over Bluetooth Classic, including a file near the 8 MiB cap; verify voice/control traffic remains responsive and the transfer does not exhaust the outbound queue.
+- [ ] Cancel the picker and verify no message or temporary file is created.
+- [ ] Try an empty file and a file larger than 8 MiB; verify they are rejected before being queued.
+- [ ] Drop the connection during transfer; verify no partial message/file is exposed and reconnect retries the whole file exactly once.
+- [ ] Corrupt/truncate/reorder chunks in a protocol test; verify the receiver drops the partial file and sends no delivery ACK.
+- [ ] Confirm thumbnails are sampled (not full-resolution decoded), the file open action grants only temporary read access, and local deletion removes the app-private file.
+- [ ] Repeat on Android 8–10 (API 26–29) and a current Android release. The system document picker requires no broad storage permission.
+- [ ] Confirm v6 peers are rejected by the existing wire-version check and v7 works only when both phones use compatible builds.

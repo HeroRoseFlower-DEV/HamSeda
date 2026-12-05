@@ -1,6 +1,12 @@
 package com.hamseda.walkie.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
@@ -31,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -54,6 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
@@ -67,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.FileProvider
+import com.hamseda.walkie.BuildConfig
 import com.hamseda.walkie.R
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.messaging.MessagingEngine
@@ -82,6 +96,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * One chat thread, faithful to Telegram's Android UI (reverse-engineered
@@ -130,6 +147,11 @@ fun ChatScreen(
     // screen like every other.
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
+    )
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -137,7 +159,10 @@ fun ChatScreen(
     val replyMessage = messages.firstOrNull { it.id == replyToId }
     val visibleMessages = remember(messages, searchQuery) {
         if (searchQuery.isBlank()) messages
-        else messages.filter { it.body.contains(searchQuery, ignoreCase = true) }
+        else messages.filter {
+            it.body.contains(searchQuery, ignoreCase = true) ||
+                it.attachmentName.orEmpty().contains(searchQuery, ignoreCase = true)
+        }
     }
 
     val displayName = peerProfile?.displayName?.takeIf { it.isNotEmpty() } ?: peerName
@@ -342,8 +367,21 @@ fun ChatScreen(
                                                 onLongClick = { menuMessageId = msg.id },
                                             ),
                                         ) {
+                                            if (msg.attachmentMimeType?.startsWith("image/") == true) {
+                                                AttachmentImagePreview(
+                                                    path = msg.attachmentPath,
+                                                    modifier = Modifier.padding(bottom = 4.dp),
+                                                )
+                                            }
+                                            val bubbleText = msg.attachmentName?.let { name ->
+                                                stringResource(
+                                                    R.string.msg_attachment_label,
+                                                    name,
+                                                    formatAttachmentSize(msg.attachmentSizeBytes ?: 0L),
+                                                )
+                                            } ?: msg.body
                                             TelegramBubble(
-                                                body = msg.body,
+                                                body = bubbleText,
                                                 isFromMe = msg.isFromMe,
                                                 time = time,
                                                 state = msg.state,
@@ -376,6 +414,15 @@ fun ChatScreen(
                                             expanded = menuMessageId == msg.id,
                                             onDismissRequest = { menuMessageId = null },
                                         ) {
+                                            if (msg.attachmentPath != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.msg_open_attachment)) },
+                                                    onClick = {
+                                                        openChatAttachment(context, msg)
+                                                        menuMessageId = null
+                                                    },
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.msg_action_reply)) },
                                                 onClick = { replyToId = msg.id; menuMessageId = null },
@@ -383,7 +430,7 @@ fun ChatScreen(
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.msg_action_copy)) },
                                                 onClick = {
-                                                    clipboard.setText(AnnotatedString(msg.body))
+                                                    clipboard.setText(AnnotatedString(msg.attachmentName ?: msg.body))
                                                     menuMessageId = null
                                                 },
                                             )
@@ -448,6 +495,7 @@ fun ChatScreen(
                 peerId = peerId,
                 onSend = { vm.send(it, replyToId); replyToId = null; vm.onTyping(false) },
                 onTyping = { vm.onTyping(it) },
+                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
                 dark = dark,
             )
             // The screen's single bottom inset, resolved in the LAYOUT
@@ -460,6 +508,65 @@ fun ChatScreen(
                 ),
             )
         }
+    }
+}
+
+
+@Composable
+private fun AttachmentImagePreview(path: String?, modifier: Modifier = Modifier) {
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null,
+        key1 = path,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = path?.let { File(it) }?.takeIf { it.isFile } ?: return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )?.asImageBitmap()
+        }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap!!,
+            contentDescription = stringResource(R.string.msg_image_attachment),
+            contentScale = ContentScale.Crop,
+            modifier = modifier.sizeIn(maxWidth = 210.dp, maxHeight = 180.dp),
+        )
+    }
+}
+
+private fun formatAttachmentSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private fun openChatAttachment(context: Context, message: MessagingEngine.MessageView) {
+    val path = message.attachmentPath ?: return
+    runCatching {
+        val root = File(context.filesDir, "attachments").canonicalFile
+        val file = File(path).canonicalFile
+        require(file.isFile && file.path.startsWith(root.path + File.separator))
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${BuildConfig.APPLICATION_ID}.files",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, message.attachmentMimeType ?: "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, message.attachmentName ?: context.getString(R.string.msg_open_attachment)),
+        )
+    }.onFailure {
+        android.util.Log.w("ChatScreen", "could not open attachment", it)
     }
 }
 
@@ -679,6 +786,7 @@ private fun TelegramInput(
     peerId: String,
     onSend: (String) -> Unit,
     onTyping: (Boolean) -> Unit,
+    onAttach: () -> Unit,
     dark: Boolean,
 ) {
     // rememberSaveable: rotating the phone must not discard the typed draft.
@@ -708,6 +816,16 @@ private fun TelegramInput(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            IconButton(
+                onClick = onAttach,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    Icons.Default.AttachFile,
+                    contentDescription = stringResource(R.string.msg_attach),
+                    tint = if (dark) TelegramColors.InputTextDark else TelegramColors.InputTextLight,
+                )
+            }
             TextField(
                 value = text,
                 onValueChange = {

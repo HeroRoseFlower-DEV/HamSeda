@@ -120,6 +120,88 @@ class MessagingCodecTest {
         }
     }
 
+
+    @Test
+    fun attachmentStartRoundtripPreservesMetadata() {
+        val hash = ByteArray(32) { it.toByte() }
+        val payload = MessagingCodec.encodeAttachmentStart(
+            id, 11L, 1_700_000_000_123L, 9_000L,
+            "گزارش.pdf", "application/pdf", hash,
+        )
+        assertTrue(payload.size <= Protocol.MSG_CHUNK_PLAINTEXT)
+        val decoded = MessagingCodec.decodeAttachmentStart(payload)
+        assertEquals(id, decoded.msgId)
+        assertEquals(11L, decoded.senderSeq)
+        assertEquals(1_700_000_000_123L, decoded.timestamp)
+        assertEquals(9_000L, decoded.fileSize)
+        assertEquals(3, decoded.totalChunks)
+        assertEquals("گزارش.pdf", decoded.displayName)
+        assertEquals("application/pdf", decoded.mimeType)
+        assertArrayEquals(hash, decoded.sha256)
+    }
+
+    @Test
+    fun attachmentChunksAndEndRoundtrip() {
+        val bytes = ByteArray(Protocol.ATTACHMENT_CHUNK_DATA_BYTES) { (it % 251).toByte() }
+        val chunk = MessagingCodec.decodeAttachmentChunk(
+            MessagingCodec.encodeAttachmentChunk(id, 4, bytes),
+        )
+        assertEquals(id, chunk.fileId)
+        assertEquals(4, chunk.index)
+        assertArrayEquals(bytes, chunk.bytes)
+
+        val size = Protocol.ATTACHMENT_CHUNK_DATA_BYTES.toLong() + 7L
+        val total = 2
+        val end = MessagingCodec.decodeAttachmentEnd(
+            MessagingCodec.encodeAttachmentEnd(id, total, size),
+        )
+        assertEquals(id, end.fileId)
+        assertEquals(total, end.totalChunks)
+        assertEquals(size, end.fileSize)
+    }
+
+    @Test
+    fun attachmentCodecsRejectBadSizeLengthsAndIndices() {
+        val hash = ByteArray(32)
+        try {
+            MessagingCodec.encodeAttachmentStart(
+                id, 1L, 0L, Protocol.ATTACHMENT_MAX_BYTES + 1L,
+                "large.bin", "application/octet-stream", hash,
+            )
+            throw AssertionError("expected oversized attachment rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            MessagingCodec.encodeAttachmentStart(
+                id, 1L, 0L, 100L, "bad.bin", "application/bad/type", hash,
+            )
+            throw AssertionError("expected invalid MIME type rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            MessagingCodec.decodeAttachmentChunk(ByteArray(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + 1).apply {
+                java.nio.ByteBuffer.wrap(this).putInt(16, Protocol.ATTACHMENT_MAX_CHUNKS)
+            })
+            throw AssertionError("expected invalid attachment chunk index")
+        } catch (_: MsgCodecException) {
+        }
+        try {
+            MessagingCodec.decodeAttachmentEnd(ByteArray(Protocol.ATTACHMENT_END_BYTES - 1))
+            throw AssertionError("expected invalid attachment end")
+        } catch (_: MsgCodecException) {
+        }
+    }
+
+    @Test
+    fun maximumAttachmentChunkCountFitsProtocolLimits() {
+        val size = Protocol.ATTACHMENT_MAX_BYTES
+        val total = (size + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES
+        assertTrue(total <= Protocol.ATTACHMENT_MAX_CHUNKS.toLong())
+        val lastSize = size - (total - 1) * Protocol.ATTACHMENT_CHUNK_DATA_BYTES
+        assertTrue(lastSize in 1..Protocol.ATTACHMENT_CHUNK_DATA_BYTES.toLong())
+    }
+
     @Test
     fun `id roundtrip`() {
         assertEquals(id, MessagingCodec.decodeId(MessagingCodec.encodeId(id)))

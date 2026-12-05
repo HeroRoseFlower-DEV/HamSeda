@@ -72,6 +72,13 @@ class ChatViewModel(
         }
     }
 
+    fun sendAttachment(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { engine.sendAttachment(peerId, uri) }
+                .onFailure { android.util.Log.w("ChatViewModel", "attachment send failed", it) }
+        }
+    }
+
     fun setPinned(messageId: String, pinned: Boolean) {
         viewModelScope.launch { runCatching { engine.setPinned(peerId, messageId, pinned) } }
     }

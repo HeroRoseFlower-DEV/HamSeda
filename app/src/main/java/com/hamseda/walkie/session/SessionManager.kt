@@ -99,8 +99,8 @@ class SessionManager(
 
     /**
      * Sink for authenticated offline-messaging frames
-     * (MSG / MSG_ACK / MSG_READ / TYPING / CHUNK / MSG_HELLO / PROFILE /
-     * PROFILE_PHOTO). The plaintext is a fresh copy; the session wipes its
+     * (text, reactions, profiles, profile photos, and attachment transfer
+     * frames). The plaintext is a fresh copy; the session wipes its
      * own buffer afterwards.
      */
     fun interface MessagingFrameListener {
@@ -2177,7 +2177,9 @@ class SessionManager(
                 // buffer is wiped in the finally block below.
                 MessageType.MSG, MessageType.MSG_ACK, MessageType.MSG_READ,
                 MessageType.TYPING, MessageType.CHUNK, MessageType.MSG_HELLO,
-                MessageType.PROFILE, MessageType.PROFILE_PHOTO, MessageType.REACTION ->
+                MessageType.PROFILE, MessageType.PROFILE_PHOTO, MessageType.REACTION,
+                MessageType.ATTACHMENT_START, MessageType.ATTACHMENT_CHUNK,
+                MessageType.ATTACHMENT_END ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
                     endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)

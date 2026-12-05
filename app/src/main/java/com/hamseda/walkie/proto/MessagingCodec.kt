@@ -11,7 +11,7 @@ import java.util.UUID
  * the 29-byte frame header as AAD), so this layer adds no crypto of its own —
  * only compact, bounds-checked framing.
  *
- * Wire layouts (all integers big-endian; v6):
+ * Wire layouts (all integers big-endian; v7):
  * ```
  * MSG:       msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | textUtf8
  * CHUNK:     msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | index(4) | total(4) | bytes
@@ -22,6 +22,11 @@ import java.util.UUID
  * PROFILE:   nameLen(1) | nameUtf8(0..64) | photoSha256(32; zeros if no photo)
  * PROFILE_PHOTO: photoId(16) | index(4) | total(4) | jpegBytes  // <= 12 chunks
  * REACTION: msgId(16) | updatedAt(8) | emojiLength(1) | emojiUtf8(0..32)
+ * ATTACHMENT_START: fileId(16) | senderSeq(8) | timestamp(8) | size(8) |
+ *                   totalChunks(4) | nameLen(2) | mimeLen(2) | sha256(32) |
+ *                   displayNameUtf8 | mimeTypeAscii
+ * ATTACHMENT_CHUNK: fileId(16) | index(4) | bytes(1..3980)
+ * ATTACHMENT_END: fileId(16) | totalChunks(4) | size(8)
  * ```
  *
  * Size rules (anti-DoS, mirrored in [Protocol]):
@@ -272,7 +277,209 @@ object MessagingCodec {
         return DecodedPhotoChunk(photoId, index, total, bytes)
     }
 
+
+    // ------------------------------------------------------- ATTACHMENTS
+
+    /**
+     * Metadata announcing a bounded file transfer. The filename is display
+     * metadata only; it is sanitized again by the receiver before persistence.
+     */
+    fun encodeAttachmentStart(
+        fileId: UUID,
+        senderSeq: Long,
+        timestamp: Long,
+        fileSize: Long,
+        displayName: String,
+        mimeType: String,
+        sha256: ByteArray,
+    ): ByteArray {
+        require(senderSeq > 0L) { "sender sequence must be positive" }
+        require(fileSize in 1L..Protocol.ATTACHMENT_MAX_BYTES) { "attachment size is outside the limit" }
+        require(sha256.size == 32) { "attachment SHA-256 must be 32 bytes" }
+        val name = displayName.toByteArray(Charsets.UTF_8)
+        val mime = mimeType.toByteArray(Charsets.US_ASCII)
+        require(displayName.isNotBlank() && name.isNotEmpty() &&
+            name.size <= Protocol.ATTACHMENT_MAX_NAME_BYTES
+        ) {
+            "attachment filename is outside the limit"
+        }
+        require(displayName.none { Character.isISOControl(it) || it == '/' || it == '\\' }) {
+            "attachment filename contains a path or control character"
+        }
+        require(mime.size in 3..Protocol.ATTACHMENT_MAX_MIME_BYTES &&
+            isValidAttachmentMime(mimeType) &&
+            mime.all { it.toInt() in 0x20..0x7E }
+        ) { "invalid attachment MIME type" }
+        val total = ((fileSize + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+        require(total in 1..Protocol.ATTACHMENT_MAX_CHUNKS) { "attachment chunk count is outside the limit" }
+        val buffer = ByteBuffer.allocate(
+            Protocol.ATTACHMENT_START_FIXED_BYTES + name.size + mime.size,
+        ).order(ByteOrder.BIG_ENDIAN)
+        buffer.putLong(fileId.mostSignificantBits)
+        buffer.putLong(fileId.leastSignificantBits)
+        buffer.putLong(senderSeq)
+        buffer.putLong(timestamp)
+        buffer.putLong(fileSize)
+        buffer.putInt(total)
+        buffer.putShort(name.size.toShort())
+        buffer.putShort(mime.size.toShort())
+        buffer.put(sha256)
+        buffer.put(name)
+        buffer.put(mime)
+        return buffer.array()
+    }
+
+    fun decodeAttachmentStart(payload: ByteArray): DecodedAttachmentStart {
+        if (payload.size < Protocol.ATTACHMENT_START_FIXED_BYTES ||
+            payload.size > Protocol.ATTACHMENT_START_FIXED_BYTES +
+                Protocol.ATTACHMENT_MAX_NAME_BYTES + Protocol.ATTACHMENT_MAX_MIME_BYTES
+        ) throw MsgCodecException("bad attachment start payload size")
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val id = UUID(buffer.long, buffer.long)
+        val sequence = buffer.long
+        val timestamp = buffer.long
+        val size = buffer.long
+        val total = buffer.int
+        val nameLength = buffer.short.toInt() and 0xFFFF
+        val mimeLength = buffer.short.toInt() and 0xFFFF
+        val hash = ByteArray(32).also { buffer.get(it) }
+        if (sequence <= 0L || size !in 1L..Protocol.ATTACHMENT_MAX_BYTES ||
+            nameLength !in 1..Protocol.ATTACHMENT_MAX_NAME_BYTES ||
+            mimeLength !in 3..Protocol.ATTACHMENT_MAX_MIME_BYTES ||
+            Protocol.ATTACHMENT_START_FIXED_BYTES + nameLength + mimeLength != payload.size
+        ) throw MsgCodecException("invalid attachment start metadata")
+        val expectedTotal = ((size + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+        if (total != expectedTotal || total !in 1..Protocol.ATTACHMENT_MAX_CHUNKS) {
+            throw MsgCodecException("attachment chunk count does not match file size")
+        }
+        val nameBytes = ByteArray(nameLength).also { buffer.get(it) }
+        val mimeBytes = ByteArray(mimeLength).also { buffer.get(it) }
+        val name = decodeUtf8Strict(nameBytes, "attachment filename")
+        val mime = decodeAsciiStrict(mimeBytes, "attachment MIME type")
+        if (name.isBlank() || name.any { Character.isISOControl(it) || it == '/' || it == '\\' } ||
+            !isValidAttachmentMime(mime)
+        ) throw MsgCodecException("invalid attachment filename or MIME type")
+        return DecodedAttachmentStart(id, sequence, timestamp, size, total, name, mime, hash)
+    }
+
+    fun encodeAttachmentChunk(fileId: UUID, index: Int, bytes: ByteArray): ByteArray {
+        require(index in 0 until Protocol.ATTACHMENT_MAX_CHUNKS) { "invalid attachment chunk index" }
+        require(bytes.isNotEmpty() && bytes.size <= Protocol.ATTACHMENT_CHUNK_DATA_BYTES) {
+            "attachment chunk size is outside the limit"
+        }
+        val buffer = ByteBuffer.allocate(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + bytes.size)
+            .order(ByteOrder.BIG_ENDIAN)
+        buffer.putLong(fileId.mostSignificantBits)
+        buffer.putLong(fileId.leastSignificantBits)
+        buffer.putInt(index)
+        buffer.put(bytes)
+        return buffer.array()
+    }
+
+    fun decodeAttachmentChunk(payload: ByteArray): DecodedAttachmentChunk {
+        if (payload.size <= Protocol.ATTACHMENT_CHUNK_HEADER_BYTES ||
+            payload.size > Protocol.MSG_CHUNK_PLAINTEXT
+        ) throw MsgCodecException("bad attachment chunk payload size")
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val id = UUID(buffer.long, buffer.long)
+        val index = buffer.int
+        if (index !in 0 until Protocol.ATTACHMENT_MAX_CHUNKS) {
+            throw MsgCodecException("invalid attachment chunk index")
+        }
+        return DecodedAttachmentChunk(
+            id,
+            index,
+            payload.copyOfRange(Protocol.ATTACHMENT_CHUNK_HEADER_BYTES, payload.size),
+        )
+    }
+
+    fun encodeAttachmentEnd(fileId: UUID, totalChunks: Int, fileSize: Long): ByteArray {
+        require(fileSize in 1L..Protocol.ATTACHMENT_MAX_BYTES) { "attachment size is outside the limit" }
+        val expected = ((fileSize + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+        require(totalChunks == expected && totalChunks in 1..Protocol.ATTACHMENT_MAX_CHUNKS) {
+            "attachment chunk count does not match file size"
+        }
+        return ByteBuffer.allocate(Protocol.ATTACHMENT_END_BYTES).order(ByteOrder.BIG_ENDIAN)
+            .putLong(fileId.mostSignificantBits)
+            .putLong(fileId.leastSignificantBits)
+            .putInt(totalChunks)
+            .putLong(fileSize)
+            .array()
+    }
+
+    fun decodeAttachmentEnd(payload: ByteArray): DecodedAttachmentEnd {
+        if (payload.size != Protocol.ATTACHMENT_END_BYTES) {
+            throw MsgCodecException("bad attachment end payload size")
+        }
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val id = UUID(buffer.long, buffer.long)
+        val total = buffer.int
+        val size = buffer.long
+        if (size !in 1L..Protocol.ATTACHMENT_MAX_BYTES) {
+            throw MsgCodecException("attachment end size is outside the limit")
+        }
+        val expected = ((size + Protocol.ATTACHMENT_CHUNK_DATA_BYTES - 1) /
+            Protocol.ATTACHMENT_CHUNK_DATA_BYTES).toInt()
+        if (total != expected || total !in 1..Protocol.ATTACHMENT_MAX_CHUNKS) {
+            throw MsgCodecException("attachment end chunk count mismatch")
+        }
+        return DecodedAttachmentEnd(id, total, size)
+    }
+
+    private fun isValidAttachmentMime(value: String): Boolean {
+        val parts = value.split('/')
+        if (parts.size != 2) return false
+        return parts.all { part ->
+            part.isNotEmpty() && part.all { ch ->
+                ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                    ch in "!#    private fun decodeUtf8Strict(bytes: ByteArray, label: String): String = try {^_.+-"
+            }
+        }
+    }
+
+    private fun decodeUtf8Strict(bytes: ByteArray, label: String): String = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (e: Exception) {
+        throw MsgCodecException("$label is not valid UTF-8")
+    }
+
+    private fun decodeAsciiStrict(bytes: ByteArray, label: String): String {
+        if (bytes.any { (it.toInt() and 0xFF) > 0x7F }) {
+            throw MsgCodecException("$label is not ASCII")
+        }
+        return bytes.toString(Charsets.US_ASCII)
+    }
+
     // ----------------------------------------------------------------- model
+
+    data class DecodedAttachmentStart(
+        val msgId: UUID,
+        val senderSeq: Long,
+        val timestamp: Long,
+        val fileSize: Long,
+        val totalChunks: Int,
+        val displayName: String,
+        val mimeType: String,
+        val sha256: ByteArray,
+    )
+
+    data class DecodedAttachmentChunk(
+        val fileId: UUID,
+        val index: Int,
+        val bytes: ByteArray,
+    )
+
+    data class DecodedAttachmentEnd(
+        val fileId: UUID,
+        val totalChunks: Int,
+        val fileSize: Long,
+    )
 
     data class DecodedText(
         val msgId: UUID,

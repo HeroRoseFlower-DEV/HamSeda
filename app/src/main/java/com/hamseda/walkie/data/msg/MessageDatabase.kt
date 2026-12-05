@@ -15,7 +15,7 @@ import com.hamseda.walkie.data.security.LocalContentCipher
  */
 @Database(
     entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(SecureTextConverter::class)
@@ -65,6 +65,16 @@ abstract class MessageDatabase : RoomDatabase() {
                         "`version` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`id`))",
                 )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentPath` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentName` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentMimeType` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSizeBytes` INTEGER")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSha256` TEXT")
             }
         }
 
@@ -152,7 +162,7 @@ abstract class MessageDatabase : RoomDatabase() {
                     context.applicationContext,
                     MessageDatabase::class.java,
                     "hamseda_messages.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(SECURE_CONTENT_CALLBACK)
                     .build().also { instance = it }
             }

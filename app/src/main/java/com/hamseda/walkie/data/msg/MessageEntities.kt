@@ -42,6 +42,14 @@ data class MessageEntity(
     val replyToMessageId: String? = null,
     @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
     @ColumnInfo(defaultValue = "0") val isStarred: Boolean = false,
+    /** Local app-private path; never transmitted to the peer. */
+    val attachmentPath: String? = null,
+    /** Filename is encrypted at rest by SecureTextConverter. */
+    val attachmentName: SecureText? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSizeBytes: Long? = null,
+    /** Lowercase SHA-256 hex of the exact transferred bytes. */
+    val attachmentSha256: String? = null,
     val state: Int = MessageState.QUEUED,
     /** Local insert time; conversation ordering key. */
     val createdAt: Long = System.currentTimeMillis(),
