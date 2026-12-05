@@ -129,9 +129,16 @@ fun MessagesScreen(
                 )
             }
             if (conversations.isEmpty() && !showNewChat) {
-                TelegramEmptyConversations(dark = dark)
+                TelegramEmptyConversations(
+                    dark = dark,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
                     items(
                         conversations,
                         key = { it.peerId },
@@ -206,8 +213,11 @@ private fun TelegramOfflineBanner(onOpenDiscovery: () -> Unit, dark: Boolean) {
 }
 
 @Composable
-private fun TelegramEmptyConversations(dark: Boolean) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+private fun TelegramEmptyConversations(
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
