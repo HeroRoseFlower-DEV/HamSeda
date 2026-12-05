@@ -28,10 +28,25 @@ object LocalContentCipher {
         val nonce = cipher.iv
             ?: throw IllegalStateException("Android Keystore did not generate an AES-GCM nonce")
         if (nonce.size != NONCE_BYTES) {
+            nonce.fill(0)
             throw IllegalStateException("Android Keystore generated an unexpected AES-GCM nonce length")
         }
-        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        return PREFIX + Base64.encodeToString(nonce + encrypted, Base64.NO_WRAP)
+        val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
+        try {
+            val encrypted = cipher.doFinal(plaintextBytes)
+            val payload = ByteArray(nonce.size + encrypted.size)
+            try {
+                nonce.copyInto(payload)
+                encrypted.copyInto(payload, nonce.size)
+                return PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
+            } finally {
+                payload.fill(0)
+                encrypted.fill(0)
+                nonce.fill(0)
+            }
+        } finally {
+            plaintextBytes.fill(0)
+        }
     }
 
     /**
@@ -51,6 +66,7 @@ object LocalContentCipher {
             throw IllegalStateException("Stored HamSeda content uses the unauthenticated legacy empty marker")
         }
         if (payload.size < NONCE_BYTES + 16) {
+            payload.fill(0)
             throw IllegalStateException("Stored HamSeda content is truncated")
         }
         val nonce = payload.copyOfRange(0, NONCE_BYTES)
@@ -58,9 +74,18 @@ object LocalContentCipher {
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, nonce))
-            cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+            val plaintext = cipher.doFinal(ciphertext)
+            try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(plaintext))
+                    .toString()
+            } finally {
+                plaintext.fill(0)
+            }
         } catch (e: Exception) {
-            throw IllegalStateException("Could not authenticate encrypted HamSeda content", e)
+            throw IllegalStateException("Could not authenticate or decode encrypted HamSeda content", e)
         } finally {
             nonce.fill(0)
             ciphertext.fill(0)
