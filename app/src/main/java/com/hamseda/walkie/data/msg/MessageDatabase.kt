@@ -113,56 +113,76 @@ abstract class MessageDatabase : RoomDatabase() {
                 ).use { cursor ->
                     if (cursor.moveToFirst()) cursor.getInt(0) else 0
                 }
-                if (encryptedVersion >= 1) return
+                if (encryptedVersion >= 2) return
 
                 db.beginTransaction()
                 try {
-                    var lastMessageId = ""
-                    while (true) {
-                        val batch = mutableListOf<Triple<String, String, String>>()
-                        db.query(
-                            "SELECT `id`, `body`, `peerName` FROM `messages` " +
-                                "WHERE `id` > ? ORDER BY `id` LIMIT 64",
-                            arrayOf(lastMessageId),
-                        ).use { cursor ->
-                            while (cursor.moveToNext()) {
-                                batch += Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+                    if (encryptedVersion < 1) {
+                        var lastMessageId = ""
+                        while (true) {
+                            val batch = mutableListOf<Triple<String, String, String>>()
+                            db.query(
+                                "SELECT `id`, `body`, `peerName` FROM `messages` " +
+                                    "WHERE `id` > ? ORDER BY `id` LIMIT 64",
+                                arrayOf(lastMessageId),
+                            ).use { cursor ->
+                                while (cursor.moveToNext()) {
+                                    batch += Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+                                }
                             }
+                            if (batch.isEmpty()) break
+                            batch.forEach { (id, body, name) ->
+                                db.execSQL(
+                                    "UPDATE `messages` SET `body` = ?, `peerName` = ? WHERE `id` = ?",
+                                    arrayOf(LocalContentCipher.encrypt(body), LocalContentCipher.encrypt(name), id),
+                                )
+                            }
+                            lastMessageId = batch.last().first
                         }
-                        if (batch.isEmpty()) break
-                        batch.forEach { (id, body, name) ->
-                            db.execSQL(
-                                "UPDATE `messages` SET `body` = ?, `peerName` = ? WHERE `id` = ?",
-                                arrayOf(LocalContentCipher.encrypt(body), LocalContentCipher.encrypt(name), id),
-                            )
+
+                        var lastFingerprint = ""
+                        while (true) {
+                            val batch = mutableListOf<Pair<String, String>>()
+                            db.query(
+                                "SELECT `fingerprint`, `displayName` FROM `peers` " +
+                                    "WHERE `fingerprint` > ? ORDER BY `fingerprint` LIMIT 64",
+                                arrayOf(lastFingerprint),
+                            ).use { cursor ->
+                                while (cursor.moveToNext()) {
+                                    batch += cursor.getString(0) to cursor.getString(1)
+                                }
+                            }
+                            if (batch.isEmpty()) break
+                            batch.forEach { (fingerprint, name) ->
+                                db.execSQL(
+                                    "UPDATE `peers` SET `displayName` = ? WHERE `fingerprint` = ?",
+                                    arrayOf(LocalContentCipher.encrypt(name), fingerprint),
+                                )
+                            }
+                            lastFingerprint = batch.last().first
                         }
-                        lastMessageId = batch.last().first
                     }
 
-                    var lastFingerprint = ""
-                    while (true) {
-                        val batch = mutableListOf<Pair<String, String>>()
-                        db.query(
-                            "SELECT `fingerprint`, `displayName` FROM `peers` " +
-                                "WHERE `fingerprint` > ? ORDER BY `fingerprint` LIMIT 64",
-                            arrayOf(lastFingerprint),
-                        ).use { cursor ->
-                            while (cursor.moveToNext()) {
-                                batch += cursor.getString(0) to cursor.getString(1)
-                            }
-                        }
-                        if (batch.isEmpty()) break
-                        batch.forEach { (fingerprint, name) ->
+                    if (encryptedVersion < 2) {
+                        // Versions before v2 stored empty SecureText as the bare
+                        // prefix "hsenc1:" without a GCM tag. Upgrade all such
+                        // fields in one transaction before the converter rejects
+                        // that legacy representation.
+                        val authenticatedEmpty = LocalContentCipher.encrypt("")
+                        for (column in listOf("body", "peerName", "attachmentName")) {
                             db.execSQL(
-                                "UPDATE `peers` SET `displayName` = ? WHERE `fingerprint` = ?",
-                                arrayOf(LocalContentCipher.encrypt(name), fingerprint),
+                                "UPDATE `messages` SET `$column` = ? WHERE `$column` = ?",
+                                arrayOf(authenticatedEmpty, "hsenc1:"),
                             )
                         }
-                        lastFingerprint = batch.last().first
+                        db.execSQL(
+                            "UPDATE `peers` SET `displayName` = ? WHERE `displayName` = ?",
+                            arrayOf(authenticatedEmpty, "hsenc1:"),
+                        )
                     }
 
                     db.execSQL(
-                        "INSERT OR REPLACE INTO `content_security` (`id`, `version`) VALUES (1, 1)",
+                        "INSERT OR REPLACE INTO `content_security` (`id`, `version`) VALUES (1, 2)",
                     )
                     db.setTransactionSuccessful()
                 } finally {
