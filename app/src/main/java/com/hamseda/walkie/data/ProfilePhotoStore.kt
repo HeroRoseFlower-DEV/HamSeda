@@ -6,11 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import com.hamseda.walkie.proto.Protocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import android.system.Os
 import java.security.MessageDigest
 
 /**
@@ -52,6 +54,25 @@ class ProfilePhotoStore(private val appContext: Context) {
     private fun peerPhotoTarget(fingerprint: String): File? =
         peerPhotoFileName(fingerprint)?.let { File(peersDir(), it) }
 
+    /**
+     * Writes beside the destination and atomically renames over it. Readers
+     * therefore observe either the previous complete JPEG or the new one,
+     * never a truncated intermediate file.
+     */
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            FileOutputStream(temp, false).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            Os.rename(temp.absolutePath, target.absolutePath)
+        } catch (error: Exception) {
+            temp.delete()
+            throw error
+        }
+    }
+
     fun peerPhotoFile(fingerprint: String): File? =
         peerPhotoTarget(fingerprint)?.takeIf { it.exists() && it.length() > 0 }
 
@@ -63,24 +84,38 @@ class ProfilePhotoStore(private val appContext: Context) {
     suspend fun importOwnPhoto(uri: Uri): File? = withContext(Dispatchers.IO) {
         try {
             val bytes = downscale(uri, MAX_EDGE_PX) ?: return@withContext null
-            val out = File(profileDir(), "own.jpg")
-            // Under the shared lock (round-7 L7): a session-up read of
-            // own.jpg (sendProfile) must never observe a half-written
-            // file — the advertised hash is computed over the read
-            // bytes, so torn bytes would verify and stick.
-            synchronized(FILE_LOCK) {
-                FileOutputStream(out).use { it.write(bytes) }
+            try {
+                val out = File(profileDir(), "own.jpg")
+                // Under the shared lock (round-7 L7): a session-up read of
+                // own.jpg (sendProfile) must never observe a half-written
+                // file — the advertised hash is computed over the read
+                // bytes, so torn bytes would verify and stick.
+                synchronized(FILE_LOCK) {
+                    writeAtomically(out, bytes)
+                }
+                out
+            } finally {
+                bytes.fill(0)
             }
-            out
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.w(TAG, "importOwnPhoto failed", e)
             null
         }
     }
 
-    suspend fun removeOwnPhoto(): Unit = withContext(Dispatchers.IO) {
+    suspend fun removeOwnPhoto(): Boolean = withContext(Dispatchers.IO) {
         synchronized(FILE_LOCK) {
-            runCatching { File(profileDir(), "own.jpg").delete() }
+            val file = File(profileDir(), "own.jpg")
+            try {
+                !file.exists() || file.delete()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "removeOwnPhoto failed", error)
+                false
+            }
         }
     }
 
@@ -90,7 +125,12 @@ class ProfilePhotoStore(private val appContext: Context) {
      * (round-7 L7). Returns null when no photo is set.
      */
     fun readOwnPhotoBytes(): ByteArray? = synchronized(FILE_LOCK) {
-        ownPhotoFile()?.readBytes()
+        try {
+            ownPhotoFile()?.readBytes()
+        } catch (e: Exception) {
+            Log.w(TAG, "readOwnPhotoBytes failed", e)
+            null
+        }
     }
 
     /**
@@ -106,12 +146,16 @@ class ProfilePhotoStore(private val appContext: Context) {
                 try {
                     val out = peerPhotoTarget(fingerprint) ?: return@withContext null
                     val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
-                    if (!actual.contentEquals(expectedHash)) {
+                    val matches = MessageDigest.isEqual(actual, expectedHash)
+                    actual.fill(0)
+                    if (!matches) {
                         Log.w(TAG, "peer photo hash mismatch; discarding")
                         return@withContext null
                     }
-                    FileOutputStream(out).use { it.write(bytes) }
+                    writeAtomically(out, bytes)
                     out
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     Log.w(TAG, "savePeerPhoto failed", e)
                     null
@@ -141,9 +185,18 @@ class ProfilePhotoStore(private val appContext: Context) {
             synchronized(FILE_LOCK) {
                 try {
                     if (!file.isFile) return@withContext false
-                    val actual = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-                    if (!actual.contentEquals(expectedHash)) return@withContext false
+                    val fileBytes = file.readBytes()
+                    val actual = try {
+                        MessageDigest.getInstance("SHA-256").digest(fileBytes)
+                    } finally {
+                        fileBytes.fill(0)
+                    }
+                    val matches = MessageDigest.isEqual(actual, expectedHash)
+                    actual.fill(0)
+                    if (!matches) return@withContext false
                     file.delete()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     Log.w(TAG, "deleteIfHashMatches failed", e)
                     false
@@ -184,18 +237,26 @@ class ProfilePhotoStore(private val appContext: Context) {
                 true,
             ).also { if (it != bmp) bmp.recycle() }
         } else bmp
-        val out = ByteArrayOutputStream()
-        var quality = JPEG_QUALITY
-        while (true) {
-            out.reset()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
-                break
+        try {
+            val out = ByteArrayOutputStream()
+            var quality = JPEG_QUALITY
+            while (true) {
+                out.reset()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    Log.w(TAG, "Bitmap compression failed")
+                    return null
+                }
+                if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
+                    break
+                }
+                quality = (quality - 15).coerceAtLeast(MIN_JPEG_QUALITY)
             }
-            quality = (quality - 15).coerceAtLeast(MIN_JPEG_QUALITY)
+            return out.toByteArray().takeIf { it.size <= Protocol.PROFILE_PHOTO_MAX_BYTES }
+        } finally {
+            // Recycle both the original and the scaled bitmap (they may be
+            // the same instance) even when compression throws.
+            if (!scaled.isRecycled) scaled.recycle()
         }
-        if (scaled != bmp) scaled.recycle()
-        return out.toByteArray().takeIf { it.size <= Protocol.PROFILE_PHOTO_MAX_BYTES }
     }
 
     companion object {

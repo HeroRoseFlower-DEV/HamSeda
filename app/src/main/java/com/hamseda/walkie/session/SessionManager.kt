@@ -99,8 +99,8 @@ class SessionManager(
 
     /**
      * Sink for authenticated offline-messaging frames
-     * (MSG / MSG_ACK / MSG_READ / TYPING / CHUNK / MSG_HELLO / PROFILE /
-     * PROFILE_PHOTO). The plaintext is a fresh copy; the session wipes its
+     * (text, reactions, profiles, profile photos, and attachment transfer
+     * frames). The plaintext is a fresh copy; the session wipes its
      * own buffer afterwards.
      */
     fun interface MessagingFrameListener {
@@ -2177,7 +2177,9 @@ class SessionManager(
                 // buffer is wiped in the finally block below.
                 MessageType.MSG, MessageType.MSG_ACK, MessageType.MSG_READ,
                 MessageType.TYPING, MessageType.CHUNK, MessageType.MSG_HELLO,
-                MessageType.PROFILE, MessageType.PROFILE_PHOTO ->
+                MessageType.PROFILE, MessageType.PROFILE_PHOTO, MessageType.REACTION,
+                MessageType.ATTACHMENT_START, MessageType.ATTACHMENT_CHUNK,
+                MessageType.ATTACHMENT_END ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
                     endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)
@@ -2255,13 +2257,16 @@ class SessionManager(
             // Offline messaging frames: bounds-checked here; deeper codec
             // validation happens in MessagingEngine after authentication.
             MessageType.MSG ->
-                if (plaintext.size in 33..(32 + Protocol.MSG_CHUNK_PLAINTEXT)) null
+                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
                 if (plaintext.size in
                     (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..
                     (Protocol.MSG_CHUNK_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid CHUNK payload length"
+            MessageType.REACTION ->
+                if (plaintext.size in Protocol.REACTION_MIN_PAYLOAD_BYTES..Protocol.REACTION_MAX_PAYLOAD_BYTES) null
+                else "invalid REACTION payload length"
             MessageType.MSG_ACK, MessageType.MSG_READ ->
                 if (plaintext.size == 16) null else "invalid messaging id payload length"
             MessageType.TYPING ->
@@ -2278,6 +2283,22 @@ class SessionManager(
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid PROFILE_PHOTO payload length"
+            // Attachment frames are authenticated before this validation but
+            // must pass basic geometry checks before replay/liveness state moves.
+            // Full field, digest, filename and sequence validation stays in MessagingCodec.
+            MessageType.ATTACHMENT_START ->
+                if (plaintext.size in
+                    (Protocol.ATTACHMENT_START_FIXED_BYTES + 4)..
+                    (Protocol.ATTACHMENT_START_FIXED_BYTES +
+                        Protocol.ATTACHMENT_MAX_NAME_BYTES + Protocol.ATTACHMENT_MAX_MIME_BYTES)
+                ) null else "invalid ATTACHMENT_START payload length"
+            MessageType.ATTACHMENT_CHUNK ->
+                if (plaintext.size in
+                    (Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
+                ) null else "invalid ATTACHMENT_CHUNK payload length"
+            MessageType.ATTACHMENT_END ->
+                if (plaintext.size == Protocol.ATTACHMENT_END_BYTES) null
+                else "invalid ATTACHMENT_END payload length"
             MessageType.KEY_CONFIRM ->
                 if (plaintext.size == 33) null else "invalid KEY_CONFIRM payload length"
             MessageType.DISCONNECT -> {

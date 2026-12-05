@@ -51,6 +51,14 @@ class TransportStateMachineTest {
     }
 
     @Test
+    fun acceptedSocketCannotBeBlessedByTheGenerationCreatedAfterStop() {
+        // The acceptor captures generation 12 when its server starts.
+        // Stop increments the shared counter before onSocketReady runs.
+        assertFalse(isCurrentConnectionGeneration(12L, 13L))
+        assertTrue(isCurrentConnectionGeneration(13L, 13L))
+    }
+
+    @Test
     fun replacedSocketAfterReconnect_rejectsOldFrames() {
         // Simulates: reconnect created a new socket at the same generation
         // counter value (counter reset); old socket's frames must not leak in.

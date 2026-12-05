@@ -1,6 +1,14 @@
 package com.hamseda.walkie.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +23,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
@@ -28,8 +37,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -41,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,8 +64,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.FileProvider
+import com.hamseda.walkie.BuildConfig
 import com.hamseda.walkie.R
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.messaging.MessagingEngine
@@ -74,6 +97,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * One chat thread, faithful to Telegram's Android UI (reverse-engineered
@@ -82,6 +108,7 @@ import java.util.Locale
  * in-bubble time + vector ticks, 14sp date pills, exact color tokens.
  * Fully RTL, dark-mode aware.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     deps: VmDeps,
@@ -113,6 +140,9 @@ fun ChatScreen(
     val messages by vm.messages.collectAsStateWithLifecycle()
     val peerTyping by vm.peerTyping.collectAsStateWithLifecycle()
     val online by vm.online.collectAsStateWithLifecycle()
+    val attachmentSending by vm.attachmentSending.collectAsStateWithLifecycle()
+    val attachmentSendFailed by vm.attachmentSendFailed.collectAsStateWithLifecycle()
+    val sendUiState by vm.sendUiState.collectAsStateWithLifecycle()
     val peerProfile by vm.peerProfile.collectAsStateWithLifecycle()
     val peerName by vm.peerName.collectAsStateWithLifecycle()
     // `dark` is the RESOLVED theme (user's ThemeMode override applied by
@@ -120,6 +150,30 @@ fun ChatScreen(
     // Dark choice on a light-system phone (or vice versa) must theme this
     // screen like every other.
     val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
+    )
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    val replyMessage = messages.firstOrNull { it.id == replyToId }
+    val visibleMessages = remember(messages, searchQuery) {
+        if (searchQuery.isBlank()) messages
+        else messages.filter {
+            it.body.contains(searchQuery, ignoreCase = true) ||
+                it.attachmentName.orEmpty().contains(searchQuery, ignoreCase = true)
+        }
+    }
+    // A changed query should show its newest matching message first, not keep
+    // the previous search's scroll offset (which could leave a short result
+    // set looking blank near its end).
+    LaunchedEffect(searchQuery) {
+        listState.scrollToItem(0)
+    }
 
     val displayName = peerProfile?.displayName?.takeIf { it.isNotEmpty() } ?: peerName
 
@@ -152,6 +206,10 @@ fun ChatScreen(
                 onBack = onBack,
                 dark = dark,
                 backgroundColor = headerBg,
+                onSearch = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) searchQuery = ""
+                },
             )
         },
         containerColor = chatBg,
@@ -185,11 +243,37 @@ fun ChatScreen(
             if (!online) {
                 TelegramOfflineStrip(dark = dark)
             }
+            if (searchOpen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.msg_search_hint)) },
+                        shape = RoundedCornerShape(22.dp),
+                    )
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_clear_search))
+                    }
+                }
+                if (searchQuery.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.msg_search_results, visibleMessages.size),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
             val todayLabel = stringResource(R.string.msg_today)
             val yesterdayLabel = stringResource(R.string.msg_yesterday)
-            val chatItems = remember(messages, todayLabel, yesterdayLabel, locale) {
-                withDateDividers(messages, todayLabel, yesterdayLabel, locale)
+            val chatItems = remember(visibleMessages, todayLabel, yesterdayLabel, locale) {
+                withDateDividers(visibleMessages, todayLabel, yesterdayLabel, locale)
             }
             // Wallpaper behind the message list, like Telegram's patterned chat
             // background (original doodles drawn in ChatWallpaper — no
@@ -200,14 +284,39 @@ fun ChatScreen(
                     .fillMaxWidth(),
             ) {
                 ChatWallpaper(dark = dark, modifier = Modifier.matchParentSize())
-                LazyColumn(
-                    state = listState,
-                    reverseLayout = true,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                ) {
-                    items(
-                        chatItems,
+                if (searchQuery.isNotBlank() && visibleMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.msg_search_no_results),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else if (messages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.msg_chat_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    ) {
+                        items(
+                            chatItems,
                         key = { it.key },
                         contentType = { item ->
                             if (item is ChatItem.Divider) "date-divider" else "message"
@@ -257,28 +366,209 @@ fun ChatScreen(
                                                 .absolutePadding(right = 12.dp, bottom = 2.dp),
                                         )
                                     }
-                                    TelegramBubble(
-                                        body = msg.body,
-                                        isFromMe = msg.isFromMe,
-                                        time = time,
-                                        state = msg.state,
-                                        isFirstInGroup = item.isFirstInGroup,
-                                        isLastInGroup = item.isLastInGroup,
-                                        dark = dark,
-                                    )
+                                    if (msg.isPinned || msg.isStarred) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                if (msg.isPinned) stringResource(R.string.msg_pinned) else null,
+                                                if (msg.isStarred) stringResource(R.string.msg_starred) else null,
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    msg.replyToMessageId?.let { replyId ->
+                                        val quoted = messages.firstOrNull { it.id == replyId }
+                                        Surface(
+                                            color = if (dark) TelegramColors.DatePillBgDark else Color(0xFFEAF1F2),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = quoted?.body?.take(100) ?: stringResource(R.string.msg_reply_unavailable),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                    Box {
+                                        Column(
+                                            modifier = Modifier.combinedClickable(
+                                                onClick = {
+                                                    if (msg.attachmentPath != null) {
+                                                        openChatAttachment(context, msg)
+                                                    }
+                                                    if (menuMessageId != null) menuMessageId = null
+                                                },
+                                                onLongClick = { menuMessageId = msg.id },
+                                            ),
+                                        ) {
+                                            if (msg.attachmentMimeType?.startsWith("image/") == true) {
+                                                AttachmentImagePreview(
+                                                    path = msg.attachmentPath,
+                                                    modifier = Modifier.padding(bottom = 4.dp),
+                                                )
+                                            }
+                                            val bubbleText = msg.attachmentName?.let { name ->
+                                                stringResource(
+                                                    R.string.msg_attachment_label,
+                                                    name,
+                                                    formatAttachmentSize(msg.attachmentSizeBytes ?: 0L),
+                                                )
+                                            } ?: msg.body
+                                            TelegramBubble(
+                                                body = bubbleText,
+                                                isFromMe = msg.isFromMe,
+                                                time = time,
+                                                state = msg.state,
+                                                isFirstInGroup = item.isFirstInGroup,
+                                                isLastInGroup = item.isLastInGroup,
+                                                dark = dark,
+                                            )
+                                            if (msg.reactions.isNotEmpty()) {
+                                                Row(
+                                                    modifier = Modifier.padding(start = 4.dp, top = 3.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    msg.reactions.forEach { reaction ->
+                                                        Surface(
+                                                            color = if (reaction.fromMe) MaterialTheme.colorScheme.primaryContainer
+                                                            else MaterialTheme.colorScheme.surfaceVariant,
+                                                            shape = RoundedCornerShape(14.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = reaction.emoji,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                                fontSize = 14.sp,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuMessageId == msg.id,
+                                            onDismissRequest = { menuMessageId = null },
+                                        ) {
+                                            if (msg.attachmentPath != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.msg_open_attachment)) },
+                                                    onClick = {
+                                                        openChatAttachment(context, msg)
+                                                        menuMessageId = null
+                                                    },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_reply)) },
+                                                onClick = { replyToId = msg.id; menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_copy)) },
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(msg.attachmentName ?: msg.body))
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("👍  ❤️  😂  🔥") },
+                                                onClick = {
+                                                    val current = msg.reactions.firstOrNull { it.fromMe }?.emoji
+                                                    val next = when (current) {
+                                                        "👍" -> "❤️"
+                                                        "❤️" -> "😂"
+                                                        "😂" -> "🔥"
+                                                        "🔥" -> null
+                                                        else -> "👍"
+                                                    }
+                                                    vm.setReaction(msg.id, next)
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (msg.isPinned) stringResource(R.string.msg_action_unpin) else stringResource(R.string.msg_action_pin)) },
+                                                onClick = { vm.setPinned(msg.id, !msg.isPinned); menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (msg.isStarred) stringResource(R.string.msg_action_unstar) else stringResource(R.string.msg_action_star)) },
+                                                onClick = { vm.setStarred(msg.id, !msg.isStarred); menuMessageId = null },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.msg_action_delete_local), color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    vm.deleteMessageLocally(msg.id)
+                                                    if (replyToId == msg.id) replyToId = null
+                                                    menuMessageId = null
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             // Telegram-like grouping gaps: tight inside a run.
                             Spacer(Modifier.size(if (item.isLastInGroup) 8.dp else 2.dp))
                         }
+                        }
                     }
                 }
                 }
             }
+            if (replyMessage != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(if (dark) TelegramColors.InputBarDark else Color.White)
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.msg_replying_to), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(replyMessage.body, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { replyToId = null }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_cancel))
+                    }
+                }
+            }
+            if (attachmentSending || attachmentSendFailed) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (dark) TelegramColors.InputBarDark else Color.White)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (attachmentSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.msg_attachment_sending),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.msg_attachment_send_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
             TelegramInput(
                 peerId = peerId,
-                onSend = { vm.send(it); vm.onTyping(false) },
+                sendState = sendUiState,
+                onSend = { text -> vm.send(text, replyToId) },
+                onSendSucceeded = {
+                    replyToId = null
+                    vm.onTyping(false)
+                },
                 onTyping = { vm.onTyping(it) },
+                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                attachmentBusy = attachmentSending,
                 dark = dark,
             )
             // The screen's single bottom inset, resolved in the LAYOUT
@@ -291,6 +581,65 @@ fun ChatScreen(
                 ),
             )
         }
+    }
+}
+
+
+@Composable
+private fun AttachmentImagePreview(path: String?, modifier: Modifier = Modifier) {
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null,
+        key1 = path,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val file = path?.let { File(it) }?.takeIf { it.isFile } ?: return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )?.asImageBitmap()
+        }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap!!,
+            contentDescription = stringResource(R.string.msg_image_attachment),
+            contentScale = ContentScale.Crop,
+            modifier = modifier.sizeIn(maxWidth = 210.dp, maxHeight = 180.dp),
+        )
+    }
+}
+
+private fun formatAttachmentSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private fun openChatAttachment(context: Context, message: MessagingEngine.MessageView) {
+    val path = message.attachmentPath ?: return
+    runCatching {
+        val root = File(context.filesDir, "attachments").canonicalFile
+        val file = File(path).canonicalFile
+        require(file.isFile && file.path.startsWith(root.path + File.separator))
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${BuildConfig.APPLICATION_ID}.files",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, message.attachmentMimeType ?: "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, message.attachmentName ?: context.getString(R.string.msg_open_attachment)),
+        )
+    }.onFailure {
+        android.util.Log.w("ChatScreen", "could not open attachment", it)
     }
 }
 
@@ -319,6 +668,7 @@ private fun TelegramChatHeader(
     onBack: () -> Unit,
     dark: Boolean,
     backgroundColor: Color,
+    onSearch: () -> Unit,
 ) {
     Surface(
         color = backgroundColor,
@@ -359,6 +709,9 @@ private fun TelegramChatHeader(
                     },
                     maxLines = 1,
                 )
+            }
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.msg_search))
             }
         }
     }
@@ -504,8 +857,12 @@ private fun DateDivider(label: String, dark: Boolean) {
 @Composable
 private fun TelegramInput(
     peerId: String,
-    onSend: (String) -> Unit,
+    sendState: com.hamseda.walkie.ui.vm.ChatSendUiState,
+    onSend: (String) -> Long?,
+    onSendSucceeded: () -> Unit,
     onTyping: (Boolean) -> Unit,
+    onAttach: () -> Unit,
+    attachmentBusy: Boolean,
     dark: Boolean,
 ) {
     // rememberSaveable: rotating the phone must not discard the typed draft.
@@ -514,13 +871,40 @@ private fun TelegramInput(
     // and one Send tap away from going to the wrong person. (MainActivity
     // also keys the whole ChatScreen by peer; this is the second lock.)
     var text by rememberSaveable(key = "chatDraft/$peerId") { mutableStateOf("") }
+    var pendingSendId by rememberSaveable(key = "chatPendingSend/$peerId") {
+        mutableStateOf<Long?>(null)
+    }
+    var sendFailed by rememberSaveable(key = "chatSendFailed/$peerId") { mutableStateOf(false) }
+
+    // The pending id is saveable while ChatViewModel keeps the operation
+    // alive across configuration changes. If Android recreates the process,
+    // a fresh ViewModel has requestId=0; clear only the stale pending marker
+    // and leave the user's draft intact for an explicit retry.
+    LaunchedEffect(sendState) {
+        val pending = pendingSendId ?: return@LaunchedEffect
+        when {
+            sendState.requestId == 0L -> pendingSendId = null
+            sendState.requestId == pending && !sendState.isSending && sendState.succeeded -> {
+                text = ""
+                pendingSendId = null
+                sendFailed = false
+                onSendSucceeded()
+            }
+            sendState.requestId == pending && !sendState.isSending && sendState.failed -> {
+                pendingSendId = null
+                sendFailed = true
+            }
+        }
+    }
 
     fun submit() {
         val t = text.trim()
-        if (t.isEmpty()) return
-        onSend(t)
-        text = ""
+        if (t.isEmpty() || sendState.isSending || pendingSendId != null) return
+        sendFailed = false
+        pendingSendId = onSend(t)
     }
+
+    val isSending = sendState.isSending || pendingSendId != null
 
     val barBg = if (dark) TelegramColors.InputBarDark else TelegramColors.InputBarLight
 
@@ -535,10 +919,22 @@ private fun TelegramInput(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            IconButton(
+                onClick = onAttach,
+                enabled = !attachmentBusy && !isSending,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    Icons.Default.AttachFile,
+                    contentDescription = stringResource(R.string.msg_attach),
+                    tint = if (dark) TelegramColors.InputTextDark else TelegramColors.InputTextLight,
+                )
+            }
             TextField(
                 value = text,
                 onValueChange = {
                     text = it
+                    sendFailed = false
                     onTyping(it.isNotBlank())
                 },
                 placeholder = {
@@ -550,6 +946,16 @@ private fun TelegramInput(
                     )
                 },
                 modifier = Modifier.weight(1f),
+                enabled = !isSending,
+                isError = sendFailed,
+                supportingText = {
+                    if (sendFailed) {
+                        Text(
+                            text = stringResource(R.string.msg_send_failed),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
@@ -571,7 +977,7 @@ private fun TelegramInput(
             Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = { submit() },
-                enabled = text.isNotBlank(),
+                enabled = text.isNotBlank() && !isSending,
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
@@ -581,11 +987,19 @@ private fun TelegramInput(
                         else TelegramColors.DatePillBgLight).copy(alpha = 0.5f),
                     ),
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = stringResource(R.string.msg_send),
-                    tint = Color.White,
-                )
+                if (isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                    )
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.msg_send),
+                        tint = Color.White,
+                    )
+                }
             }
         }
     }

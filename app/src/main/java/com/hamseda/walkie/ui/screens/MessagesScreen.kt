@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -129,9 +130,16 @@ fun MessagesScreen(
                 )
             }
             if (conversations.isEmpty() && !showNewChat) {
-                TelegramEmptyConversations(dark = dark)
+                TelegramEmptyConversations(
+                    dark = dark,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
                     items(
                         conversations,
                         key = { it.peerId },
@@ -192,7 +200,7 @@ private fun TelegramOfflineBanner(onOpenDiscovery: () -> Unit, dark: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenDiscovery)
+            .clickable(role = Role.Button, onClick = onOpenDiscovery)
             .background(if (dark) TelegramColors.DatePillBgDark else TelegramColors.DatePillBgLight)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
@@ -206,8 +214,11 @@ private fun TelegramOfflineBanner(onOpenDiscovery: () -> Unit, dark: Boolean) {
 }
 
 @Composable
-private fun TelegramEmptyConversations(dark: Boolean) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+private fun TelegramEmptyConversations(
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -261,7 +272,7 @@ private fun TelegramNewChatCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .background(TelegramColors.SendButton.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

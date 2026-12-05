@@ -1,5 +1,6 @@
 package com.hamseda.walkie.data.msg
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -32,12 +33,23 @@ data class MessageEntity(
     @PrimaryKey val id: String,
     val peerId: String,
     /** Display name captured at insert time (denormalized for offline list rendering). */
-    val peerName: String = "",
+    val peerName: SecureText = SecureText(""),
     val isFromMe: Boolean,
     val senderSeq: Long,
-    val body: String,
+    val body: SecureText,
     /** Sender wall-clock millis; display only — ordering uses senderSeq. */
     val timestamp: Long,
+    val replyToMessageId: String? = null,
+    @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isStarred: Boolean = false,
+    /** Local app-private path; never transmitted to the peer. */
+    val attachmentPath: String? = null,
+    /** Filename is encrypted at rest by SecureTextConverter. */
+    val attachmentName: SecureText? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSizeBytes: Long? = null,
+    /** Lowercase SHA-256 hex of the exact transferred bytes. */
+    val attachmentSha256: String? = null,
     val state: Int = MessageState.QUEUED,
     /** Local insert time; conversation ordering key. */
     val createdAt: Long = System.currentTimeMillis(),
@@ -78,6 +90,38 @@ data class InboxEntity(
     val seenAt: Long = System.currentTimeMillis(),
 )
 
+
+/**
+ * One reaction per participant per message. Empty emoji is a persisted
+ * tombstone so clears made offline can be replayed after reconnection.
+ */
+@Entity(
+    tableName = "message_reactions",
+    primaryKeys = ["messageId", "reactorId"],
+    indices = [Index("peerId"), Index("messageId")],
+    foreignKeys = [
+        ForeignKey(
+            entity = MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["messageId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class MessageReactionEntity(
+    val peerId: String,
+    val messageId: String,
+    /** "self" for this device, otherwise the verified peer identity. */
+    val reactorId: String,
+    /** Empty string means the participant explicitly cleared their reaction. */
+    val emoji: String,
+    val updatedAt: Long,
+) {
+    companion object {
+        const val LOCAL_REACTOR_ID = "self"
+    }
+}
+
 /**
  * Known peers, keyed by identity fingerprint (TOFU). The display name and
  * photo arrive over the sealed control channel via PROFILE frames; the
@@ -88,7 +132,7 @@ data class InboxEntity(
 @Entity(tableName = "peers")
 data class PeerEntity(
     @PrimaryKey val fingerprint: String,
-    val displayName: String = "",
+    val displayName: SecureText = SecureText(""),
     val photoHash: ByteArray = ByteArray(0),
     val photoPath: String? = null,
     val lastSeen: Long = System.currentTimeMillis(),
@@ -110,3 +154,25 @@ data class PeerEntity(
         return r
     }
 }
+
+
+/**
+ * Per-peer outgoing sequence high-water mark. It deliberately has no foreign
+ * key to messages: local message deletion must never make a senderSeq reusable.
+ */
+@Entity(tableName = "peer_sequences")
+data class PeerSequenceEntity(
+    @PrimaryKey val peerId: String,
+    val lastOwnSeq: Long,
+)
+
+/**
+ * Records the local at-rest encryption migration:
+ * 1 = legacy text encrypted; 2 = empty values also use authenticated AES-GCM.
+ * The singleton row advances only after each migration transaction completes.
+ */
+@Entity(tableName = "content_security")
+data class ContentSecurityEntity(
+    @PrimaryKey val id: Int = 1,
+    val version: Int = 2,
+)

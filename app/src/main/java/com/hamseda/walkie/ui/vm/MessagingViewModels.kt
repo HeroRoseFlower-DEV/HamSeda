@@ -6,14 +6,24 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.messaging.MessagingEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** UI-facing result for one text-composer submission. */
+data class ChatSendUiState(
+    val requestId: Long = 0L,
+    val isSending: Boolean = false,
+    val succeeded: Boolean = false,
+    val failed: Boolean = false,
+)
 
 /** Conversations list: recency-ordered threads with unread badges. */
 class MessagesViewModel(deps: VmDeps) : ViewModel() {
@@ -42,6 +52,11 @@ class ChatViewModel(
     val peerTyping: StateFlow<Boolean> = engine.peerTyping
     val online: StateFlow<Boolean> = engine.online
 
+    private val _attachmentSending = MutableStateFlow(false)
+    val attachmentSending: StateFlow<Boolean> = _attachmentSending.asStateFlow()
+    private val _attachmentSendFailed = MutableStateFlow(false)
+    val attachmentSendFailed: StateFlow<Boolean> = _attachmentSendFailed.asStateFlow()
+
     /** Peer display name from the latest conversation snapshot. */
     val peerName: StateFlow<String> =
         engine.conversations
@@ -65,12 +80,90 @@ class ChatViewModel(
         viewModelScope.launch { engine.markReadVisible(peerId) }
     }
 
-    fun send(text: String) {
+    private fun launchMessageAction(
+        operation: String,
+        action: suspend () -> Unit,
+    ) {
         viewModelScope.launch {
-            runCatching { engine.sendText(peerId, text) }
-                .onFailure { android.util.Log.w("ChatViewModel", "send failed", it) }
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "$operation failed", error)
+            }
         }
     }
+
+    private var nextSendRequestId = 0L
+    private val _sendUiState = MutableStateFlow(ChatSendUiState())
+    val sendUiState: StateFlow<ChatSendUiState> = _sendUiState.asStateFlow()
+
+    /**
+     * Starts one send and returns its request id. The ViewModel owns the
+     * in-flight state, so rotation cannot re-enable the composer while the
+     * same database transaction is still running.
+     */
+    fun send(text: String, replyToMessageId: String? = null): Long {
+        // A second tap can arrive before Compose has recomposed the disabled
+        // button. Return the active request id so the composer still receives
+        // its eventual completion and clears (or preserves) the draft once.
+        if (_sendUiState.value.isSending) return _sendUiState.value.requestId
+        val requestId = ++nextSendRequestId
+        _sendUiState.value = ChatSendUiState(requestId = requestId, isSending = true)
+        viewModelScope.launch {
+            try {
+                engine.sendText(peerId, text, replyToMessageId)
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    succeeded = true,
+                )
+            } catch (cancelled: CancellationException) {
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    failed = true,
+                )
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "send failed", error)
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    failed = true,
+                )
+            }
+        }
+        return requestId
+    }
+
+    fun sendAttachment(uri: Uri) {
+        if (_attachmentSending.value) return
+        viewModelScope.launch {
+            _attachmentSending.value = true
+            _attachmentSendFailed.value = false
+            try {
+                engine.sendAttachment(peerId, uri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "attachment send failed", error)
+                _attachmentSendFailed.value = true
+            } finally {
+                _attachmentSending.value = false
+            }
+        }
+    }
+
+    fun setPinned(messageId: String, pinned: Boolean) =
+        launchMessageAction("pin update") { engine.setPinned(peerId, messageId, pinned) }
+
+    fun setStarred(messageId: String, starred: Boolean) =
+        launchMessageAction("star update") { engine.setStarred(peerId, messageId, starred) }
+
+    fun deleteMessageLocally(messageId: String) =
+        launchMessageAction("local message delete") { engine.deleteMessageLocally(peerId, messageId) }
+
+    fun setReaction(messageId: String, emoji: String?) =
+        launchMessageAction("reaction update") { engine.setReaction(peerId, messageId, emoji) }
 
     fun onTyping(typing: Boolean) = engine.setTyping(typing)
 
@@ -120,28 +213,89 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     private val _photoTick = MutableStateFlow(0L)
+    val photoRevision: StateFlow<Long> = _photoTick.asStateFlow()
     val photoPath: StateFlow<String?> =
         _photoTick.map { photoStore.ownPhotoFile()?.absolutePath }
             .flowOn(Dispatchers.IO) // disk stat off the main thread
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val _savingName = MutableStateFlow(false)
+    val savingName: StateFlow<Boolean> = _savingName.asStateFlow()
+    private val _nameSaveFailed = MutableStateFlow(false)
+    val nameSaveFailed: StateFlow<Boolean> = _nameSaveFailed.asStateFlow()
+    private val _nameSavedTick = MutableStateFlow(0L)
+    val nameSavedTick: StateFlow<Long> = _nameSavedTick.asStateFlow()
+
+    fun clearNameSaveError() {
+        _nameSaveFailed.value = false
+    }
+
+    private val _photoBusy = MutableStateFlow(false)
+    val photoBusy: StateFlow<Boolean> = _photoBusy.asStateFlow()
+    private val _photoActionFailed = MutableStateFlow(false)
+    val photoActionFailed: StateFlow<Boolean> = _photoActionFailed.asStateFlow()
+
     fun setName(name: String) {
+        if (_savingName.value) return
         viewModelScope.launch {
-            runCatching { deps.settings.setProfileName(name) }
+            _savingName.value = true
+            _nameSaveFailed.value = false
+            try {
+                deps.settings.setProfileName(name)
+                _nameSavedTick.value += 1L
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile name save failed", error)
+                _nameSaveFailed.value = true
+            } finally {
+                _savingName.value = false
+            }
         }
     }
 
     fun setPhoto(uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            photoStore.importOwnPhoto(uri)
-            _photoTick.value = System.currentTimeMillis()
+        if (_photoBusy.value) return
+        viewModelScope.launch {
+            _photoBusy.value = true
+            _photoActionFailed.value = false
+            try {
+                val file = photoStore.importOwnPhoto(uri)
+                if (file != null) {
+                    _photoTick.value = System.currentTimeMillis()
+                } else {
+                    _photoActionFailed.value = true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile photo import failed", error)
+                _photoActionFailed.value = true
+            } finally {
+                _photoBusy.value = false
+            }
         }
     }
 
     fun removePhoto() {
-        viewModelScope.launch(Dispatchers.IO) {
-            photoStore.removeOwnPhoto()
-            _photoTick.value = System.currentTimeMillis()
+        if (_photoBusy.value) return
+        viewModelScope.launch {
+            _photoBusy.value = true
+            _photoActionFailed.value = false
+            try {
+                if (photoStore.removeOwnPhoto()) {
+                    _photoTick.value = System.currentTimeMillis()
+                } else {
+                    _photoActionFailed.value = true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile photo removal failed", error)
+                _photoActionFailed.value = true
+            } finally {
+                _photoBusy.value = false
+            }
         }
     }
 }

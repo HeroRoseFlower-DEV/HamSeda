@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +35,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -73,7 +73,6 @@ fun PairingScreen(
     val peerFingerprint by vm.peerIdentityFingerprint.collectAsStateWithLifecycle()
     val peerTrusted by vm.peerIdentityTrusted.collectAsStateWithLifecycle()
     val phase by deps.manager.phase.collectAsStateWithLifecycle()
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
 
     // Hide the one-time authentication string from screenshots and task snapshots.
     val context = LocalContext.current
@@ -123,38 +122,48 @@ fun PairingScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            ) {
-                Text(
-                    text = sasCode?.chunked(3)?.joinToString(" ")?.toFaDigits()
-                        ?: stringResource(R.string.pairing_code_placeholder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = if (screenWidthDp < 360) 12.dp else 20.dp,
-                            vertical = 20.dp,
-                        ),
-                    fontSize = when {
-                        screenWidthDp < 360 -> 32.sp
-                        screenWidthDp < 400 -> 38.sp
-                        else -> 44.sp
-                    },
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = when {
-                        screenWidthDp < 360 -> 2.sp
-                        screenWidthDp < 400 -> 4.sp
-                        else -> 6.sp
-                    },
-                    maxLines = 2,
-                    softWrap = true,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    textAlign = TextAlign.Center,
-                )
+            // Base the one-time code typography on the actual available
+            // pane width. screenWidthDp can be wider than a split-screen or
+            // resizable window and previously caused the code card to clip.
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val availableWidth = maxWidth
+                val codeSize = when {
+                    availableWidth < 320.dp -> 28.sp
+                    availableWidth < 360.dp -> 32.sp
+                    availableWidth < 400.dp -> 38.sp
+                    else -> 44.sp
+                }
+                val codeSpacing = when {
+                    availableWidth < 360.dp -> 2.sp
+                    availableWidth < 400.dp -> 4.sp
+                    else -> 6.sp
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                ) {
+                    Text(
+                        text = sasCode?.chunked(3)?.joinToString(" ")?.toFaDigits()
+                            ?: stringResource(R.string.pairing_code_placeholder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (availableWidth < 360.dp) 12.dp else 20.dp,
+                                vertical = 20.dp,
+                            ),
+                        fontSize = codeSize,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = codeSpacing,
+                        maxLines = 2,
+                        softWrap = true,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
             Spacer(Modifier.height(16.dp))
             // Long-term peer identity fingerprint. The SAS above authenticates

@@ -20,8 +20,45 @@ import org.junit.runner.RunWith
  * DDL, identity hash and `room_master_table` all come from Room's real
  * codegen — not from hand-written SQL "matching" it.
  */
+
+@androidx.room.Entity(tableName = "messages", indices = [androidx.room.Index("peerId"), androidx.room.Index("senderSeq")])
+data class V1MessageEntity(
+    @androidx.room.PrimaryKey val id: String,
+    val peerId: String,
+    val peerName: String = "",
+    val isFromMe: Boolean,
+    val senderSeq: Long,
+    val body: String,
+    val timestamp: Long,
+    val state: Int = MessageState.QUEUED,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@androidx.room.Entity(
+    tableName = "outbox",
+    foreignKeys = [
+        androidx.room.ForeignKey(
+            entity = V1MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["msgId"],
+            onDelete = androidx.room.ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class V1OutboxEntity(
+    @androidx.room.PrimaryKey val msgId: String,
+    val attempts: Int = 0,
+    val nextRetryAt: Long = 0L,
+)
+
+@androidx.room.Entity(tableName = "inbox")
+data class V1InboxEntity(
+    @androidx.room.PrimaryKey val msgId: String,
+    val seenAt: Long = System.currentTimeMillis(),
+)
+
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class],
+    entities = [V1MessageEntity::class, V1OutboxEntity::class, V1InboxEntity::class],
     version = 1,
     exportSchema = false,
 )
@@ -48,7 +85,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To2_viaRoomOpenPath_preservesDataAndCreatesPeersTable() = runTest {
+    fun migrate1To5_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -60,7 +97,8 @@ class MessageMigrationTest {
                 "INSERT INTO `messages` " +
                     "(`id`, `peerId`, `peerName`, `isFromMe`, `senderSeq`, `body`, " +
                     "`timestamp`, `state`, `createdAt`) VALUES " +
-                    "('m1', 'peer1', 'Peer', 1, 7, 'hello v1', 1700000000000, 2, 1700000000001)",
+                    "('m1', 'peer1', 'Peer', 1, 7, 'hsenc1: hello v1', 1700000000000, 2, 1700000000001), " +
+                    "('m-empty', 'peer1', '', 1, 8, '', 1700000000000, 2, 1700000000002)",
             )
             execSQL(
                 "INSERT INTO `outbox` (`msgId`, `attempts`, `nextRetryAt`) " +
@@ -75,22 +113,42 @@ class MessageMigrationTest {
         // — a wrong peers table (or any drift) throws here, before the
         // assertions below ever run.
         val v2 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
-            .addMigrations(MessageDatabase.MIGRATION_1_2)
+            .addMigrations(
+                MessageDatabase.MIGRATION_1_2,
+                MessageDatabase.MIGRATION_2_3,
+                MessageDatabase.MIGRATION_3_4,
+                MessageDatabase.MIGRATION_4_5,
+            )
+            .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
             .build()
         val dao = v2.messageDao()
 
         // v1 message row survived with all columns intact.
         val conv = dao.observeConversation("peer1").first()
-        assertEquals(1, conv.size)
-        val m1 = conv.single()
+        assertEquals(2, conv.size)
+        val m1 = conv.single { it.id == "m1" }
+        val emptyMessage = conv.single { it.id == "m-empty" }
+        assertEquals("", emptyMessage.body.value)
+        assertEquals("", emptyMessage.peerName.value)
         assertEquals("m1", m1.id)
-        assertEquals("hello v1", m1.body)
+        assertEquals("hsenc1: hello v1", m1.body.value)
         assertEquals(7L, m1.senderSeq)
         assertEquals(2, m1.state)
+        // Legacy plaintext and empty values are encrypted before repository reads.
+        v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm1'").use { c ->
+            check(c.moveToFirst())
+            assertTrue(c.getString(0).startsWith("hsenc1:"))
+            assertTrue(!c.getString(0).contains("hsenc1: hello v1"))
+        }
+        v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm-empty'").use { c ->
+            check(c.moveToFirst())
+            assertTrue(c.getString(0).startsWith("hsenc1:"))
+            assertTrue(c.getString(0) != "hsenc1:")
+        }
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
 
-        // peers table exists with the exact v2 columns.
+        // peers table exists with the expected columns.
         v2.openHelper.writableDatabase
             .query("PRAGMA table_info(`peers`)")
             .use { c ->
@@ -101,9 +159,35 @@ class MessageMigrationTest {
                     cols,
                 )
             }
+        v2.openHelper.writableDatabase.query("PRAGMA table_info(`messages`)").use { c ->
+            val columns = ArrayList<String>()
+            while (c.moveToNext()) columns.add(c.getString(1))
+            assertTrue(columns.containsAll(listOf(
+                "attachmentPath",
+                "attachmentName",
+                "attachmentMimeType",
+                "attachmentSizeBytes",
+                "attachmentSha256",
+            )))
+        }
+        v2.openHelper.writableDatabase.query("PRAGMA table_info(`message_reactions`)").use { c ->
+            val columns = ArrayList<String>()
+            while (c.moveToNext()) columns.add(c.getString(1))
+            assertEquals(listOf("peerId", "messageId", "reactorId", "emoji", "updatedAt"), columns)
+        }
+        v2.openHelper.writableDatabase.query("SELECT version FROM content_security WHERE id = 1").use { c ->
+            check(c.moveToFirst())
+            assertEquals(2, c.getInt(0))
+        }
+        v2.openHelper.writableDatabase.query(
+            "SELECT lastOwnSeq FROM peer_sequences WHERE peerId = 'peer1'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals(8L, cursor.getLong(0))
+        }
         // And it is fully usable through the production DAO.
-        dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = "Peer"))
-        assertEquals("Peer", dao.getPeer("peer1")?.displayName)
+        dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
+        assertEquals("Peer", dao.getPeer("peer1")?.displayName?.value)
 
         v2.close()
         context.deleteDatabase(TEST_DB)

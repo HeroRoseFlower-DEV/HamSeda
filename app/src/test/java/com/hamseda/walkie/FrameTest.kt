@@ -123,6 +123,8 @@ class FrameTest {
             MessageType.SAS_CONFIRM, MessageType.KEY_COMMIT, MessageType.AUDIO, MessageType.FLOOR_REQUEST,
             MessageType.FLOOR_GRANT, MessageType.FLOOR_RELEASE, MessageType.FLOOR_DENY,
             MessageType.PING, MessageType.PONG, MessageType.DISCONNECT, MessageType.ERROR,
+            MessageType.REACTION, MessageType.ATTACHMENT_START, MessageType.ATTACHMENT_CHUNK,
+            MessageType.ATTACHMENT_END,
         ).forEach { assertTrue(MessageType.isKnown(it)) }
     }
 

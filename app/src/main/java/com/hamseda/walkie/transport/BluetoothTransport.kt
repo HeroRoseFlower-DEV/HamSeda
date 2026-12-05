@@ -249,6 +249,13 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun startDiscovery() {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING ||
+            acceptThread?.isAlive == true
+        ) {
+            AppLog.log(TAG, "discovery ignored: Bluetooth is connected, connecting, or accepting")
+            return
+        }
         val attempt = synchronized(discoveryLock) { ++discoveryGeneration }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
         if (missing.isNotEmpty()) {
@@ -543,6 +550,9 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 _state.value = TransportState.FAILED
                 return
             }
+            // Invalidate any discovery retry that could otherwise publish
+            // DISCOVERING after the outgoing attempt has entered CONNECTING.
+            invalidateDiscovery(clearError = false)
             cancelPendingConnectLocked()
             // stopAcceptLocked() bumps the generation (see its contract), so
             // the outgoing attempt must be captured AFTER it returns —
@@ -705,6 +715,9 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 return
             }
             if (acceptThread?.isAlive == true) return
+            // A pending discovery retry must not restart inquiry after the
+            // RFCOMM server has begun accepting an incoming connection.
+            invalidateDiscovery(clearError = false)
             updateDiscoverable()
             startAcceptLocked(a)
             Log.i(TAG, "listening for incoming RFCOMM connections")
@@ -732,15 +745,15 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             return
         }
         val server = serverSocket ?: return
+        // Bind the acceptor to the generation that created this server. If
+        // disconnect() races with accept(), reading the *current* generation
+        // after accept() could accidentally bless that stale socket with the
+        // new generation and let it reconnect after Stop.
+        val acceptGeneration = connectionGeneration.get()
         acceptThread = Thread({
             try {
                 val socket: BluetoothSocket = server.accept()
-                // Capture the generation SYNCHRONOUSLY on the accept
-                // thread, immediately after accept() returns. disconnect()
-                // or stop() may bump it before the coroutine below runs;
-                // only the generation current right now may install this
-                // socket.
-                val gen = connectionGeneration.get()
+                val gen = acceptGeneration
                 Log.i(TAG, "incoming RFCOMM connection accepted")
                 scope.launch {
                     try {
@@ -797,7 +810,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             // can slip between the check and the install and resurrect a
             // stale socket as CONNECTED.
             if (expectedGeneration != null &&
-                (connectionGeneration.get() != expectedGeneration ||
+                (!isCurrentConnectionGeneration(expectedGeneration, connectionGeneration.get()) ||
                     (requireConnectingState && _state.value != TransportState.CONNECTING))
             ) {
                 try { socket.close() } catch (_: IOException) {}
@@ -1232,3 +1245,10 @@ internal fun stalePeerIds(
         nowMs >= lastSeen && nowMs - lastSeen > ttlMs
     }.keys.toSet()
 }
+
+
+/** True only while a callback still belongs to the operation that created it. */
+internal fun isCurrentConnectionGeneration(
+    expectedGeneration: Long,
+    currentGeneration: Long,
+): Boolean = expectedGeneration == currentGeneration

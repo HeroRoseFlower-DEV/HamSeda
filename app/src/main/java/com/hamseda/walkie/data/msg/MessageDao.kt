@@ -12,7 +12,13 @@ data class OutboxItem(
     val msgId: String,
     val peerId: String,
     val senderSeq: Long,
-    val body: String,
+    val body: SecureText,
+    val replyToMessageId: String?,
+    val attachmentPath: String?,
+    val attachmentName: SecureText?,
+    val attachmentMimeType: String?,
+    val attachmentSizeBytes: Long?,
+    val attachmentSha256: String?,
     val timestamp: Long,
     val attempts: Int,
     val nextRetryAt: Long,
@@ -35,8 +41,40 @@ interface MessageDao {
      */
     @Transaction
     suspend fun insertOutgoing(msg: MessageEntity, outbox: OutboxEntity) {
+        require(msg.isFromMe) { "only outgoing messages belong in the outbox" }
+        require(msg.senderSeq > 0L) { "outgoing message sequence must be positive" }
+        require(msg.id == outbox.msgId) { "message and outbox ids must match" }
         insertMessage(msg)
         insertOutbox(outbox)
+        val current = lastOwnSeq(msg.peerId) ?: 0L
+        if (msg.senderSeq > current) {
+            upsertPeerSequence(PeerSequenceEntity(msg.peerId, msg.senderSeq))
+        }
+    }
+
+    /**
+     * Allocates the next per-peer sender sequence and persists the message,
+     * outbox row, and high-water mark in ONE transaction. A crash cannot
+     * consume a sequence without creating its delivery obligation.
+     */
+    @Transaction
+    suspend fun insertOutgoingWithNextSequence(
+        msg: MessageEntity,
+        outbox: OutboxEntity,
+    ): Long {
+        require(msg.isFromMe) { "only outgoing messages allocate local sequences" }
+        require(msg.id == outbox.msgId) { "message and outbox ids must match" }
+        // Reconcile with existing rows as a defensive backstop if a future
+        // code path or an older build inserted a message without the ledger.
+        val previous = lastOwnSeq(msg.peerId) ?: (maxOwnSeq(msg.peerId) ?: 0L)
+        require(previous >= 0L && previous < Long.MAX_VALUE) {
+            "outgoing message sequence is exhausted or invalid"
+        }
+        val next = previous + 1L
+        upsertPeerSequence(PeerSequenceEntity(msg.peerId, next))
+        insertMessage(msg.copy(senderSeq = next))
+        insertOutbox(outbox)
+        return next
     }
 
     /**
@@ -73,7 +111,10 @@ interface MessageDao {
      */
     @Query(
         "SELECT m.id AS msgId, m.peerId AS peerId, m.senderSeq AS senderSeq, " +
-            "m.body AS body, m.timestamp AS timestamp, o.attempts AS attempts, " +
+            "m.body AS body, m.replyToMessageId AS replyToMessageId, " +
+            "m.attachmentPath AS attachmentPath, m.attachmentName AS attachmentName, " +
+            "m.attachmentMimeType AS attachmentMimeType, m.attachmentSizeBytes AS attachmentSizeBytes, " +
+            "m.attachmentSha256 AS attachmentSha256, m.timestamp AS timestamp, o.attempts AS attempts, " +
             "o.nextRetryAt AS nextRetryAt " +
             "FROM outbox o INNER JOIN messages m ON o.msgId = m.id " +
             "WHERE m.peerId = :peerId AND o.nextRetryAt <= :now " +
@@ -184,14 +225,31 @@ interface MessageDao {
      * silently marked read without a receipt having been sent for it
      * (round-7 L4). Returns rows changed.
      */
+    @Transaction
+    suspend fun markReadByIds(ids: List<String>): Int {
+        var changed = 0
+        // Android SQLite versions used on API 26–28 can enforce the
+        // historical 999-variable limit. Keep each UPDATE below it.
+        for (batch in ids.chunked(400)) {
+            changed += markReadByIdsBatch(batch)
+        }
+        return changed
+    }
+
     @Query(
         "UPDATE messages SET state = " + MessageState.READ +
             " WHERE id IN (:ids) AND isFromMe = 0 AND state < " + MessageState.READ,
     )
-    suspend fun markReadByIds(ids: List<String>): Int
+    suspend fun markReadByIdsBatch(ids: List<String>): Int
 
     @Query("SELECT MAX(senderSeq) FROM messages WHERE peerId = :peerId AND isFromMe = 1")
     suspend fun maxOwnSeq(peerId: String): Long?
+
+    @Query("SELECT lastOwnSeq FROM peer_sequences WHERE peerId = :peerId")
+    suspend fun lastOwnSeq(peerId: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPeerSequence(sequence: PeerSequenceEntity)
 
     @Query("SELECT MAX(senderSeq) FROM messages WHERE peerId = :peerId AND isFromMe = 0")
     suspend fun maxPeerSeq(peerId: String): Long?
@@ -233,6 +291,34 @@ interface MessageDao {
     )
     fun observeUnread(): Flow<List<UnreadRow>>
 
+
+    // ------------------------------------------------------- local chat actions
+
+    @Query("UPDATE messages SET isPinned = :pinned WHERE id = :msgId AND peerId = :peerId")
+    suspend fun setPinned(peerId: String, msgId: String, pinned: Boolean): Int
+
+    @Query("UPDATE messages SET isStarred = :starred WHERE id = :msgId AND peerId = :peerId")
+    suspend fun setStarred(peerId: String, msgId: String, starred: Boolean): Int
+
+    /** Local deletion cascades to its reactions and pending outbox row. */
+    @Query("DELETE FROM messages WHERE id = :msgId AND peerId = :peerId")
+    suspend fun deleteMessageLocally(peerId: String, msgId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReaction(reaction: MessageReactionEntity)
+
+    @Query("SELECT * FROM message_reactions WHERE peerId = :peerId ORDER BY updatedAt ASC")
+    fun observeReactions(peerId: String): Flow<List<MessageReactionEntity>>
+
+    @Query(
+        "SELECT * FROM message_reactions WHERE peerId = :peerId " +
+            "AND reactorId = :reactorId ORDER BY updatedAt ASC",
+    )
+    suspend fun reactionsByParticipant(peerId: String, reactorId: String): List<MessageReactionEntity>
+
+    @Query("SELECT * FROM message_reactions WHERE messageId = :messageId AND reactorId = :reactorId")
+    suspend fun getReaction(messageId: String, reactorId: String): MessageReactionEntity?
+
     // ----------------------------------------------------------------- peers
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -246,7 +332,7 @@ interface MessageDao {
 
     /** Refreshes the denormalized display name on a peer's messages. */
     @Query("UPDATE messages SET peerName = :name WHERE peerId = :peerId")
-    suspend fun updatePeerName(peerId: String, name: String)
+    suspend fun updatePeerName(peerId: String, name: SecureText)
 
     /**
      * Links a verified photo file to a peer without touching the other
