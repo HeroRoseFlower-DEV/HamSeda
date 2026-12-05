@@ -50,3 +50,16 @@ internal object LongRangeRadioPolicy {
         return psm.takeIf(::isValidLeDynamicPsm)
     }
 }
+
+
+/**
+ * A client-side LE GATT/CoC callback belongs to an active outgoing attempt
+ * only while both its generation and transport state still match. This
+ * prevents delayed callbacks from reviving a failed or superseded attempt.
+ */
+internal fun isCurrentLeConnectionAttempt(
+    expectedGeneration: Long,
+    currentGeneration: Long,
+    state: TransportState,
+): Boolean =
+    expectedGeneration == currentGeneration && state == TransportState.CONNECTING
