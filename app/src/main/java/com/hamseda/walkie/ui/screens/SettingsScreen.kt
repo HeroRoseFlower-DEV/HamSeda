@@ -76,6 +76,7 @@ fun SettingsScreen(
     val trustedPeers by vm.trustedPeers.collectAsStateWithLifecycle()
     val profileName by vm.profileName.collectAsStateWithLifecycle()
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
+    val profilePhotoRevision by vm.profilePhotoRevision.collectAsStateWithLifecycle()
 
     // Refresh photo & pinned peers both on Compose navigation back into Settings
     // (Activity never pauses during in-app screen switches) and on Activity resume.
@@ -114,6 +115,7 @@ fun SettingsScreen(
             ProfileCard(
                 name = profileName,
                 photoPath = profilePhotoPath,
+                photoRevision = profilePhotoRevision,
                 onClick = onOpenProfile,
             )
 
@@ -432,6 +434,7 @@ private fun SwitchRow(
 private fun ProfileCard(
     name: String,
     photoPath: String?,
+    photoRevision: Long,
     onClick: () -> Unit,
 ) {
     Card(
@@ -452,6 +455,7 @@ private fun ProfileCard(
                 name = name,
                 photoPath = photoPath,
                 size = 56.dp,
+                photoRevision = photoRevision,
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
