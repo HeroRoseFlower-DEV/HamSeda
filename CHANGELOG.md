@@ -1,5 +1,14 @@
 # HamSeda Changelog
 
+## 2026-12-05 — Security foundation and essential chat
+
+- Encrypt message bodies, stored peer display names, and the local profile name with AES-256-GCM using an Android Keystore key; migrate existing values without dropping message history or outbox rows.
+- Add a bounded v2→v3 Room migration for reply metadata, local pinned/saved flags, and per-participant message reactions; enable SQLite secure-delete during the legacy-content migration.
+- Advance the wire protocol to v6 for authenticated reply targets and reaction updates/clear tombstones; preserve the existing secure-session handshake and crypto construction.
+- Add reply context, emoji reactions, chat search, copy, local pin/save, and local-only deletion to the chat UI in Persian and English.
+- Add regression coverage for v6 payload layout, reaction validation, Room migration, encrypted-at-rest round trips/tampering, and message-action persistence.
+- Two-device radio/session tests and CI execution are still required before treating the work as verified on hardware.
+
 ## Phase 6 — Official release pipeline (2026-10-15)
 
 - Add a tag-triggered release workflow for signed APK and AAB artifacts; the workflow fails closed if required signing secrets or verified signatures are missing.
