@@ -2283,6 +2283,22 @@ class SessionManager(
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid PROFILE_PHOTO payload length"
+            // Attachment frames are authenticated before this validation but
+            // must pass basic geometry checks before replay/liveness state moves.
+            // Full field, digest, filename and sequence validation stays in MessagingCodec.
+            MessageType.ATTACHMENT_START ->
+                if (plaintext.size in
+                    (Protocol.ATTACHMENT_START_FIXED_BYTES + 4)..
+                    (Protocol.ATTACHMENT_START_FIXED_BYTES +
+                        Protocol.ATTACHMENT_MAX_NAME_BYTES + Protocol.ATTACHMENT_MAX_MIME_BYTES)
+                ) null else "invalid ATTACHMENT_START payload length"
+            MessageType.ATTACHMENT_CHUNK ->
+                if (plaintext.size in
+                    (Protocol.ATTACHMENT_CHUNK_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
+                ) null else "invalid ATTACHMENT_CHUNK payload length"
+            MessageType.ATTACHMENT_END ->
+                if (plaintext.size == Protocol.ATTACHMENT_END_BYTES) null
+                else "invalid ATTACHMENT_END payload length"
             MessageType.KEY_CONFIRM ->
                 if (plaintext.size == 33) null else "invalid KEY_CONFIRM payload length"
             MessageType.DISCONNECT -> {
