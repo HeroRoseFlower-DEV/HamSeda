@@ -3,7 +3,7 @@ package com.hamseda.walkie.proto
 import java.util.UUID
 
 /**
- * Wire protocol constants for HamSeda v5.
+ * Wire protocol constants for HamSeda v6.
  *
  * Every datagram on the wire is one [Frame]: a fixed 29-byte header followed
  * by a length-bounded payload. Frames travel inside a length-prefixed
@@ -20,7 +20,7 @@ import java.util.UUID
 object Protocol {
     const val MAGIC_0: Byte = 0x48 // 'H'
     const val MAGIC_1: Byte = 0x53 // 'S'
-    const val VERSION: Byte = 5
+    const val VERSION: Byte = 7
 
     /** Fixed header size in bytes: magic(2) + version(1) + type(1) + sessionId(8)
      * + seq(4) + timestamp(8) + codecId(1) + payloadLen(4). */
@@ -44,13 +44,14 @@ object Protocol {
      */
     const val MSG_SEAL_OVERHEAD = 28
     const val MSG_CHUNK_PLAINTEXT = 4000
-    /** Chunk header: msgId(16) + senderSeq(8) + timestamp(8) + index(4) + total(4). */
-    const val MSG_CHUNK_HEADER_BYTES = 40
+    /** MSG header: msgId(16) + senderSeq(8) + timestamp(8) + replyToId(16). */
+    const val MSG_HEADER_BYTES = 48
+    const val MSG_CHUNK_HEADER_BYTES = 56
     const val MSG_MAX_CHUNKS = 16
     /**
-     * Maximum UTF-8 bytes of a single text message (~62 KiB): each chunk
+     * Maximum UTF-8 bytes of a single text message (~61.6 KiB): each chunk
      * frame carries MSG_CHUNK_PLAINTEXT bytes of sealed plaintext including
-     * its header, so the text capacity per chunk is (4000 - 40).
+     * its 56-byte header, so the text capacity per chunk is (4000 - 56).
      */
     const val MSG_MAX_BYTES =
         (MSG_CHUNK_PLAINTEXT - MSG_CHUNK_HEADER_BYTES) * MSG_MAX_CHUNKS
@@ -61,6 +62,10 @@ object Protocol {
      * Profile exchange framing. PROFILE payload = nameLen(1) + nameUtf8
      * (0..64) + photoSha256(32; all zeros when no photo is set).
      */
+    const val REACTION_MIN_PAYLOAD_BYTES = 25
+    const val REACTION_MAX_EMOJI_BYTES = 32
+    const val REACTION_MAX_PAYLOAD_BYTES = 57
+
     const val PROFILE_MAX_NAME_BYTES = 64
     const val PROFILE_HASH_BYTES = 32
     /** Smallest PROFILE payload: nameLen(1) + empty name + hash(32). */
@@ -79,6 +84,21 @@ object Protocol {
     const val PROFILE_PHOTO_MAX_CHUNKS = 12
     const val PROFILE_PHOTO_MAX_BYTES =
         PROFILE_PHOTO_MAX_CHUNKS * (MSG_CHUNK_PLAINTEXT - PROFILE_PHOTO_HEADER_BYTES)
+
+    /**
+     * Chat attachments are streamed through the same sealed session channel.
+     * Each file is limited to 8 MiB; the receiver publishes it only after
+     * verifying the exact length and SHA-256 digest.
+     */
+    const val ATTACHMENT_MAX_BYTES = 8L * 1024L * 1024L
+    const val ATTACHMENT_CHUNK_HEADER_BYTES = 20 // fileId(16) + index(4)
+    const val ATTACHMENT_CHUNK_DATA_BYTES = MSG_CHUNK_PLAINTEXT - ATTACHMENT_CHUNK_HEADER_BYTES
+    // ceil(8 MiB / 3,980 bytes); kept literal because const val cannot call toInt().
+    const val ATTACHMENT_MAX_CHUNKS = 2108
+    const val ATTACHMENT_MAX_NAME_BYTES = 180
+    const val ATTACHMENT_MAX_MIME_BYTES = 128
+    const val ATTACHMENT_START_FIXED_BYTES = 80
+    const val ATTACHMENT_END_BYTES = 28 // fileId(16) + totalChunks(4) + fileSize(8)
 
     /**
      * HS-08: wall-clock skew is no longer enforced. The frame timestamp is
@@ -166,13 +186,18 @@ object MessageType {
     // channel as the messaging frames above; never plaintext.
     const val PROFILE: Byte = 0x56
     const val PROFILE_PHOTO: Byte = 0x57
+    const val REACTION: Byte = 0x58
+    const val ATTACHMENT_START: Byte = 0x59
+    const val ATTACHMENT_CHUNK: Byte = 0x5A
+    const val ATTACHMENT_END: Byte = 0x5B
 
     fun isKnown(type: Byte): Boolean = type in setOf(
         HELLO, KEY_EXCHANGE, KEY_CONFIRM, SAS_CONFIRM, KEY_COMMIT, AUDIO,
         FLOOR_REQUEST, FLOOR_GRANT, FLOOR_RELEASE, FLOOR_DENY,
         PING, PONG, DISCONNECT, ERROR,
         MSG, MSG_ACK, MSG_READ, TYPING, CHUNK, MSG_HELLO,
-        PROFILE, PROFILE_PHOTO
+        PROFILE, PROFILE_PHOTO, REACTION,
+        ATTACHMENT_START, ATTACHMENT_CHUNK, ATTACHMENT_END
     )
 
     /** Message types whose payload is sent in cleartext (handshake only). */

@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hamseda.walkie.proto.Protocol
+import com.hamseda.walkie.data.security.LocalContentCipher
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 /** A corrupted or obsolete persisted locale must not reach Locale construction. */
@@ -37,6 +39,7 @@ class SettingsRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val READ_RECEIPTS = booleanPreferencesKey("read_receipts")
         val PROFILE_NAME = stringPreferencesKey("profile_name")
+        val PROFILE_NAME_ENCRYPTED = booleanPreferencesKey("profile_name_encrypted")
     }
 
     val transportPreferenceFlow: Flow<TransportPreference> =
@@ -82,7 +85,41 @@ class SettingsRepository(private val context: Context) {
      * control channel on session setup. Empty = not set.
      */
     val profileNameFlow: Flow<String> =
-        context.dataStore.data.map { it[Keys.PROFILE_NAME] ?: "" }
+        context.dataStore.data
+            .map { preferences ->
+                (preferences[Keys.PROFILE_NAME] ?: "") to
+                    (preferences[Keys.PROFILE_NAME_ENCRYPTED] ?: false)
+            }
+            .map { (stored, encrypted) ->
+                when {
+                    encrypted -> LocalContentCipher.decrypt(stored)
+                    stored.isEmpty() -> ""
+                    else -> {
+                        // The boolean marker is separate from the user name,
+                        // so arbitrary names (including "hsenc1:...") are safe.
+                        context.dataStore.edit { preferences ->
+                            if (preferences[Keys.PROFILE_NAME] == stored &&
+                                preferences[Keys.PROFILE_NAME_ENCRYPTED] != true
+                            ) {
+                                preferences[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(stored)
+                                preferences[Keys.PROFILE_NAME_ENCRYPTED] = true
+                            }
+                        }
+                        stored
+                    }
+                }
+            }
+            .catch { error ->
+                // A stale/invalidated Keystore key or damaged encrypted value
+                // must not take down MainActivity during its startup collection.
+                // Keep the app usable and let the user set a fresh local name.
+                android.util.Log.e(
+                    "SettingsRepository",
+                    "Could not load the locally encrypted profile name",
+                    error,
+                )
+                emit("")
+            }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
 
@@ -117,7 +154,8 @@ class SettingsRepository(private val context: Context) {
      */
     suspend fun setProfileName(v: String) {
         context.dataStore.edit {
-            it[Keys.PROFILE_NAME] = v.trim().takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES)
+            it[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(v.trim().takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES))
+            it[Keys.PROFILE_NAME_ENCRYPTED] = true
         }
     }
 }

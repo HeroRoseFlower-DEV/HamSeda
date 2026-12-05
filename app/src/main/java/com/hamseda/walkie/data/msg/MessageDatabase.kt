@@ -4,18 +4,21 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.hamseda.walkie.data.security.LocalContentCipher
 
 /**
  * Room store for offline messaging. Version 2 adds the `peers` table
  * (user profiles keyed by identity fingerprint).
  */
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class],
-    version = 2,
+    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class],
+    version = 4,
     exportSchema = false,
 )
+@TypeConverters(SecureTextConverter::class)
 abstract class MessageDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
 
@@ -37,13 +40,131 @@ abstract class MessageDatabase : RoomDatabase() {
             }
         }
 
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `replyToMessageId` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `isStarred` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `message_reactions` (" +
+                        "`peerId` TEXT NOT NULL, " +
+                        "`messageId` TEXT NOT NULL, " +
+                        "`reactorId` TEXT NOT NULL, " +
+                        "`emoji` TEXT NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`messageId`, `reactorId`), " +
+                        "FOREIGN KEY(`messageId`) REFERENCES `messages`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_reactions_peerId` ON `message_reactions` (`peerId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_reactions_messageId` ON `message_reactions` (`messageId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `content_security` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`version` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentPath` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentName` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentMimeType` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSizeBytes` INTEGER")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentSha256` TEXT")
+            }
+        }
+
+        /**
+         * Re-encrypt legacy plaintext content once, before Room hands the
+         * database to repositories. A damaged ciphertext is never treated as
+         * plaintext; conversion fails closed rather than exposing garbage.
+         */
+        val SECURE_CONTENT_CALLBACK = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                // A separate marker (not a user-controlled text prefix) records
+                // completion. The one transaction guarantees that a crash rolls
+                // back every rewrite and cannot trigger double-encryption later.
+                // This PRAGMA returns a result row, so execSQL (which only accepts\n                // statements without results) crashes on Android SQLite.\n                db.query("PRAGMA secure_delete = ON").use { }
+                val encryptedVersion = db.query(
+                    "SELECT version FROM `content_security` WHERE id = 1",
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                }
+                if (encryptedVersion >= 1) return
+
+                db.beginTransaction()
+                try {
+                    var lastMessageId = ""
+                    while (true) {
+                        val batch = mutableListOf<Triple<String, String, String>>()
+                        db.query(
+                            "SELECT `id`, `body`, `peerName` FROM `messages` " +
+                                "WHERE `id` > ? ORDER BY `id` LIMIT 64",
+                            arrayOf(lastMessageId),
+                        ).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                batch += Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+                            }
+                        }
+                        if (batch.isEmpty()) break
+                        batch.forEach { (id, body, name) ->
+                            db.execSQL(
+                                "UPDATE `messages` SET `body` = ?, `peerName` = ? WHERE `id` = ?",
+                                arrayOf(LocalContentCipher.encrypt(body), LocalContentCipher.encrypt(name), id),
+                            )
+                        }
+                        lastMessageId = batch.last().first
+                    }
+
+                    var lastFingerprint = ""
+                    while (true) {
+                        val batch = mutableListOf<Pair<String, String>>()
+                        db.query(
+                            "SELECT `fingerprint`, `displayName` FROM `peers` " +
+                                "WHERE `fingerprint` > ? ORDER BY `fingerprint` LIMIT 64",
+                            arrayOf(lastFingerprint),
+                        ).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                batch += cursor.getString(0) to cursor.getString(1)
+                            }
+                        }
+                        if (batch.isEmpty()) break
+                        batch.forEach { (fingerprint, name) ->
+                            db.execSQL(
+                                "UPDATE `peers` SET `displayName` = ? WHERE `fingerprint` = ?",
+                                arrayOf(LocalContentCipher.encrypt(name), fingerprint),
+                            )
+                        }
+                        lastFingerprint = batch.last().first
+                    }
+
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO `content_security` (`id`, `version`) VALUES (1, 1)",
+                    )
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+
+                // Best-effort checkpoint: the database may be in a non-WAL
+                // mode (for example an in-memory test database).
+                runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { } }
+            }
+        }
+
         fun get(context: Context): MessageDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     MessageDatabase::class.java,
                     "hamseda_messages.db",
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addCallback(SECURE_CONTENT_CALLBACK)
+                    .build().also { instance = it }
             }
     }
 }

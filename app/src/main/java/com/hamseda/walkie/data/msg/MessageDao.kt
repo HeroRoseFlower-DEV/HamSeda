@@ -12,7 +12,13 @@ data class OutboxItem(
     val msgId: String,
     val peerId: String,
     val senderSeq: Long,
-    val body: String,
+    val body: SecureText,
+    val replyToMessageId: String?,
+    val attachmentPath: String?,
+    val attachmentName: SecureText?,
+    val attachmentMimeType: String?,
+    val attachmentSizeBytes: Long?,
+    val attachmentSha256: String?,
     val timestamp: Long,
     val attempts: Int,
     val nextRetryAt: Long,
@@ -73,7 +79,10 @@ interface MessageDao {
      */
     @Query(
         "SELECT m.id AS msgId, m.peerId AS peerId, m.senderSeq AS senderSeq, " +
-            "m.body AS body, m.timestamp AS timestamp, o.attempts AS attempts, " +
+            "m.body AS body, m.replyToMessageId AS replyToMessageId, " +
+            "m.attachmentPath AS attachmentPath, m.attachmentName AS attachmentName, " +
+            "m.attachmentMimeType AS attachmentMimeType, m.attachmentSizeBytes AS attachmentSizeBytes, " +
+            "m.attachmentSha256 AS attachmentSha256, m.timestamp AS timestamp, o.attempts AS attempts, " +
             "o.nextRetryAt AS nextRetryAt " +
             "FROM outbox o INNER JOIN messages m ON o.msgId = m.id " +
             "WHERE m.peerId = :peerId AND o.nextRetryAt <= :now " +
@@ -233,6 +242,34 @@ interface MessageDao {
     )
     fun observeUnread(): Flow<List<UnreadRow>>
 
+
+    // ------------------------------------------------------- local chat actions
+
+    @Query("UPDATE messages SET isPinned = :pinned WHERE id = :msgId AND peerId = :peerId")
+    suspend fun setPinned(peerId: String, msgId: String, pinned: Boolean): Int
+
+    @Query("UPDATE messages SET isStarred = :starred WHERE id = :msgId AND peerId = :peerId")
+    suspend fun setStarred(peerId: String, msgId: String, starred: Boolean): Int
+
+    /** Local deletion cascades to its reactions and pending outbox row. */
+    @Query("DELETE FROM messages WHERE id = :msgId AND peerId = :peerId")
+    suspend fun deleteMessageLocally(peerId: String, msgId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReaction(reaction: MessageReactionEntity)
+
+    @Query("SELECT * FROM message_reactions WHERE peerId = :peerId ORDER BY updatedAt ASC")
+    fun observeReactions(peerId: String): Flow<List<MessageReactionEntity>>
+
+    @Query(
+        "SELECT * FROM message_reactions WHERE peerId = :peerId " +
+            "AND reactorId = :reactorId ORDER BY updatedAt ASC",
+    )
+    suspend fun reactionsByParticipant(peerId: String, reactorId: String): List<MessageReactionEntity>
+
+    @Query("SELECT * FROM message_reactions WHERE messageId = :messageId AND reactorId = :reactorId")
+    suspend fun getReaction(messageId: String, reactorId: String): MessageReactionEntity?
+
     // ----------------------------------------------------------------- peers
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -246,7 +283,7 @@ interface MessageDao {
 
     /** Refreshes the denormalized display name on a peer's messages. */
     @Query("UPDATE messages SET peerName = :name WHERE peerId = :peerId")
-    suspend fun updatePeerName(peerId: String, name: String)
+    suspend fun updatePeerName(peerId: String, name: SecureText)
 
     /**
      * Links a verified photo file to a peer without touching the other

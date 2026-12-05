@@ -65,11 +65,34 @@ class ChatViewModel(
         viewModelScope.launch { engine.markReadVisible(peerId) }
     }
 
-    fun send(text: String) {
+    fun send(text: String, replyToMessageId: String? = null) {
         viewModelScope.launch {
-            runCatching { engine.sendText(peerId, text) }
+            runCatching { engine.sendText(peerId, text, replyToMessageId) }
                 .onFailure { android.util.Log.w("ChatViewModel", "send failed", it) }
         }
+    }
+
+    fun sendAttachment(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { engine.sendAttachment(peerId, uri) }
+                .onFailure { android.util.Log.w("ChatViewModel", "attachment send failed", it) }
+        }
+    }
+
+    fun setPinned(messageId: String, pinned: Boolean) {
+        viewModelScope.launch { runCatching { engine.setPinned(peerId, messageId, pinned) } }
+    }
+
+    fun setStarred(messageId: String, starred: Boolean) {
+        viewModelScope.launch { runCatching { engine.setStarred(peerId, messageId, starred) } }
+    }
+
+    fun deleteMessageLocally(messageId: String) {
+        viewModelScope.launch { runCatching { engine.deleteMessageLocally(peerId, messageId) } }
+    }
+
+    fun setReaction(messageId: String, emoji: String?) {
+        viewModelScope.launch { runCatching { engine.setReaction(peerId, messageId, emoji) } }
     }
 
     fun onTyping(typing: Boolean) = engine.setTyping(typing)

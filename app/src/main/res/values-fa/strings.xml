@@ -188,6 +188,27 @@
     <string name="msg_offline">آفلاین</string>
     <string name="msg_input_hint">پیام…</string>
     <string name="msg_send">ارسال</string>
+
+    <string name="msg_attach">پیوست تصویر یا فایل</string>
+    <string name="msg_open_attachment">باز کردن فایل پیوست</string>
+    <string name="msg_image_attachment">تصویر پیوست‌شده</string>
+    <string name="msg_attachment_label">📎 %1$s · %2$s</string>
+    <string name="msg_search">جست‌وجو</string>
+    <string name="msg_search_hint">جست‌وجو در این گفتگو</string>
+    <string name="msg_search_results">%1$d پیام پیدا شد</string>
+    <string name="msg_action_clear_search">پاک‌کردن جست‌وجو</string>
+    <string name="msg_action_reply">پاسخ‌دادن</string>
+    <string name="msg_action_copy">کپی</string>
+    <string name="msg_action_pin">سنجاق‌کردن</string>
+    <string name="msg_action_unpin">برداشتن سنجاق</string>
+    <string name="msg_action_star">ذخیره</string>
+    <string name="msg_action_unstar">حذف از ذخیره‌ها</string>
+    <string name="msg_action_delete_local">حذف از این گوشی</string>
+    <string name="msg_action_cancel">لغو</string>
+    <string name="msg_replying_to">در حال پاسخ به</string>
+    <string name="msg_reply_unavailable">پیام اصلی دیگر در دسترس نیست</string>
+    <string name="msg_pinned">سنجاق‌شده</string>
+    <string name="msg_starred">ذخیره‌شده</string>
     <string name="msg_state_queued">در صف</string>
     <string name="msg_state_failed">ارسال نشد</string>
     <string name="msg_today">امروز</string>

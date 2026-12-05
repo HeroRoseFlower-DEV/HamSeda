@@ -47,10 +47,10 @@ class MessageDaoTest {
     ) = MessageEntity(
         id = id,
         peerId = peerId,
-        peerName = "Peer",
+        peerName = SecureText("Peer"),
         isFromMe = fromMe,
         senderSeq = seq,
-        body = "hello $id",
+        body = SecureText("hello $id"),
         timestamp = 1_700_000_000_000L,
         state = state,
     )
@@ -62,7 +62,7 @@ class MessageDaoTest {
         val due = dao.dueOutbox("peer1", Long.MAX_VALUE, 10)
         assertEquals(1, due.size)
         assertEquals("m1", due[0].msgId)
-        assertEquals("hello m1", due[0].body)
+        assertEquals("hello m1", due[0].body.value)
     }
 
     /**
@@ -176,17 +176,17 @@ class MessageDaoTest {
     @Test
     fun peer_upsertAndObserve() = runTest {
         val fp = "aa".repeat(32)
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali"))
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali")))
         val got = dao.getPeer(fp)
-        assertEquals("Ali", got?.displayName)
+        assertEquals("Ali", got?.displayName?.value)
         // Latest received name wins (REPLACE).
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali R."))
-        assertEquals("Ali R.", dao.getPeer(fp)?.displayName)
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali R.")))
+        assertEquals("Ali R.", dao.getPeer(fp)?.displayName?.value)
         // Denormalized message names follow the profile.
         dao.insertOutgoing(msg("m9", peerId = fp), OutboxEntity("m9"))
-        dao.updatePeerName(fp, "Ali R.")
+        dao.updatePeerName(fp, SecureText("Ali R."))
         val conv = dao.observeConversation(fp).first()
-        assertTrue(conv.all { it.peerName == "Ali R." })
+        assertTrue(conv.all { it.peerName.value == "Ali R." })
     }
 
     private suspend fun stateOf(id: String, peerId: String = "peer1"): Int =
@@ -293,11 +293,36 @@ class MessageDaoTest {
     }
 
     @Test
+    fun chatActions_persistFlagsReactionsAndCascadeLocalDelete() = runTest {
+        dao.insertOutgoing(msg("actions"), OutboxEntity("actions"))
+        assertEquals(1, dao.setPinned("peer1", "actions", true))
+        assertEquals(1, dao.setStarred("peer1", "actions", true))
+        val row = dao.getMessage("actions")
+        assertTrue(row?.isPinned == true)
+        assertTrue(row?.isStarred == true)
+
+        dao.upsertReaction(
+            MessageReactionEntity(
+                peerId = "peer1",
+                messageId = "actions",
+                reactorId = MessageReactionEntity.LOCAL_REACTOR_ID,
+                emoji = "👍",
+                updatedAt = 123L,
+            ),
+        )
+        assertEquals(1, dao.observeReactions("peer1").first().size)
+        assertEquals(1, dao.deleteMessageLocally("peer1", "actions"))
+        assertNull(dao.getMessage("actions"))
+        assertTrue(dao.observeReactions("peer1").first().isEmpty())
+        assertEquals(0, dao.outboxCount())
+    }
+
+    @Test
     fun updatePeerPhoto_linksOnlyOnHashMatch() = runTest {
         val fp = "bb".repeat(32)
         val h1 = ByteArray(32) { 1 }
         val h2 = ByteArray(32) { 2 }
-        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = "Ali", photoHash = h1))
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali"), photoHash = h1))
         // Matching hash: links, returns 1.
         assertEquals(1, dao.updatePeerPhoto(fp, "/p/1.jpg", 1000L, h1))
         assertEquals("/p/1.jpg", dao.getPeer(fp)?.photoPath)
@@ -308,7 +333,7 @@ class MessageDaoTest {
         dao.upsertPeer(
             PeerEntity(
                 fingerprint = fp,
-                displayName = "Ali",
+                displayName = SecureText("Ali"),
                 photoHash = h2,
                 photoPath = null,
                 lastSeen = 2000L,
