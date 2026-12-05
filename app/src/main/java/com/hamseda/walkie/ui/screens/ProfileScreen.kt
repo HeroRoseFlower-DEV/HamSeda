@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,6 +85,11 @@ fun ProfileScreen(
 ) {
     val savedName by vm.profileName.collectAsStateWithLifecycle()
     val photoPath by vm.photoPath.collectAsStateWithLifecycle()
+    val savingName by vm.savingName.collectAsStateWithLifecycle()
+    val nameSaveFailed by vm.nameSaveFailed.collectAsStateWithLifecycle()
+    val nameSavedTick by vm.nameSavedTick.collectAsStateWithLifecycle()
+    val photoBusy by vm.photoBusy.collectAsStateWithLifecycle()
+    val photoActionFailed by vm.photoActionFailed.collectAsStateWithLifecycle()
     // Resolved theme passed from MainActivity (honors the user's ThemeMode
     // override) — not isSystemInDarkTheme().
     val headerBg = if (dark) TelegramColors.InputBarDark else Color.White
@@ -90,11 +97,9 @@ fun ProfileScreen(
     // rememberSaveable: rotation must not lose an unsaved name edit.
     var name by rememberSaveable { mutableStateOf<String?>(null) }
     var savedFlash by rememberSaveable { mutableStateOf(false) }
-    // Monotonic tick per save (round-7 L16): re-saving while the flash
-    // is already showing must restart its timer — with the boolean
-    // alone, the second assignment is a no-op and LaunchedEffect never
-    // restarts, so the label could revert <1.8s after the LAST save.
-    var savedFlashTick by rememberSaveable { mutableStateOf(0) }
+    // The ViewModel owns the operation and its monotonic completion tick,
+    // so rotation cannot show "Saved" before DataStore has actually committed.
+    var handledSavedTick by rememberSaveable { mutableLongStateOf(nameSavedTick) }
 
     // Seed the editor from the persisted name once it loads. The ViewModel's
     // stateIn initial value ("") always wins the race against the DataStore
@@ -114,15 +119,16 @@ fun ProfileScreen(
     // that simply hasn't arrived yet. A DELIBERATE clear still works:
     // once seeded, clearing the field produces "" (non-null), which saves.
     val saveName: () -> Unit = {
-        name?.let {
-            if (onboarding && it.isBlank()) return@let
-            vm.setName(it)
-            savedFlash = true
-            savedFlashTick++
+        val candidate = name
+        if (candidate != null && !savingName && (!onboarding || candidate.isNotBlank())) {
+            savedFlash = false
+            vm.setName(candidate)
         }
     }
-    LaunchedEffect(savedFlashTick) {
-        if (savedFlashTick > 0) {
+    LaunchedEffect(nameSavedTick) {
+        if (nameSavedTick > handledSavedTick) {
+            handledSavedTick = nameSavedTick
+            savedFlash = true
             delay(1800)
             savedFlash = false
         }
@@ -220,6 +226,7 @@ fun ProfileScreen(
                             ),
                         )
                     },
+                    enabled = !photoBusy,
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
@@ -234,8 +241,31 @@ fun ProfileScreen(
                 }
             }
 
+            if (photoBusy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.profile_photo_working),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (photoActionFailed) {
+                Text(
+                    text = stringResource(R.string.profile_photo_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             if (photoPath != null) {
-                OutlinedButton(onClick = { vm.removePhoto() }) {
+                OutlinedButton(
+                    onClick = { vm.removePhoto() },
+                    enabled = !photoBusy,
+                ) {
                     Icon(Icons.Filled.Delete, contentDescription = null)
                     Spacer(Modifier.size(6.dp))
                     Text(stringResource(R.string.profile_remove_photo))
@@ -247,7 +277,11 @@ fun ProfileScreen(
                 value = name ?: "",
                 // Byte-based cap: the wire limit is 64 UTF-8 bytes, and a
                 // 64-char Persian name is 128 bytes.
-                onValueChange = { name = it.takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES) },
+                onValueChange = {
+                    name = it.takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES)
+                    savedFlash = false
+                    vm.clearNameSaveError()
+                },
                 label = { Text(stringResource(R.string.profile_name_label)) },
                 placeholder = { Text(stringResource(R.string.profile_name_hint)) },
                 singleLine = true,
@@ -261,26 +295,44 @@ fun ProfileScreen(
                 keyboardActions = KeyboardActions(
                     onDone = { saveName() },
                 ),
+                enabled = !savingName,
             )
 
             Button(
                 onClick = { saveName() },
-                enabled = !onboarding || !name.isNullOrBlank(),
+                enabled = name != null && !savingName && (!onboarding || !name.isNullOrBlank()),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TelegramColors.SendButton,
                 ),
             ) {
-                Icon(Icons.Filled.Check, contentDescription = null)
+                if (savingName) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Icon(Icons.Filled.Check, contentDescription = null)
+                }
                 Spacer(Modifier.size(8.dp))
                 Text(
                     text = when {
+                        savingName -> stringResource(R.string.profile_saving)
                         savedFlash -> stringResource(R.string.profile_saved)
                         onboarding -> stringResource(R.string.profile_setup_continue)
                         else -> stringResource(R.string.profile_save)
                     },
                     fontWeight = FontWeight.Bold,
+                )
+            }
+            if (nameSaveFailed) {
+                Text(
+                    text = stringResource(R.string.profile_save_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
                 )
             }
 
