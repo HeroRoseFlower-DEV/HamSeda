@@ -75,7 +75,7 @@ class MessagingEngine(
     private val photoStore = ProfilePhotoStore(appContext)
     private val attachmentStore = AttachmentStore(appContext)
 
-    private var manager: SessionManager? = null
+    @Volatile private var manager: SessionManager? = null
     private val sendMutex = Mutex()
 
     /** Peer of the live session (identity fingerprint, else transport name). */
@@ -543,7 +543,7 @@ class MessagingEngine(
             null
         }
         if (single != null) {
-            return mgr.sendMessagingFrame(MessageType.MSG, single)
+            return isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.MSG, single)
         }
         val chunks = try {
             MessagingCodec.chunk(id, item.senderSeq, item.timestamp, item.body.value, item.replyToMessageId?.let(UUID::fromString))
@@ -1017,6 +1017,11 @@ class MessagingEngine(
                 }
                 if (!send) return@launch
             }
+            // This coroutine may resume after a session swap. The active
+            // chat may have been disposed too; its stop frame is valid only
+            // while the same peer's authenticated session is still live.
+            if (!isLiveSession(mgr, active)) return@launch
+            if (typing && activePeer.value != active) return@launch
             runCatching {
                 mgr.sendMessagingFrame(
                     MessageType.TYPING,
@@ -1057,14 +1062,18 @@ class MessagingEngine(
 
     private fun sendHello() {
         scope.launch {
+            val mgr = manager ?: return@launch
             val peerId = currentPeerId.value
-            if (peerId.isEmpty()) return@launch
+            if (peerId.isEmpty() || !isLiveSession(mgr, peerId)) return@launch
             // Advertise a contiguous WATERMARK, not the max seq: a gap
             // below the max (a receive lost in a crash/race window) must
             // not make the sender drop a message we never actually got.
             val lastSeen = contiguousWatermark(dao.receivedSeqs(peerId))
+            // DAO access suspends. Never send peer A's cursor over a session
+            // that has since been reused for peer B.
+            if (!isLiveSession(mgr, peerId)) return@launch
             runCatching {
-                manager?.sendMessagingFrame(
+                mgr.sendMessagingFrame(
                     MessageType.MSG_HELLO,
                     MessagingCodec.encodeHello(lastSeen),
                 )
@@ -1100,30 +1109,50 @@ class MessagingEngine(
     private fun sendProfile() {
         scope.launch {
             val mgr = manager ?: return@launch
+            val peerId = currentPeerId.value
+            if (peerId.isEmpty() || !isLiveSession(mgr, peerId)) return@launch
             val name = settings.profileNameFlow.first()
+            if (!isLiveSession(mgr, peerId)) return@launch
             // Locked read (round-7 L7): a concurrent photo re-import
             // must not let us hash + send a half-written JPEG whose
             // torn bytes still verify against their own hash.
             val photoBytes = photoStore.readOwnPhotoBytes()
-            val hash = if (photoBytes != null) photoStore.sha256(photoBytes)
-            else ByteArray(Protocol.PROFILE_HASH_BYTES)
-            val payload = runCatching {
-                MessagingCodec.encodeProfile(name, hash)
-            }.getOrElse {
-                Log.w(TAG, "profile encode failed", it)
-                return@launch
+            try {
+                if (!isLiveSession(mgr, peerId)) return@launch
+                val hash = if (photoBytes != null) photoStore.sha256(photoBytes)
+                else ByteArray(Protocol.PROFILE_HASH_BYTES)
+                try {
+                    val payload = runCatching {
+                        MessagingCodec.encodeProfile(name, hash)
+                    }.getOrElse {
+                        Log.w(TAG, "profile encode failed", it)
+                        return@launch
+                    }
+                    try {
+                        if (!isLiveSession(mgr, peerId) ||
+                            !mgr.sendMessagingFrame(MessageType.PROFILE, payload)
+                        ) {
+                            Log.w(TAG, "profile send failed or session changed")
+                            return@launch
+                        }
+                    } finally {
+                        payload.fill(0)
+                    }
+                } finally {
+                    hash.fill(0)
+                }
+                if (photoBytes != null && isLiveSession(mgr, peerId)) {
+                    sendOwnPhoto(mgr, peerId, photoBytes)
+                }
+            } finally {
+                photoBytes?.fill(0)
             }
-            if (!mgr.sendMessagingFrame(MessageType.PROFILE, payload)) {
-                Log.w(TAG, "profile send failed")
-                return@launch
-            }
-            if (photoBytes != null) sendOwnPhoto(mgr, photoBytes)
         }
     }
 
-    private fun sendOwnPhoto(mgr: SessionManager, photoBytes: ByteArray) {
-        if (photoBytes.size > Protocol.PROFILE_PHOTO_MAX_BYTES) {
-            Log.w(TAG, "own photo over cap; not sent")
+    private fun sendOwnPhoto(mgr: SessionManager, peerId: String, photoBytes: ByteArray) {
+        if (photoBytes.size > Protocol.PROFILE_PHOTO_MAX_BYTES || !isLiveSession(mgr, peerId)) {
+            Log.w(TAG, "own photo over cap or session changed; not sent")
             return
         }
         val chunks = runCatching {
@@ -1133,9 +1162,15 @@ class MessagingEngine(
             return
         }
         for (payload in chunks) {
-            if (!mgr.sendMessagingFrame(MessageType.PROFILE_PHOTO, payload)) {
-                Log.w(TAG, "photo chunk send failed; stopping")
-                return
+            try {
+                if (!isLiveSession(mgr, peerId) ||
+                    !mgr.sendMessagingFrame(MessageType.PROFILE_PHOTO, payload)
+                ) {
+                    Log.w(TAG, "profile chunk send failed or session changed; stopping")
+                    return
+                }
+            } finally {
+                payload.fill(0)
             }
         }
     }
