@@ -221,8 +221,8 @@ class MessagingEngine(
                     currentPeerId.value = ""
                     _peerTyping.value = false
                     typingTimeoutJob?.cancel()
-                    reassembly.clear()
-                    photoReassembly.clear()
+                    clearTextReassembly()
+                    clearPhotoReassembly()
                     clearAttachmentTransfers()
                 }
             }
