@@ -197,6 +197,7 @@
     <string name="msg_search_hint">جست‌وجو در این گفتگو</string>
     <string name="msg_search_results">%1$d پیام پیدا شد</string>
     <string name="msg_search_no_results">پیامی با این عبارت پیدا نشد.</string>
+    <string name="msg_chat_empty">هنوز پیامی وجود ندارد. برای شروع گفتگو یک پیام بفرستید.</string>
     <string name="msg_action_clear_search">پاک‌کردن جست‌وجو</string>
     <string name="msg_action_reply">پاسخ‌دادن</string>
     <string name="msg_action_copy">کپی</string>
