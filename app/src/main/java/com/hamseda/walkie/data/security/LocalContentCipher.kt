@@ -4,7 +4,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,9 +22,15 @@ object LocalContentCipher {
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return PREFIX + Base64.encodeToString(ByteArray(0), Base64.NO_WRAP)
-        val nonce = ByteArray(NONCE_BYTES).also(SecureRandom()::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, nonce))
+        // Android Keystore requires the provider to generate the IV when
+        // randomizedEncryptionRequired is enabled on the key.
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val nonce = cipher.iv
+            ?: throw IllegalStateException("Android Keystore did not generate an AES-GCM nonce")
+        if (nonce.size != NONCE_BYTES) {
+            throw IllegalStateException("Android Keystore generated an unexpected AES-GCM nonce length")
+        }
         val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         return PREFIX + Base64.encodeToString(nonce + encrypted, Base64.NO_WRAP)
     }
