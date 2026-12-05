@@ -11,6 +11,7 @@ import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
@@ -91,31 +92,44 @@ class SettingsRepository(private val context: Context) {
                     (preferences[Keys.PROFILE_NAME_ENCRYPTED] ?: false)
             }
             .map { (stored, encrypted) ->
-                when {
-                    encrypted -> LocalContentCipher.decrypt(stored)
-                    stored.isEmpty() -> ""
-                    else -> {
-                        // The boolean marker is separate from the user name,
-                        // so arbitrary names (including "hsenc1:...") are safe.
-                        context.dataStore.edit { preferences ->
-                            if (preferences[Keys.PROFILE_NAME] == stored &&
-                                preferences[Keys.PROFILE_NAME_ENCRYPTED] != true
-                            ) {
-                                preferences[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(stored)
-                                preferences[Keys.PROFILE_NAME_ENCRYPTED] = true
+                try {
+                    when {
+                        encrypted -> LocalContentCipher.decrypt(stored)
+                        stored.isEmpty() -> ""
+                        else -> {
+                            // The boolean marker is separate from the user name,
+                            // so arbitrary names (including "hsenc1:...") are safe.
+                            context.dataStore.edit { preferences ->
+                                if (preferences[Keys.PROFILE_NAME] == stored &&
+                                    preferences[Keys.PROFILE_NAME_ENCRYPTED] != true
+                                ) {
+                                    preferences[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(stored)
+                                    preferences[Keys.PROFILE_NAME_ENCRYPTED] = true
+                                }
                             }
+                            stored
                         }
-                        stored
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // Handle a bad value without terminating the DataStore flow:
+                    // a later successful setProfileName() must still be observed.
+                    android.util.Log.e(
+                        "SettingsRepository",
+                        "Could not decrypt the locally encrypted profile name",
+                        error,
+                    )
+                    ""
                 }
             }
             .catch { error ->
-                // A stale/invalidated Keystore key or damaged encrypted value
-                // must not take down MainActivity during its startup collection.
-                // Keep the app usable and let the user set a fresh local name.
+                // DataStore I/O failure: preserve collection semantics for this
+                // terminal upstream error, while crypto errors are handled per item.
+                if (error is CancellationException) throw error
                 android.util.Log.e(
                     "SettingsRepository",
-                    "Could not load the locally encrypted profile name",
+                    "Could not read persisted profile settings",
                     error,
                 )
                 emit("")
