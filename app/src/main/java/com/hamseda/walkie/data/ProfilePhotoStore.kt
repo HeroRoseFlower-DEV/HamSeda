@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import android.system.Os
 import java.security.MessageDigest
 
 /**
@@ -52,6 +53,25 @@ class ProfilePhotoStore(private val appContext: Context) {
     private fun peerPhotoTarget(fingerprint: String): File? =
         peerPhotoFileName(fingerprint)?.let { File(peersDir(), it) }
 
+    /**
+     * Writes beside the destination and atomically renames over it. Readers
+     * therefore observe either the previous complete JPEG or the new one,
+     * never a truncated intermediate file.
+     */
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            FileOutputStream(temp, false).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            Os.rename(temp.absolutePath, target.absolutePath)
+        } catch (error: Exception) {
+            temp.delete()
+            throw error
+        }
+    }
+
     fun peerPhotoFile(fingerprint: String): File? =
         peerPhotoTarget(fingerprint)?.takeIf { it.exists() && it.length() > 0 }
 
@@ -70,7 +90,7 @@ class ProfilePhotoStore(private val appContext: Context) {
                 // file — the advertised hash is computed over the read
                 // bytes, so torn bytes would verify and stick.
                 synchronized(FILE_LOCK) {
-                    FileOutputStream(out).use { it.write(bytes) }
+                    writeAtomically(out, bytes)
                 }
                 out
             } finally {
@@ -114,7 +134,7 @@ class ProfilePhotoStore(private val appContext: Context) {
                         Log.w(TAG, "peer photo hash mismatch; discarding")
                         return@withContext null
                     }
-                    FileOutputStream(out).use { it.write(bytes) }
+                    writeAtomically(out, bytes)
                     out
                 } catch (e: Exception) {
                     Log.w(TAG, "savePeerPhoto failed", e)
