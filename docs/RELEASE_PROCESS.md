@@ -41,7 +41,7 @@ Before creating a public tag:
 4. Validate the relevant platform-specific permission behavior on API 37 / Android 17 before claiming that gate is passed. The API 35 emulator suite does not prove API 37 runtime enforcement.
 5. Review CHANGELOG.md and fill in docs/RELEASE_NOTES_TEMPLATE.md by hand (the release workflow publishes it via --notes-file). Document known limitations; do not claim measured latency, guaranteed range, or independent security certification without evidence.
 6. Increase versionCode and set versionName in app/build.gradle.kts; keep the version name consistent with the release tag. Commit this change before tagging.
-7. Confirm all five Actions secrets are configured (the four signing secrets, plus HAMSEDA_CERT_SHA256 so certificate pinning actually runs instead of warn-and-skip). Create and push an annotated version tag pointing at the reviewed commit, for example v1.2 for versionName = "1.2".
+7. Confirm all five Actions secrets are configured (the four signing secrets, plus HAMSEDA_CERT_SHA256 so certificate pinning actually runs instead of warn-and-skip). Then either push an annotated version tag pointing at the reviewed commit (for example v1.2 for versionName = "1.2"), or open Actions → Release HamSeda → Run workflow and enter the matching tag. The manual path creates and pushes the annotated tag only after the release build and signature checks succeed.
 8. Wait for the Release workflow to finish. Confirm the APK and AAB signatures and SHA256SUMS are attached to the GitHub Release.
 9. Download the published APK and checksum manifest independently, run sha256sum --check SHA256SUMS, install on a clean device, and verify that an update from the previous signed build installs without signature mismatch.
 
