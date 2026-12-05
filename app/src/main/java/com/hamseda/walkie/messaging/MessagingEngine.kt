@@ -30,6 +30,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1426,6 +1427,9 @@ class MessagingEngine(
             }
             val writer = try {
                 withContext(Dispatchers.IO) { FileOutputStream(temp, false).buffered() }
+            } catch (cancelled: CancellationException) {
+                attachmentStore.discardPartial(temp)
+                throw cancelled
             } catch (e: Exception) {
                 attachmentStore.discardPartial(temp)
                 Log.w(TAG, "could not open incoming attachment file", e)
@@ -1465,6 +1469,10 @@ class MessagingEngine(
         }
         try {
             withContext(Dispatchers.IO) { state.output.write(chunk.bytes) }
+        } catch (cancelled: CancellationException) {
+            incomingAttachments.remove(key)
+            discardIncomingAttachment(state)
+            throw cancelled
         } catch (e: Exception) {
             incomingAttachments.remove(key)
             discardIncomingAttachment(state)
@@ -1499,6 +1507,9 @@ class MessagingEngine(
                 attachmentStore.commitReceived(
                     end.fileId, state.tempFile, state.metadata.fileSize, state.metadata.sha256,
                 )
+            } catch (cancelled: CancellationException) {
+                attachmentStore.discardPartial(state.tempFile)
+                throw cancelled
             } catch (e: Exception) {
                 attachmentStore.discardPartial(state.tempFile)
                 Log.w(TAG, "could not verify completed attachment", e)
@@ -1520,19 +1531,31 @@ class MessagingEngine(
                 attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
                 state = MessageState.DELIVERED,
             )
+            var messageStored = false
             val inserted = try {
                 dao.insertIncomingDedup(incoming)
+            } catch (cancelled: CancellationException) {
+                attachmentStore.deleteLocalFile(file.absolutePath)
+                throw cancelled
             } catch (e: Exception) {
                 attachmentStore.deleteLocalFile(file.absolutePath)
                 Log.w(TAG, "could not persist received attachment", e)
                 return
             }
-            if (!inserted) attachmentStore.deleteLocalFile(file.absolutePath)
-            if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
-                Log.w(TAG, "attachment ACK queue full; sender will retry")
+            if (inserted) {
+                messageStored = true
+            } else {
+                attachmentStore.deleteLocalFile(file.absolutePath)
             }
-            if (activePeer.value == peerId) {
-                maybeSendReadReceipt(end.fileId.toString(), peerId)
+            try {
+                if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
+                    Log.w(TAG, "attachment ACK queue full; sender will retry")
+                }
+                if (activePeer.value == peerId) {
+                    maybeSendReadReceipt(end.fileId.toString(), peerId)
+                }
+            } finally {
+                if (!messageStored) attachmentStore.deleteLocalFile(file.absolutePath)
             }
         } finally {
             state.metadata.sha256.fill(0)
