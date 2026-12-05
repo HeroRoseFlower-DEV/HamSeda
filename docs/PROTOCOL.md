@@ -1,4 +1,4 @@
-# HamSeda Wire Protocol v5
+# HamSeda Wire Protocol v6
 
 Transport-agnostic framing over a reliable byte stream (TCP socket for
 Wi-Fi Direct, RFCOMM socket stream for Bluetooth Classic). All integers are
@@ -19,7 +19,7 @@ protocol violation → drop the connection.
 
 ```
  0..1   magic        0x48 0x53 ("HS")
- 2      version      0x05
+ 2      version      0x06
  3      type         see below
  4..11  sessionId    8 bytes (zeros until keys are derived)
  12..15 seq          uint32, per-direction sequence number
@@ -29,7 +29,7 @@ protocol violation → drop the connection.
  29..   payload      payloadLen bytes
 ```
 
-Validation: magic, version == 5, known type, payloadLen bounds, exact
+Validation: magic, version == 6, known type, payloadLen bounds, exact
 `29 + payloadLen` total size. The timestamp is diagnostic only (HS-08) —
 it is NOT validated, because two offline phones may have different manual
 clock settings. Anti-replay relies on AEAD + sequence numbers.
@@ -78,14 +78,17 @@ retained where possible and can displace queued audio at the total queue cap.
 | 0x31 | PONG | echoed PING payload — sealed (control key) |
 | 0x40 | DISCONNECT | `reason(1)` — sealed (control key) |
 | 0x41 | ERROR | reserved — sealed (control key) |
-| 0x50 | MSG | `msgId(16) \|\| senderSeq(8) \|\| timestamp(8) \|\| textUtf8` — sealed (control key) |
+| 0x50 | MSG | `msgId(16) \\|\\| senderSeq(8) \\|\\| timestamp(8) \\|\\| replyToId(16) \\|\\| textUtf8` — sealed (control key) |
 | 0x51 | MSG_ACK | `msgId(16)` — sealed (control key) |
 | 0x52 | MSG_READ | `msgId(16)` — sealed (control key) |
 | 0x53 | TYPING | `state(1)` (`0`/`1`) — sealed (control key) |
-| 0x54 | CHUNK | `msgId(16) \|\| senderSeq(8) \|\| timestamp(8) \|\| index(4) \|\| total(4) \|\| bytes` — sealed (control key) |
+| 0x54 | CHUNK | `msgId(16) \\|\\| senderSeq(8) \\|\\| timestamp(8) \\|\\| replyToId(16) \\|\\| index(4) \\|\\| total(4) \\|\\| bytes` — sealed (control key) |
 | 0x55 | MSG_HELLO | `lastSeenSeq(8)` — sealed (control key) |
 | 0x56 | PROFILE | `nameLen(1) \|\| nameUtf8(0..64) \|\| photoSha256(32)` — sealed (control key) |
-| 0x57 | PROFILE_PHOTO | `photoId(16) \|\| index(4) \|\| total(4) \|\| jpegBytes` — sealed (control key) |
+| 0x57 | PROFILE_PHOTO | `photoId(16) \\|\\| index(4) \\|\\| total(4) \\|\\| jpegBytes` — sealed (control key) |
+| 0x58 | REACTION | `msgId(16) \\|\\| updatedAt(8) \\|\\| emojiLength(1) \\|\\| emojiUtf8(0..32)` — sealed (control key); empty emoji clears the reaction |
+
+For MSG/CHUNK, `replyToId` is a 16-byte UUID; all-zero means the message is not a reply. The MSG header is 48 bytes and the CHUNK header is 56 bytes. REACTION uses a monotonically increasing per-sender update value; an empty emoji is a persisted clear tombstone.
 
 Sealed payloads: `nonce(12) || ciphertext || tag(16)`; the 29-byte header
 plus the sender's role byte (0/1, derived by comparing public keys) is the
@@ -113,7 +116,7 @@ Commit/reveal: KEY_COMMIT is SHA-256 with domain HamSeda-v5/key-commitment over 
 Codec negotiation: `codec = min(prefA, prefB)` from the two HELLOs
 (Opus=0x00 wins unless both prefer PCM).
 
-## Audio profile (protocol v5)
+## Audio profile (unchanged from protocol v5)
 
 - Internal audio is 48 kHz, mono, signed 16-bit PCM.
 - Each frame spans 20 ms (960 samples/channel; 1920 bytes in PCM16 mode).

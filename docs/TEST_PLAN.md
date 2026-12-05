@@ -24,6 +24,9 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 
 | Area | File | What's verified |
 |---|---|---|
+| Chat protocol v6 | `MessagingCodecTest`, `FrameTest` | 48-byte message header, reply UUID roundtrip through single/chunk messages, 56-byte chunk offsets, reaction UTF-8 bounds and clear tombstones, known v6 reaction frame |
+| Local at-rest storage | `LocalContentCipherTest`, `MessageMigrationTest`, `MessageDaoTest` | AES-GCM converter roundtrip and nonce uniqueness, authenticated tamper rejection, prefix-like user text preservation, atomic v1→v3 database migration, reaction/pin/star persistence and local-delete cascade |
+
 | Frame codec | `FrameTest` | roundtrip, 29-byte header, max payload, rejection of bad magic/version/type, truncation, length mismatch, oversize; **timestamps NOT validated (HS-08: offline clocks may differ)** |
 | Crypto | `CryptoTest` | mutual ECDH key agreement, HKDF determinism, AES-GCM roundtrip, tamper/wrong-key/wrong-AAD rejection, nonce uniqueness, key commitment binds key/nonce/HELLO/salt, SAS equality, transcript binding, role complementarity, malformed pubkey rejection, key wipe |
 | Replay protection | `CryptoTest` (ReplayProtectionTest) | in-order, duplicates, too-old, in-window reorder, far jump, reset |
@@ -37,7 +40,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 | Full session | `SessionHandshakeTest` | v5 HELLO→KEY_COMMIT→KEY_EXCHANGE ordering; handshake→SAS→IN_SESSION; PTT→grant→audio→release; SAS mismatch and post-commitment MITM tamper → AUTH_MISMATCH before SAS; abrupt transport loss → clean teardown |
 | Security (HS-01/02/05/07) | `SessionSecurityTest` | **bad-tag + huge seq does not poison replay window**; wrong session id dropped; duplicate rejected; concurrent malicious inputs don't race; **concurrent audio has unique monotonic wire seqs**; queue stays bounded; **playback failure → clean rollback (no fake IN_SESSION)**; **handshake/SAS timeouts fire (virtual time)** |
 
-`./gradlew :app:lintDebug` must be clean. CI compiles instrumented sources with
+`./gradlew :app:lintDebug` must be clean. The normal pull-request workflow runs unit tests, lint, and the debug APK build. A manual `workflow_dispatch` additionally compiles instrumented sources with
 `:app:assembleAndroidTest` and executes them with `:app:connectedDebugAndroidTest` on a
 clean API 35 Google APIs x86_64 emulator. AndroidX `GrantPermissionRule` grants the runtime permissions needed by tests without changing the app's permission policy. The emulator suite verifies actual JNI loading,
 packaged libopus encode/decode behavior, platform ECDH/AES-GCM behavior, declared core

@@ -146,14 +146,3 @@ data class PeerEntity(
         return r
     }
 }
-
-
-/**
- * Records the version of the local at-rest encryption migration.
- * The singleton row is created only after every legacy text cell is encrypted.
- */
-@Entity(tableName = "content_security")
-data class ContentSecurityEntity(
-    @PrimaryKey val id: Int = 1,
-    val version: Int = 1,
-)

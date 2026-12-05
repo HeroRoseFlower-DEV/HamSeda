@@ -3,7 +3,7 @@ package com.hamseda.walkie.proto
 import java.util.UUID
 
 /**
- * Wire protocol constants for HamSeda v5.
+ * Wire protocol constants for HamSeda v6.
  *
  * Every datagram on the wire is one [Frame]: a fixed 29-byte header followed
  * by a length-bounded payload. Frames travel inside a length-prefixed
@@ -44,14 +44,14 @@ object Protocol {
      */
     const val MSG_SEAL_OVERHEAD = 28
     const val MSG_CHUNK_PLAINTEXT = 4000
-    /** Chunk header: msgId(16) + senderSeq(8) + timestamp(8) + index(4) + total(4). */
+    /** MSG header: msgId(16) + senderSeq(8) + timestamp(8) + replyToId(16). */
     const val MSG_HEADER_BYTES = 48
     const val MSG_CHUNK_HEADER_BYTES = 56
     const val MSG_MAX_CHUNKS = 16
     /**
-     * Maximum UTF-8 bytes of a single text message (~62 KiB): each chunk
+     * Maximum UTF-8 bytes of a single text message (~61.6 KiB): each chunk
      * frame carries MSG_CHUNK_PLAINTEXT bytes of sealed plaintext including
-     * its header, so the text capacity per chunk is (4000 - 40).
+     * its 56-byte header, so the text capacity per chunk is (4000 - 56).
      */
     const val MSG_MAX_BYTES =
         (MSG_CHUNK_PLAINTEXT - MSG_CHUNK_HEADER_BYTES) * MSG_MAX_CHUNKS

@@ -13,5 +13,5 @@ class SecureTextConverter {
 
     @TypeConverter
     fun decode(value: String?): SecureText? =
-        value?.let { SecureText(LocalContentCipher.decrypt(it)) }
+        value?.let { SecureText(LocalContentCipher.decryptIfEncrypted(it)) }
 }

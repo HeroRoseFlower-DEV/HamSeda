@@ -11,16 +11,17 @@ import java.util.UUID
  * the 29-byte frame header as AAD), so this layer adds no crypto of its own —
  * only compact, bounds-checked framing.
  *
- * Wire layouts (all integers big-endian):
+ * Wire layouts (all integers big-endian; v6):
  * ```
- * MSG:       msgId(16) | senderSeq(8) | timestamp(8) | textUtf8
- * CHUNK:     msgId(16) | senderSeq(8) | timestamp(8) | index(4) | total(4) | bytes
+ * MSG:       msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | textUtf8
+ * CHUNK:     msgId(16) | senderSeq(8) | timestamp(8) | replyToId(16) | index(4) | total(4) | bytes
  * MSG_ACK:   msgId(16)
  * MSG_READ:  msgId(16)
  * TYPING:    state(1)            // 0 = stopped, 1 = typing
  * MSG_HELLO: lastSeenSeq(8)
  * PROFILE:   nameLen(1) | nameUtf8(0..64) | photoSha256(32; zeros if no photo)
  * PROFILE_PHOTO: photoId(16) | index(4) | total(4) | jpegBytes  // <= 12 chunks
+ * REACTION: msgId(16) | updatedAt(8) | emojiLength(1) | emojiUtf8(0..32)
  * ```
  *
  * Size rules (anti-DoS, mirrored in [Protocol]):

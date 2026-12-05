@@ -10,8 +10,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.hamseda.walkie.data.security.LocalContentCipher
 
 /**
- * Room store for offline messaging. Version 2 adds the `peers` table
- * (user profiles keyed by identity fingerprint).
+ * Room store for offline messaging. Version 2 added `peers`; version 3
+ * adds message actions, reactions, and the atomic local-encryption marker.
  */
 @Database(
     entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class],

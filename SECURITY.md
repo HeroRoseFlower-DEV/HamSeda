@@ -44,6 +44,32 @@ completed the in-app pairing flow, against:
 | Data leakage via logs | No keys, audio, pairing material, or packet contents are logged; MAC addresses are redacted from the diagnostic log |
 | Clock-skew DoS (HS-08) | Wall-clock timestamps are diagnostic only; authentication uses AEAD + sequences, so offline phones with different clocks still connect |
 
+## Local content at rest (wire v6 release)
+
+Chat message bodies, denormalized peer display names, saved peer profile names,
+and the user's own profile name are encrypted locally with AES-256-GCM. The
+random 96-bit nonce is stored beside each ciphertext; the 128-bit GCM tag
+authenticates it. The AES-256 key is non-exportable through Android Keystore
+where supported and is scoped to this app installation.
+
+Room uses a versioned type converter for those text fields. A separate
+`content_security` marker records completion of the legacy plaintext
+migration. The migration rewrites messages and peer names in bounded batches
+inside one transaction and writes the marker only at commit, so interruption
+rolls back the entire migration rather than double-encrypting partially
+rewritten text. The DataStore profile-name migration uses its own boolean
+marker, independent of user-controlled text.
+
+This is **local at-rest protection**, not additional end-to-end encryption:
+the peer still receives message plaintext inside the existing authenticated
+AES-GCM session. Message IDs, peer fingerprints, timestamps, sender sequence,
+delivery state, reactions, pin/star flags, photo hashes/paths, and other
+non-text database metadata are not encrypted by this phase. Profile photo
+files and future attachments are also outside this implementation. Plaintext
+necessarily exists in process memory while a message is displayed or sent.
+Loss or invalidation of the app's Keystore key makes its encrypted local text
+unreadable; no cloud recovery key exists.
+
 ## Cryptographic construction
 
 1. **Key exchange:** ephemeral ECDH on NIST P-256 (`KeyPairGenerator("EC")`,

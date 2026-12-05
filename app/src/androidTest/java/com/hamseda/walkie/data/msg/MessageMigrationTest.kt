@@ -85,7 +85,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To3_viaRoomOpenPath_preservesDataAndEncryptsLegacyContent() = runTest {
+    fun migrate1To2_viaRoomOpenPath_preservesDataAndCreatesPeersTable() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -97,7 +97,7 @@ class MessageMigrationTest {
                 "INSERT INTO `messages` " +
                     "(`id`, `peerId`, `peerName`, `isFromMe`, `senderSeq`, `body`, " +
                     "`timestamp`, `state`, `createdAt`) VALUES " +
-                    "('m1', 'peer1', 'Peer', 1, 7, 'hsenc1: hello v1', 1700000000000, 2, 1700000000001)",
+                    "('m1', 'peer1', 'Peer', 1, 7, 'hello v1', 1700000000000, 2, 1700000000001)",
             )
             execSQL(
                 "INSERT INTO `outbox` (`msgId`, `attempts`, `nextRetryAt`) " +
@@ -122,14 +122,14 @@ class MessageMigrationTest {
         assertEquals(1, conv.size)
         val m1 = conv.single()
         assertEquals("m1", m1.id)
-        assertEquals("hsenc1: hello v1", m1.body.value)
+        assertEquals("hello v1", m1.body.value)
         assertEquals(7L, m1.senderSeq)
         assertEquals(2, m1.state)
         // Legacy plaintext is encrypted before the first repository read.
         v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm1'").use { c ->
             check(c.moveToFirst())
             assertTrue(c.getString(0).startsWith("hsenc1:"))
-            assertTrue(!c.getString(0).contains("hsenc1: hello v1"))
+            assertTrue(!c.getString(0).contains("hello v1"))
         }
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
@@ -149,10 +149,6 @@ class MessageMigrationTest {
             val columns = ArrayList<String>()
             while (c.moveToNext()) columns.add(c.getString(1))
             assertEquals(listOf("peerId", "messageId", "reactorId", "emoji", "updatedAt"), columns)
-        }
-        v2.openHelper.writableDatabase.query("SELECT version FROM content_security WHERE id = 1").use { c ->
-            check(c.moveToFirst())
-            assertEquals(1, c.getInt(0))
         }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))

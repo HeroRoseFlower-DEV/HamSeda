@@ -38,7 +38,6 @@ class SettingsRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val READ_RECEIPTS = booleanPreferencesKey("read_receipts")
         val PROFILE_NAME = stringPreferencesKey("profile_name")
-        val PROFILE_NAME_ENCRYPTED = booleanPreferencesKey("profile_name_encrypted")
     }
 
     val transportPreferenceFlow: Flow<TransportPreference> =
@@ -84,30 +83,20 @@ class SettingsRepository(private val context: Context) {
      * control channel on session setup. Empty = not set.
      */
     val profileNameFlow: Flow<String> =
-        context.dataStore.data
-            .map { preferences ->
-                (preferences[Keys.PROFILE_NAME] ?: "") to
-                    (preferences[Keys.PROFILE_NAME_ENCRYPTED] ?: false)
-            }
-            .map { (stored, encrypted) ->
-                when {
-                    encrypted -> LocalContentCipher.decrypt(stored)
-                    stored.isEmpty() -> ""
-                    else -> {
-                        // The boolean marker is separate from the user name,
-                        // so arbitrary names (including "hsenc1:...") are safe.
-                        context.dataStore.edit { preferences ->
-                            if (preferences[Keys.PROFILE_NAME] == stored &&
-                                preferences[Keys.PROFILE_NAME_ENCRYPTED] != true
-                            ) {
-                                preferences[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(stored)
-                                preferences[Keys.PROFILE_NAME_ENCRYPTED] = true
-                            }
-                        }
-                        stored
+        context.dataStore.data.map { it[Keys.PROFILE_NAME] ?: "" }.map { stored ->
+            if (stored.isEmpty() || LocalContentCipher.isEncrypted(stored)) {
+                LocalContentCipher.decryptIfEncrypted(stored)
+            } else {
+                // One-time migration of names saved by older builds. Compare
+                // inside edit so a concurrent user rename is never overwritten.
+                context.dataStore.edit { preferences ->
+                    if (preferences[Keys.PROFILE_NAME] == stored) {
+                        preferences[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(stored)
                     }
                 }
+                stored
             }
+        }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
 
@@ -143,7 +132,6 @@ class SettingsRepository(private val context: Context) {
     suspend fun setProfileName(v: String) {
         context.dataStore.edit {
             it[Keys.PROFILE_NAME] = LocalContentCipher.encrypt(v.trim().takeUtf8Bytes(Protocol.PROFILE_MAX_NAME_BYTES))
-            it[Keys.PROFILE_NAME_ENCRYPTED] = true
         }
     }
 }
