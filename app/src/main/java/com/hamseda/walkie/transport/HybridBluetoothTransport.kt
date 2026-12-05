@@ -102,17 +102,23 @@ class HybridBluetoothTransport(context: Context) : Transport {
      * does not prevent the other from working. Cancellation is different:
      * it belongs to the caller and must never be swallowed by runCatching.
      */
-    private suspend fun runChildOperation(label: String, action: suspend () -> Unit) {
-        try {
+    private suspend fun runChildOperation(label: String, action: suspend () -> Unit): Boolean {
+        return try {
             action()
+            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             AppLog.log(TAG, "$label failed: ${failure.javaClass.simpleName}: ${failure.message}")
+            false
         }
     }
 
     override suspend fun startDiscovery() {
+        if (hasActiveConnectionAttempt()) {
+            AppLog.log(TAG, "discovery ignored: a Bluetooth connection is active or starting")
+            return
+        }
         selectedChild = null
         _error.value = null
         _state.value = TransportState.IDLE
@@ -125,13 +131,15 @@ class HybridBluetoothTransport(context: Context) : Transport {
             return
         }
 
-        if (classicSupported) runChildOperation("Classic discovery") { classic.startDiscovery() }
-        if (leSupported) runChildOperation("LE discovery") { leLongRange.startDiscovery() }
+        val classicStarted = classicSupported &&
+            runChildOperation("Classic discovery") { classic.startDiscovery() }
+        val leStarted = leSupported &&
+            runChildOperation("LE discovery") { leLongRange.startDiscovery() }
 
         mergePeers()
         refreshChildState(null)
-        val started = classic.state.value == TransportState.DISCOVERING ||
-            leLongRange.state.value == TransportState.DISCOVERING
+        val started = (classicStarted && classic.state.value == TransportState.DISCOVERING) ||
+            (leStarted && leLongRange.state.value == TransportState.DISCOVERING)
         if (started) {
             _state.value = TransportState.DISCOVERING
         } else {
@@ -238,6 +246,10 @@ class HybridBluetoothTransport(context: Context) : Transport {
     }
 
     override suspend fun listen() {
+        if (hasActiveConnectionAttempt()) {
+            AppLog.log(TAG, "listen ignored: a Bluetooth connection is active or starting")
+            return
+        }
         connectionGeneration.incrementAndGet()
         waitingForLeFallback = false
         switchingToClassicFallback = false
@@ -253,13 +265,15 @@ class HybridBluetoothTransport(context: Context) : Transport {
             return
         }
 
-        if (classicSupported) runChildOperation("Classic listen") { classic.listen() }
-        if (leSupported) runChildOperation("LE listen") { leLongRange.listen() }
+        val classicStarted = classicSupported &&
+            runChildOperation("Classic listen") { classic.listen() }
+        val leStarted = leSupported &&
+            runChildOperation("LE listen") { leLongRange.listen() }
 
-        val classicReady = classicSupported &&
+        val classicReady = classicSupported && classicStarted &&
             classic.state.value != TransportState.FAILED &&
             classic.state.value != TransportState.UNAVAILABLE
-        val leReady = leSupported &&
+        val leReady = leSupported && leStarted &&
             leLongRange.state.value != TransportState.FAILED &&
             leLongRange.state.value != TransportState.UNAVAILABLE
         if (!classicReady && !leReady) {
@@ -310,6 +324,11 @@ class HybridBluetoothTransport(context: Context) : Transport {
         leLongRange.state.value == TransportState.CONNECTED -> leLongRange
         else -> null
     }
+
+    private fun hasActiveConnectionAttempt(): Boolean =
+        connectedChild() != null ||
+            classic.state.value == TransportState.CONNECTING ||
+            leLongRange.state.value == TransportState.CONNECTING
 
     private fun selectChild(child: Transport) {
         val other = if (child === classic) leLongRange else classic
