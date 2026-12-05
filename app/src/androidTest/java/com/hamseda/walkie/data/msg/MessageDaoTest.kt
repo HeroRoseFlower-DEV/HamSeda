@@ -162,6 +162,27 @@ class MessageDaoTest {
     }
 
     @Test
+    fun outgoingSequenceStaysMonotonicAfterLocalDeletion() = runTest {
+        assertEquals(
+            1L,
+            dao.insertOutgoingWithNextSequence(msg("seq-1", seq = 0L), OutboxEntity("seq-1")),
+        )
+        assertEquals(
+            2L,
+            dao.insertOutgoingWithNextSequence(msg("seq-2", seq = 0L), OutboxEntity("seq-2")),
+        )
+
+        // Deleting the latest outgoing message must not release its sequence.
+        assertEquals(1, dao.deleteMessageLocally("peer1", "seq-2"))
+        assertEquals(
+            3L,
+            dao.insertOutgoingWithNextSequence(msg("seq-3", seq = 0L), OutboxEntity("seq-3")),
+        )
+        assertEquals(3L, dao.lastOwnSeq("peer1"))
+        assertEquals(3L, dao.maxOwnSeq("peer1"))
+    }
+
+    @Test
     fun unreadCountsAndMarkRead() = runTest {
         dao.insertIncomingDedup(msg("u1", fromMe = false))
         dao.insertIncomingDedup(msg("u2", fromMe = false))
