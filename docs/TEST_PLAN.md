@@ -10,7 +10,7 @@ Each 20 ms frame must be fully assembled even if `AudioRecord.read()` returns a 
 
 Run at least ten PTT bursts after a 60-second session. Listen for clipping, noise pumping, tail suppression, gaps, and intelligibility; inspect the timing/queue/underrun diagnostics. Synthetic tests do not prove subjective quality on every microphone or vendor audio HAL implementation.
 
-> **Physical-device baseline:** use [`docs/MAIN_BASELINE_AUDIT.md`](MAIN_BASELINE_AUDIT.md) for historical log observations and [`docs/DEBUG_BASELINE.md`](DEBUG_BASELINE.md) for the current audit register and reproducible evidence requirements. CI compilation is not a substitute for tests on real radios and audio hardware. Do not mark unrun cases as passed.
+> **Physical-device baseline:** `docs/MAIN_BASELINE_AUDIT.md` is a historical record from an older app/protocol snapshot and must not be used as evidence for current builds. Current app and protocol values are maintained in `docs/BUILD_METADATA.md`; record new handset results against the exact APK commit and hash. Emulator/CI success is not a substitute for tests on real radios and audio hardware. Do not mark unrun cases as passed.
 
 ## 1. Automated tests (run in CI)
 
@@ -25,7 +25,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 | Area | File | What's verified |
 |---|---|---|
 | Chat protocol v7 | `MessagingCodecTest`, `FrameTest` | 48-byte message header, reply UUID roundtrip through single/chunk messages, 56-byte chunk offsets, reaction UTF-8 bounds and clear tombstones, known v7 messaging and attachment frames |
-| Local at-rest storage | `LocalContentCipherTest`, `MessageMigrationTest`, `MessageDaoTest` | AES-GCM converter roundtrip and nonce uniqueness, authenticated tamper rejection, prefix-like user text preservation, atomic v1→v3 database migration, reaction/pin/star persistence and local-delete cascade |
+| Local at-rest storage | `LocalContentCipherTest`, `MessageMigrationTest`, `MessageDaoTest` | AES-GCM converter roundtrip and nonce uniqueness, authenticated tamper rejection, prefix-like user text preservation, atomic v1→v5 database migration, reaction/pin/star persistence and local-delete cascade |
 
 | Frame codec | `FrameTest` | roundtrip, 29-byte header, max payload, rejection of bad magic/version/type, truncation, length mismatch, oversize; **timestamps NOT validated (HS-08: offline clocks may differ)** |
 | Crypto | `CryptoTest` | mutual ECDH key agreement, HKDF determinism, AES-GCM roundtrip, tamper/wrong-key/wrong-AAD rejection, nonce uniqueness, key commitment binds key/nonce/HELLO/salt, SAS equality, transcript binding, role complementarity, malformed pubkey rejection, key wipe |
@@ -40,9 +40,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 | Full session | `SessionHandshakeTest` | v7 HELLO→KEY_COMMIT→KEY_EXCHANGE ordering; handshake→SAS→IN_SESSION; PTT→grant→audio→release; SAS mismatch and post-commitment MITM tamper → AUTH_MISMATCH before SAS; abrupt transport loss → clean teardown |
 | Security (HS-01/02/05/07) | `SessionSecurityTest` | **bad-tag + huge seq does not poison replay window**; wrong session id dropped; duplicate rejected; concurrent malicious inputs don't race; **concurrent audio has unique monotonic wire seqs**; queue stays bounded; **playback failure → clean rollback (no fake IN_SESSION)**; **handshake/SAS timeouts fire (virtual time)** |
 
-`./gradlew :app:lintDebug` must be clean. The normal pull-request workflow runs unit tests, lint, and the debug APK build. A manual `workflow_dispatch` additionally compiles instrumented sources with
-`:app:assembleAndroidTest` and executes them with `:app:connectedDebugAndroidTest` on a
-clean API 35 Google APIs x86_64 emulator. AndroidX `GrantPermissionRule` grants the runtime permissions needed by tests without changing the app's permission policy. The emulator suite verifies actual JNI loading,
+`./gradlew :app:lintDebug` must be clean. For `pull_request` events, GitHub Actions runs unit tests, lint, debug APK assembly, and the Android instrumentation suite (`:app:assembleAndroidTest` plus `:app:connectedDebugAndroidTest`) on a clean API 35 Google APIs x86_64 emulator. `workflow_dispatch` runs the instrumentation suite as well and additionally builds release and minified-release APKs. AndroidX `GrantPermissionRule` grants the runtime permissions needed by tests without changing the app's permission policy. The emulator suite verifies actual JNI loading,
 packaged libopus encode/decode behavior, platform ECDH/AES-GCM behavior, declared core
 runtime permissions, and `MainActivity` recreation. Reports and emulator logs are uploaded
 as a workflow artifact even when the test step fails. Host-JVM tests intentionally do not

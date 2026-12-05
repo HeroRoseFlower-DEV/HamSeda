@@ -1,30 +1,30 @@
 # Main Branch Baseline Audit and Two-Device Validation
 
-> **Historical report warning (added 2026-10-15):** this document records observations from an earlier source snapshot, not a current-version audit. The source snapshot below is `80463e4e6ec095707d0d9de935b20f5668a6a3b9`, with app `1.1` / `versionCode=2` / wire protocol v3. The current source baseline is app `1.2` / `versionCode=3` / wire protocol v5; see [`DEBUG_BASELINE.md`](DEBUG_BASELINE.md). Do not attribute this report's device logs or outcomes to the current build unless tests are repeated against that build.
+> **Historical report warning (updated 2026-12-06):** this document records observations from an earlier source snapshot, not a current-version audit. The reviewed snapshot is `80463e4e6ec095707d0d9de935b20f5668a6a3b9`, with app `1.1` / `versionCode=2` / wire protocol v3. When this report was prepared, the then-current source was app `1.2` / `versionCode=3` / wire protocol v5; the current source has since advanced to wire protocol v7. See [`BUILD_METADATA.md`](BUILD_METADATA.md) for current build and protocol values. Do not attribute this report's device logs or outcomes to the current build unless tests are repeated against that build.
 
-**Status:** two physical-device log batches received. The earlier Wi-Fi Direct reconnect failures did not recur in the second batch; Bluetooth outbound-queue drops remain. Audio timing diagnostics have now been added to main; the exact diagnostic build still needs device validation. Formal 10-attempt baseline remains incomplete.  
+**Status at the time of review (2026-10-15):** two physical-device log batches received. The earlier Wi-Fi Direct reconnect failures did not recur in the second batch; Bluetooth outbound-queue drops remain. Audio timing diagnostics have now been added to main; the exact diagnostic build still needs device validation. Formal 10-attempt baseline remains incomplete.  
 **Branch reviewed:** `main`  
 **Source snapshot at review start:** `80463e4e6ec095707d0d9de935b20f5668a6a3b9`  
-**App version in source:** `1.1` (`versionCode=2`)  
-**Wire protocol:** v3  
+**App version in reviewed snapshot:** `1.1` (`versionCode=2`)  
+**Wire protocol in reviewed snapshot:** v3  
 **Purpose:** make the first validation milestone reproducible and prevent build success from being mistaken for real-radio/audio validation.
 
 > This document does not claim that two-device tests were performed. A repository/CI review cannot verify OEM radio behavior, microphone capture, audio routing, audible quality, range, or end-to-end latency. Fill in the result tables only after running the APK on physical devices.
 
 ## 1. Review summary
 
-### Confirmed in the reviewed source and documentation
+### Confirmed in the reviewed historical snapshot
 
 - The app has separate Wi-Fi Direct and Bluetooth Classic transports and a shared length-prefixed frame layer.
 - The session layer implements ephemeral P-256 ECDH, HKDF-SHA-256, AES-GCM-protected session traffic, transcript-bound key confirmation, six-digit short-authentication-string confirmation, replay protection, half-duplex floor control, liveness checks, and bounded handshake/SAS deadlines.
 - The audio path uses 48 kHz mono PCM internally and native libopus; the playback path uses a jitter buffer, bounded frame queues, and packet-loss concealment.
 - Logging is intended for diagnostics and the security documentation states that keys, audio content, and pairing material are not logged. Inspect the actual log bundle before sharing it anyway.
 - Unit-test coverage includes protocol/frame validation, cryptographic primitives, replay behavior, handshake/session transitions, queue bounds, jitter buffering, settings, and audio routing. An Android instrumented test exists for loading and exercising native Opus.
-- GitHub Actions runs unit tests, Android lint, a debug APK build, instrumented-test compilation, and checks the packaged native JNI library for the configured ABIs and ELF page alignment.
+- GitHub Actions runs unit tests, Android lint, and a debug APK build on pushes. Pull requests also execute Android instrumentation tests on an API 35 emulator. The workflow checks the packaged native JNI library for the configured ABIs and ELF page alignment; it does not validate radio behavior between two physical phones.
 
 ### Validation gaps found
 
-1. **No physical-device evidence is recorded in CI.** The workflow compiles the instrumented tests but does not run them against two real phones. The workflow cannot establish whether Wi-Fi Direct discovery, Bluetooth RFCOMM, audio focus, OEM routing, or screen-off operation works on a particular device pair.
+1. **No physical-device evidence is recorded in CI.** The workflow runs instrumentation tests on an API 35 emulator, but it does not connect two real phones. It cannot establish whether Wi-Fi Direct discovery, Bluetooth RFCOMM, audio focus, OEM routing, or screen-off operation works on a particular device pair.
 2. **No completed device baseline report is present.** The existing test plan describes manual tests, but a versioned result sheet with device/build identity, repeat counts, observations, and disposition is needed to compare builds without relying on memory.
 3. **Audio performance still requires measurement.** Source diagnostics include initialization information and jitter counters, but CI does not measure mouth-to-ear latency or subjective intelligibility. Do not infer those measurements from codec settings, buffer configuration, or a successful build.
 4. **Radio range is not a source-code-only property.** Record distances, environment, line of sight, interruptions, and recovery behavior. Do not claim a range improvement without comparable device measurements.

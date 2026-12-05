@@ -6,12 +6,9 @@ local.properties
 .idea/
 .DS_Store
 
-# Keystores — never commit signing keys
+# Signing material — never commit private keys
 *.jks
 *.keystore
-
-# Local SDK overrides
-local.properties
 
 # Native CMake/NDK intermediates
 .cxx/

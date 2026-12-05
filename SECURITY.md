@@ -44,7 +44,7 @@ completed the in-app pairing flow, against:
 | Data leakage via logs | No keys, audio, pairing material, or packet contents are logged; MAC addresses are redacted from the diagnostic log |
 | Clock-skew DoS (HS-08) | Wall-clock timestamps are diagnostic only; authentication uses AEAD + sequences, so offline phones with different clocks still connect |
 
-## Local content at rest (wire v7 release)
+## Local content at rest (wire protocol v7)
 
 Chat message bodies, denormalized peer display names, saved peer profile names,
 and the user's own profile name are encrypted locally with AES-256-GCM. The
