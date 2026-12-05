@@ -57,7 +57,9 @@ interface MessageDao {
     ): Long {
         require(msg.isFromMe) { "only outgoing messages allocate local sequences" }
         require(msg.id == outbox.msgId) { "message and outbox ids must match" }
-        val previous = lastOwnSeq(msg.peerId) ?: (maxOwnSeq(msg.peerId) ?: 0L)
+        // Reconcile with existing rows as a defensive backstop if a future
+        // code path or an older build inserted a message without the ledger.
+        val previous = maxOf(lastOwnSeq(msg.peerId) ?: 0L, maxOwnSeq(msg.peerId) ?: 0L)
         require(previous >= 0L && previous < Long.MAX_VALUE) {
             "outgoing message sequence is exhausted or invalid"
         }
