@@ -26,6 +26,21 @@ class LocalContentCipherTest {
     }
 
     @Test
+    fun emptyPlaintextUsesAuthenticatedGcmAndLegacyBareMarkerIsRejected() {
+        val stored = LocalContentCipher.encrypt("")
+        assertEquals("", LocalContentCipher.decrypt(stored))
+        val encoded = stored.removePrefix("hsenc1:")
+        assertTrue(Base64.decode(encoded, Base64.NO_WRAP).size >= 12 + 16)
+
+        try {
+            LocalContentCipher.decrypt("hsenc1:")
+            throw AssertionError("expected legacy empty marker rejection")
+        } catch (_: IllegalStateException) {
+            // Previous unauthenticated empty markers must be migrated first.
+        }
+    }
+
+    @Test
     fun tamperedCiphertextFailsClosed() {
         val stored = LocalContentCipher.encrypt("do not expose this")
         val bytes = Base64.decode(stored.removePrefix("hsenc1:"), Base64.NO_WRAP)
