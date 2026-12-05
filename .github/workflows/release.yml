@@ -5,6 +5,13 @@ on:
     tags:
       - "v[0-9]*.[0-9]*"
       - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Version tag to create and publish (for example v1.2)"
+        required: true
+        default: "v1.2"
+        type: string
 
 # Least privilege by default (round-7 L19): only the release job —
 # which publishes the GitHub Release — gets a write-capable token.
@@ -13,8 +20,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: hamseda-release-${{ github.ref }}
+  group: hamseda-release-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
+
+# The input is used only for workflow_dispatch; a tag-push run uses its ref name.
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
 jobs:
   ci-gate:
@@ -32,8 +43,8 @@ jobs:
           set -euo pipefail
           SHA="${{ github.sha }}"
           echo "Checking CI status for tagged commit $SHA"
-          # The tag points at a main-branch commit; android.yml runs on main
-          # pushes, so the commit must have a successful workflow run.
+          # Whether started by an annotated tag or manually from Actions,
+          # the exact source commit must already have a successful android.yml run.
           RUN_ID="$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=$SHA&status=success" \
             --jq '.workflow_runs[] | select(.name == "Build HamSeda APK" or .path == ".github/workflows/android.yml") | .id' \
             | head -n 1)"
@@ -136,7 +147,12 @@ jobs:
           set -euo pipefail
           metadata="$(./gradlew -q printReleaseMetadata)"
           IFS='|' read -r app_version app_code <<< "$metadata"
-          tag_version="${GITHUB_REF_NAME#v}"
+          release_tag="$RELEASE_TAG"
+          tag_version="${release_tag#v}"
+          if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag '$release_tag'; expected vMAJOR.MINOR or vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
           if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "::error::Unexpected app versionName: $app_version"
             exit 1
@@ -146,20 +162,31 @@ jobs:
             exit 1
           fi
           if [ "$tag_version" != "$app_version" ] && [ "$tag_version" != "${app_version}.0" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match app versionName $app_version."
+            echo "::error::Tag $release_tag does not match app versionName $app_version."
             exit 1
           fi
-          if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" != "tag" ]; then
-            echo "::error::Release tags must be annotated Git tags."
-            exit 1
-          fi
+
           mapfile -t version_tags < <(git tag --list "v*" --sort=-version:refname)
-          if [ "${version_tags[0]:-}" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::This tag is not the newest version tag; refusing an out-of-order release."
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$(git cat-file -t "refs/tags/$release_tag")" != "tag" ]; then
+              echo "::error::Release tags must be annotated Git tags."
+              exit 1
+            fi
+            if [ "${version_tags[0]:-}" != "$release_tag" ]; then
+              echo "::error::This tag is not the newest version tag; refusing an out-of-order release."
+              exit 1
+            fi
+            previous_index=1
+          else
+            if git show-ref --verify --quiet "refs/tags/$release_tag"; then
+              echo "::error::Tag $release_tag already exists; choose a new version."
+              exit 1
+            fi
+            previous_index=0
           fi
-          if [ "${#version_tags[@]}" -gt 1 ]; then
-            previous_tag="${version_tags[1]}"
+
+          if [ "${#version_tags[@]}" -gt "$previous_index" ]; then
+            previous_tag="${version_tags[$previous_index]}"
             previous_version_code="$(git show "$previous_tag:app/build.gradle.kts" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*$/\1/p' | head -n1)"
             if [[ ! "$previous_version_code" =~ ^[0-9]+$ ]]; then
               echo "::error::Could not read a numeric versionCode from previous tag $previous_tag."
@@ -170,7 +197,8 @@ jobs:
               exit 1
             fi
           fi
-          echo "Validated release tag $GITHUB_REF_NAME (versionName=$app_version, versionCode=$app_code)."
+          echo "Validated release tag $release_tag (versionName=$app_version, versionCode=$app_code)."
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "version_name=$app_version" >> "$GITHUB_OUTPUT"
           echo "version_code=$app_code" >> "$GITHUB_OUTPUT"
 
@@ -295,11 +323,11 @@ jobs:
           # Deterministic names: the publish step below references them
           # explicitly instead of a glob, so a stray file can never be
           # uploaded by accident.
-          cp "$APK" "release-assets/HamSeda-$GITHUB_REF_NAME.apk"
-          cp "$AAB" "release-assets/HamSeda-$GITHUB_REF_NAME.aab"
+          cp "$APK" "release-assets/HamSeda-$RELEASE_TAG.apk"
+          cp "$AAB" "release-assets/HamSeda-$RELEASE_TAG.aab"
           (
             cd release-assets
-            sha256sum "HamSeda-$GITHUB_REF_NAME.apk" "HamSeda-$GITHUB_REF_NAME.aab" > SHA256SUMS
+            sha256sum "HamSeda-$RELEASE_TAG.apk" "HamSeda-$RELEASE_TAG.aab" > SHA256SUMS
             sha256sum --check SHA256SUMS
           )
           echo "Release artifacts verified; SHA-256 manifest generated."
@@ -310,12 +338,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            "release-assets/HamSeda-$GITHUB_REF_NAME.apk" \
-            "release-assets/HamSeda-$GITHUB_REF_NAME.aab" \
+          # A manually started run creates an annotated tag on the exact
+          # CI-verified commit. A tag-push run already has its annotated tag.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$RELEASE_TAG" -m "HamSeda $RELEASE_TAG"
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
+          gh release create "$RELEASE_TAG" \
+            "release-assets/HamSeda-$RELEASE_TAG.apk" \
+            "release-assets/HamSeda-$RELEASE_TAG.aab" \
             release-assets/SHA256SUMS \
             --verify-tag \
-            --title "HamSeda $GITHUB_REF_NAME" \
+            --title "HamSeda $RELEASE_TAG" \
             --notes-file docs/RELEASE_NOTES_TEMPLATE.md
 
       - name: Remove temporary signing material
