@@ -42,6 +42,7 @@ interface MessageDao {
     @Transaction
     suspend fun insertOutgoing(msg: MessageEntity, outbox: OutboxEntity) {
         require(msg.isFromMe) { "only outgoing messages belong in the outbox" }
+        require(msg.senderSeq > 0L) { "outgoing message sequence must be positive" }
         require(msg.id == outbox.msgId) { "message and outbox ids must match" }
         insertMessage(msg)
         insertOutbox(outbox)
