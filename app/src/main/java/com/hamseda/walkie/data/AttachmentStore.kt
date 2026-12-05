@@ -30,6 +30,18 @@ data class StoredAttachment(
  * excluded from Android backup; transfer encryption is provided by SessionCrypto.
  */
 class AttachmentStore(private val context: Context) {
+    init {
+        // A process death may bypass the in-session cleanup callback. Remove
+        // only abandoned staging files at startup; completed outgoing/incoming
+        // .bin files remain referenced by message rows until local deletion.
+        runCatching {
+            File(context.filesDir, ROOT_NAME).resolve("incoming")
+                .listFiles()?.filter { it.isFile && it.extension == "part" }?.forEach { it.delete() }
+            File(context.filesDir, ROOT_NAME).resolve("outgoing")
+                .listFiles()?.filter { it.isFile && it.extension == "tmp" }?.forEach { it.delete() }
+        }
+    }
+
     private val root get() = File(context.filesDir, ROOT_NAME)
     private fun outgoingDir() = File(root, "outgoing").apply { mkdirs() }
     private fun incomingDir() = File(root, "incoming").apply { mkdirs() }

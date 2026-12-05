@@ -1260,6 +1260,9 @@ class MessagingEngine(
 
     private fun attachmentKey(peerId: String, id: UUID) = "$peerId:$id"
 
+    private fun stateHashHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
     private suspend fun onAttachmentStart(
         metadata: MessagingCodec.DecodedAttachmentStart,
         peerId: String,
@@ -1267,8 +1270,17 @@ class MessagingEngine(
         val id = metadata.msgId.toString()
         val existing = dao.getMessage(id)
         if (existing != null) {
-            if (existing.peerId == peerId && !ackChannel.trySend(peerId to id).isSuccess) {
+            val expectedHash = stateHashHex(metadata.sha256)
+            val sameAttachment = existing.peerId == peerId &&
+                existing.attachmentPath != null &&
+                existing.attachmentSizeBytes == metadata.fileSize &&
+                existing.attachmentSha256 == expectedHash &&
+                existing.attachmentName?.value == metadata.displayName &&
+                existing.attachmentMimeType == metadata.mimeType
+            if (sameAttachment && !ackChannel.trySend(peerId to id).isSuccess) {
                 Log.w(TAG, "attachment duplicate ACK queue full")
+            } else if (!sameAttachment) {
+                Log.w(TAG, "attachment UUID collision or metadata mismatch; no ACK")
             }
             return
         }
