@@ -24,7 +24,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 
 | Area | File | What's verified |
 |---|---|---|
-| Chat protocol v6 | `MessagingCodecTest`, `FrameTest` | 48-byte message header, reply UUID roundtrip through single/chunk messages, 56-byte chunk offsets, reaction UTF-8 bounds and clear tombstones, known v6 reaction frame |
+| Chat protocol v7 | `MessagingCodecTest`, `FrameTest` | 48-byte message header, reply UUID roundtrip through single/chunk messages, 56-byte chunk offsets, reaction UTF-8 bounds and clear tombstones, known v7 messaging and attachment frames |
 | Local at-rest storage | `LocalContentCipherTest`, `MessageMigrationTest`, `MessageDaoTest` | AES-GCM converter roundtrip and nonce uniqueness, authenticated tamper rejection, prefix-like user text preservation, atomic v1→v3 database migration, reaction/pin/star persistence and local-delete cascade |
 
 | Frame codec | `FrameTest` | roundtrip, 29-byte header, max payload, rejection of bad magic/version/type, truncation, length mismatch, oversize; **timestamps NOT validated (HS-08: offline clocks may differ)** |
@@ -37,7 +37,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 | Platform routing and Bluetooth discovery | `ModernizationTest` | deterministic API 31+ audio route priority and expiration of discovered non-bonded peers after the 120 s freshness TTL; bonded devices remain listed |
 | Native Opus | `OpusCodecInstrumentedTest` | Actual Android JNI load, runtime libopus version, 20 ms encode/decode, signal correlation/energy, DTX compaction during sustained silence, LBRR packet detection and prior-frame FEC decode, reset and bad-input rejection |
 | Framed socket | `FramedSocketTest` | delimiting, clean EOF → Closed, oversized envelope rejected, truncated frame → Error, oversized write rejected |
-| Full session | `SessionHandshakeTest` | v5 HELLO→KEY_COMMIT→KEY_EXCHANGE ordering; handshake→SAS→IN_SESSION; PTT→grant→audio→release; SAS mismatch and post-commitment MITM tamper → AUTH_MISMATCH before SAS; abrupt transport loss → clean teardown |
+| Full session | `SessionHandshakeTest` | v7 HELLO→KEY_COMMIT→KEY_EXCHANGE ordering; handshake→SAS→IN_SESSION; PTT→grant→audio→release; SAS mismatch and post-commitment MITM tamper → AUTH_MISMATCH before SAS; abrupt transport loss → clean teardown |
 | Security (HS-01/02/05/07) | `SessionSecurityTest` | **bad-tag + huge seq does not poison replay window**; wrong session id dropped; duplicate rejected; concurrent malicious inputs don't race; **concurrent audio has unique monotonic wire seqs**; queue stays bounded; **playback failure → clean rollback (no fake IN_SESSION)**; **handshake/SAS timeouts fire (virtual time)** |
 
 `./gradlew :app:lintDebug` must be clean. The normal pull-request workflow runs unit tests, lint, and the debug APK build. A manual `workflow_dispatch` additionally compiles instrumented sources with
@@ -308,7 +308,7 @@ For every physical test, record the device model, Android build/API level, app v
 
 ## Stage 2 — Image and file transfer (wire v7)
 
-Automated JVM tests cover attachment metadata/chunk/end codecs, UTF-8 and size bounds, exact chunk geometry, and Room v3→v4 migration. The sender stages SAF documents in app-private storage and streams chunks through the sealed control channel. The receiver writes bounded sequential chunks to a temporary file and inserts the chat item / sends the normal delivery ACK only after exact byte count and SHA-256 verification.
+Automated JVM tests cover attachment metadata/chunk/end codecs, UTF-8 and size bounds, exact chunk geometry; Android instrumentation covers Room v1→v5 migration, including attachment metadata and the outgoing-sequence ledger. The sender stages SAF documents in app-private storage and streams chunks through the sealed control channel. The receiver writes bounded sequential chunks to a temporary file and inserts the chat item / sends the normal delivery ACK only after exact byte count and SHA-256 verification.
 
 Physical acceptance (NOT RUN until tested with two real devices):
 - [ ] Transfer a small JPEG, PNG, PDF, and generic binary file over Wi-Fi Direct; verify the received bytes match the source SHA-256.
