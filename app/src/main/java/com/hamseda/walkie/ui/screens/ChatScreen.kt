@@ -142,6 +142,7 @@ fun ChatScreen(
     val online by vm.online.collectAsStateWithLifecycle()
     val attachmentSending by vm.attachmentSending.collectAsStateWithLifecycle()
     val attachmentSendFailed by vm.attachmentSendFailed.collectAsStateWithLifecycle()
+    val sendUiState by vm.sendUiState.collectAsStateWithLifecycle()
     val peerProfile by vm.peerProfile.collectAsStateWithLifecycle()
     val peerName by vm.peerName.collectAsStateWithLifecycle()
     // `dark` is the RESOLVED theme (user's ThemeMode override applied by
@@ -550,14 +551,11 @@ fun ChatScreen(
             }
             TelegramInput(
                 peerId = peerId,
-                onSend = { text, complete ->
-                    vm.send(text, replyToId) { saved ->
-                        if (saved) {
-                            replyToId = null
-                            vm.onTyping(false)
-                        }
-                        complete(saved)
-                    }
+                sendState = sendUiState,
+                onSend = { text -> vm.send(text, replyToId) },
+                onSendSucceeded = {
+                    replyToId = null
+                    vm.onTyping(false)
                 },
                 onTyping = { vm.onTyping(it) },
                 onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
@@ -850,7 +848,9 @@ private fun DateDivider(label: String, dark: Boolean) {
 @Composable
 private fun TelegramInput(
     peerId: String,
-    onSend: (String, (Boolean) -> Unit) -> Unit,
+    sendState: com.hamseda.walkie.ui.vm.ChatSendUiState,
+    onSend: (String) -> Long?,
+    onSendSucceeded: () -> Unit,
     onTyping: (Boolean) -> Unit,
     onAttach: () -> Unit,
     attachmentBusy: Boolean,
@@ -862,27 +862,40 @@ private fun TelegramInput(
     // and one Send tap away from going to the wrong person. (MainActivity
     // also keys the whole ChatScreen by peer; this is the second lock.)
     var text by rememberSaveable(key = "chatDraft/$peerId") { mutableStateOf("") }
-    // A pending operation is not durable UI state. Process death cancels the
-    // ViewModel coroutine, so restoring isSending=true would permanently
-    // disable this composer even though no send operation remains.
-    var isSending by remember { mutableStateOf(false) }
+    var pendingSendId by rememberSaveable(key = "chatPendingSend/$peerId") {
+        mutableStateOf<Long?>(null)
+    }
     var sendFailed by rememberSaveable(key = "chatSendFailed/$peerId") { mutableStateOf(false) }
 
-    fun submit() {
-        val t = text.trim()
-        if (t.isEmpty() || isSending) return
-        isSending = true
-        sendFailed = false
-        onSend(t) { saved ->
-            isSending = false
-            if (saved) {
+    // The pending id is saveable while ChatViewModel keeps the operation
+    // alive across configuration changes. If Android recreates the process,
+    // a fresh ViewModel has requestId=0; clear only the stale pending marker
+    // and leave the user's draft intact for an explicit retry.
+    LaunchedEffect(sendState) {
+        val pending = pendingSendId ?: return@LaunchedEffect
+        when {
+            sendState.requestId == 0L -> pendingSendId = null
+            sendState.requestId == pending && !sendState.isSending && sendState.succeeded -> {
                 text = ""
-            } else {
-                // Keep the draft and the reply target; the user can retry.
+                pendingSendId = null
+                sendFailed = false
+                onSendSucceeded()
+            }
+            sendState.requestId == pending && !sendState.isSending && sendState.failed -> {
+                pendingSendId = null
                 sendFailed = true
             }
         }
     }
+
+    fun submit() {
+        val t = text.trim()
+        if (t.isEmpty() || sendState.isSending || pendingSendId != null) return
+        sendFailed = false
+        pendingSendId = onSend(t)
+    }
+
+    val isSending = sendState.isSending || pendingSendId != null
 
     val barBg = if (dark) TelegramColors.InputBarDark else TelegramColors.InputBarLight
 
