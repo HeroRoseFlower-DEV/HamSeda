@@ -289,6 +289,18 @@ fun ChatScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
+                } else if (messages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.msg_chat_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 } else {
                     LazyColumn(
                         state = listState,
