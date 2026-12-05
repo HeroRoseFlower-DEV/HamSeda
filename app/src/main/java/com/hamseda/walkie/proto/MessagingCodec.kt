@@ -76,10 +76,14 @@ object MessagingCodec {
         }
     }
 
+    /** Decodes strict UTF-8 message bytes, including text reassembled from CHUNK frames. */
+    fun decodeMessageText(bytes: ByteArray): String =
+        decodeUtf8Strict(bytes, "message text")
+
     /** Decodes an MSG payload. */
     fun decodeText(payload: ByteArray): DecodedText {
         val h = Header.read(payload, minSize = Header.SIZE + 1)
-        val text = decodeUtf8Strict(payload.copyOfRange(Header.SIZE, payload.size), "message text")
+        val text = decodeMessageText(payload.copyOfRange(Header.SIZE, payload.size))
         return DecodedText(h.msgId, h.senderSeq, h.timestamp, text, h.replyToId)
     }
 
