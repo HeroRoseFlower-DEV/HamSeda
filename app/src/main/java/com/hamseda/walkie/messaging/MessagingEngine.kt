@@ -1354,45 +1354,51 @@ class MessagingEngine(
         metadata: MessagingCodec.DecodedAttachmentStart,
         peerId: String,
     ) {
-        val id = metadata.msgId.toString()
-        val existing = dao.getMessage(id)
-        if (existing != null) {
-            val expectedHash = stateHashHex(metadata.sha256)
-            val sameAttachment = existing.peerId == peerId &&
-                existing.attachmentPath != null &&
-                existing.attachmentSizeBytes == metadata.fileSize &&
-                existing.attachmentSha256 == expectedHash &&
-                existing.attachmentName?.value == metadata.displayName &&
-                existing.attachmentMimeType == metadata.mimeType
-            if (sameAttachment && !ackChannel.trySend(peerId to id).isSuccess) {
-                Log.w(TAG, "attachment duplicate ACK queue full")
-            } else if (!sameAttachment) {
-                Log.w(TAG, "attachment UUID collision or metadata mismatch; no ACK")
+        var retainedByTransfer = false
+        try {
+            val id = metadata.msgId.toString()
+            val existing = dao.getMessage(id)
+            if (existing != null) {
+                val expectedHash = stateHashHex(metadata.sha256)
+                val sameAttachment = existing.peerId == peerId &&
+                    existing.attachmentPath != null &&
+                    existing.attachmentSizeBytes == metadata.fileSize &&
+                    existing.attachmentSha256 == expectedHash &&
+                    existing.attachmentName?.value == metadata.displayName &&
+                    existing.attachmentMimeType == metadata.mimeType
+                if (sameAttachment && !ackChannel.trySend(peerId to id).isSuccess) {
+                    Log.w(TAG, "attachment duplicate ACK queue full")
+                } else if (!sameAttachment) {
+                    Log.w(TAG, "attachment UUID collision or metadata mismatch; no ACK")
+                }
+                return
             }
-            return
-        }
 
-        pruneAttachmentTransfers()
-        val key = attachmentKey(peerId, metadata.msgId)
-        incomingAttachments.remove(key)?.let(::discardIncomingAttachment)
-        if (incomingAttachments.size >= MAX_INCOMING_ATTACHMENTS) {
-            Log.w(TAG, "too many concurrent incoming attachments; rejecting $id")
-            return
+            pruneAttachmentTransfers()
+            val key = attachmentKey(peerId, metadata.msgId)
+            incomingAttachments.remove(key)?.let(::discardIncomingAttachment)
+            if (incomingAttachments.size >= MAX_INCOMING_ATTACHMENTS) {
+                Log.w(TAG, "too many concurrent incoming attachments; rejecting $id")
+                return
+            }
+            val temp = try {
+                attachmentStore.createIncomingTemp(metadata.msgId)
+            } catch (e: Exception) {
+                Log.w(TAG, "could not create incoming attachment file", e)
+                return
+            }
+            val writer = try {
+                withContext(Dispatchers.IO) { FileOutputStream(temp, false).buffered() }
+            } catch (e: Exception) {
+                attachmentStore.discardPartial(temp)
+                Log.w(TAG, "could not open incoming attachment file", e)
+                return
+            }
+            incomingAttachments[key] = IncomingAttachment(metadata, temp, writer)
+            retainedByTransfer = true
+        } finally {
+            if (!retainedByTransfer) metadata.sha256.fill(0)
         }
-        val temp = try {
-            attachmentStore.createIncomingTemp(metadata.msgId)
-        } catch (e: Exception) {
-            Log.w(TAG, "could not create incoming attachment file", e)
-            return
-        }
-        val writer = try {
-            withContext(Dispatchers.IO) { FileOutputStream(temp, false).buffered() }
-        } catch (e: Exception) {
-            attachmentStore.discardPartial(temp)
-            Log.w(TAG, "could not open incoming attachment file", e)
-            return
-        }
-        incomingAttachments[key] = IncomingAttachment(metadata, temp, writer)
     }
 
     private suspend fun onAttachmentChunk(
@@ -1441,54 +1447,65 @@ class MessagingEngine(
     ) {
         val key = attachmentKey(peerId, end.fileId)
         val state = incomingAttachments.remove(key) ?: return
-        withContext(Dispatchers.IO) { runCatching { state.output.close() } }
-        if (state.nextIndex != state.metadata.totalChunks ||
-            end.totalChunks != state.metadata.totalChunks ||
-            end.fileSize != state.metadata.fileSize ||
-            state.receivedBytes != state.metadata.fileSize
-        ) {
-            attachmentStore.discardPartial(state.tempFile)
-            return
-        }
+        try {
+            withContext(Dispatchers.IO) { runCatching { state.output.close() } }
+            if (state.nextIndex != state.metadata.totalChunks ||
+                end.totalChunks != state.metadata.totalChunks ||
+                end.fileSize != state.metadata.fileSize ||
+                state.receivedBytes != state.metadata.fileSize
+            ) {
+                attachmentStore.discardPartial(state.tempFile)
+                return
+            }
 
-        val file = attachmentStore.commitReceived(
-            end.fileId, state.tempFile, state.metadata.fileSize, state.metadata.sha256,
-        ) ?: return
-        val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
-        val incoming = MessageEntity(
-            id = end.fileId.toString(),
-            peerId = peerId,
-            peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
-            isFromMe = false,
-            senderSeq = state.metadata.senderSeq,
-            body = SecureText(""),
-            timestamp = state.metadata.timestamp,
-            attachmentPath = file.absolutePath,
-            attachmentName = SecureText(state.metadata.displayName),
-            attachmentMimeType = state.metadata.mimeType,
-            attachmentSizeBytes = state.metadata.fileSize,
-            attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
-            state = MessageState.DELIVERED,
-        )
-        val inserted = try {
-            dao.insertIncomingDedup(incoming)
-        } catch (e: Exception) {
-            attachmentStore.deleteLocalFile(file.absolutePath)
-            Log.w(TAG, "could not persist received attachment", e)
-            return
-        }
-        if (!inserted) attachmentStore.deleteLocalFile(file.absolutePath)
-        if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
-            Log.w(TAG, "attachment ACK queue full; sender will retry")
-        }
-        if (activePeer.value == peerId) {
-            maybeSendReadReceipt(end.fileId.toString(), peerId)
+            val file = try {
+                attachmentStore.commitReceived(
+                    end.fileId, state.tempFile, state.metadata.fileSize, state.metadata.sha256,
+                )
+            } catch (e: Exception) {
+                attachmentStore.discardPartial(state.tempFile)
+                Log.w(TAG, "could not verify completed attachment", e)
+                return
+            } ?: return
+            val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+            val incoming = MessageEntity(
+                id = end.fileId.toString(),
+                peerId = peerId,
+                peerName = SecureText(storedName.ifEmpty { peerDisplayName(peerId) }),
+                isFromMe = false,
+                senderSeq = state.metadata.senderSeq,
+                body = SecureText(""),
+                timestamp = state.metadata.timestamp,
+                attachmentPath = file.absolutePath,
+                attachmentName = SecureText(state.metadata.displayName),
+                attachmentMimeType = state.metadata.mimeType,
+                attachmentSizeBytes = state.metadata.fileSize,
+                attachmentSha256 = state.metadata.sha256.joinToString("") { "%02x".format(it) },
+                state = MessageState.DELIVERED,
+            )
+            val inserted = try {
+                dao.insertIncomingDedup(incoming)
+            } catch (e: Exception) {
+                attachmentStore.deleteLocalFile(file.absolutePath)
+                Log.w(TAG, "could not persist received attachment", e)
+                return
+            }
+            if (!inserted) attachmentStore.deleteLocalFile(file.absolutePath)
+            if (!ackChannel.trySend(peerId to end.fileId.toString()).isSuccess) {
+                Log.w(TAG, "attachment ACK queue full; sender will retry")
+            }
+            if (activePeer.value == peerId) {
+                maybeSendReadReceipt(end.fileId.toString(), peerId)
+            }
+        } finally {
+            state.metadata.sha256.fill(0)
         }
     }
 
     private fun discardIncomingAttachment(state: IncomingAttachment) {
         runCatching { state.output.close() }
         attachmentStore.discardPartial(state.tempFile)
+        state.metadata.sha256.fill(0)
     }
 
     private fun pruneAttachmentTransfers() {
@@ -1503,8 +1520,9 @@ class MessagingEngine(
     }
 
     private fun clearAttachmentTransfers() {
-        incomingAttachments.values.forEach(::discardIncomingAttachment)
-        incomingAttachments.clear()
+        incomingAttachments.entries.toList().forEach { (key, state) ->
+            if (incomingAttachments.remove(key, state)) discardIncomingAttachment(state)
+        }
     }
 
     // --------------------------------------------------------- peer profile
