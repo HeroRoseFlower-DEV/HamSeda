@@ -46,6 +46,45 @@ class LongRangeRadioPolicyTest {
     }
 
     @Test
+    fun staleOrFailedLeCallbacksCannotContinueAnOutgoingAttempt() {
+        assertTrue(
+            isCurrentLeConnectionAttempt(
+                expectedGeneration = 4L,
+                currentGeneration = 4L,
+                state = TransportState.CONNECTING,
+            ),
+        )
+        assertFalse(
+            isCurrentLeConnectionAttempt(
+                expectedGeneration = 4L,
+                currentGeneration = 5L,
+                state = TransportState.CONNECTING,
+            ),
+        )
+        assertFalse(
+            isCurrentLeConnectionAttempt(
+                expectedGeneration = 4L,
+                currentGeneration = 4L,
+                state = TransportState.FAILED,
+            ),
+        )
+        assertFalse(
+            isCurrentLeConnectionAttempt(
+                expectedGeneration = 4L,
+                currentGeneration = 4L,
+                state = TransportState.IDLE,
+            ),
+        )
+        assertFalse(
+            isCurrentLeConnectionAttempt(
+                expectedGeneration = 4L,
+                currentGeneration = 4L,
+                state = TransportState.CONNECTED,
+            ),
+        )
+    }
+
+    @Test
     fun leDynamicPsmIsEncodedAndDecodedInNetworkByteOrder() {
         val encoded = LongRangeRadioPolicy.encodeLePsm(0x0081)
         assertArrayEquals(byteArrayOf(0x00, 0x81.toByte()), encoded)
