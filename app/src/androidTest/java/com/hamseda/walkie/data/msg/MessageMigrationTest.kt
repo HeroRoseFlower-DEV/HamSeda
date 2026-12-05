@@ -97,7 +97,8 @@ class MessageMigrationTest {
                 "INSERT INTO `messages` " +
                     "(`id`, `peerId`, `peerName`, `isFromMe`, `senderSeq`, `body`, " +
                     "`timestamp`, `state`, `createdAt`) VALUES " +
-                    "('m1', 'peer1', 'Peer', 1, 7, 'hsenc1: hello v1', 1700000000000, 2, 1700000000001)",
+                    "('m1', 'peer1', 'Peer', 1, 7, 'hsenc1: hello v1', 1700000000000, 2, 1700000000001), " +
+                    "('m-empty', 'peer1', '', 1, 8, '', 1700000000000, 2, 1700000000002)",
             )
             execSQL(
                 "INSERT INTO `outbox` (`msgId`, `attempts`, `nextRetryAt`) " +
@@ -124,17 +125,25 @@ class MessageMigrationTest {
 
         // v1 message row survived with all columns intact.
         val conv = dao.observeConversation("peer1").first()
-        assertEquals(1, conv.size)
-        val m1 = conv.single()
+        assertEquals(2, conv.size)
+        val m1 = conv.single { it.id == "m1" }
+        val emptyMessage = conv.single { it.id == "m-empty" }
+        assertEquals("", emptyMessage.body.value)
+        assertEquals("", emptyMessage.peerName.value)
         assertEquals("m1", m1.id)
         assertEquals("hsenc1: hello v1", m1.body.value)
         assertEquals(7L, m1.senderSeq)
         assertEquals(2, m1.state)
-        // Legacy plaintext is encrypted before the first repository read.
+        // Legacy plaintext and empty values are encrypted before repository reads.
         v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm1'").use { c ->
             check(c.moveToFirst())
             assertTrue(c.getString(0).startsWith("hsenc1:"))
             assertTrue(!c.getString(0).contains("hsenc1: hello v1"))
+        }
+        v2.openHelper.writableDatabase.query("SELECT body FROM messages WHERE id = 'm-empty'").use { c ->
+            check(c.moveToFirst())
+            assertTrue(c.getString(0).startsWith("hsenc1:"))
+            assertTrue(c.getString(0) != "hsenc1:")
         }
         // v1 outbox row survived.
         assertEquals(1, dao.outboxCount())
@@ -168,13 +177,13 @@ class MessageMigrationTest {
         }
         v2.openHelper.writableDatabase.query("SELECT version FROM content_security WHERE id = 1").use { c ->
             check(c.moveToFirst())
-            assertEquals(1, c.getInt(0))
+            assertEquals(2, c.getInt(0))
         }
         v2.openHelper.writableDatabase.query(
             "SELECT lastOwnSeq FROM peer_sequences WHERE peerId = 'peer1'",
         ).use { cursor ->
             check(cursor.moveToFirst())
-            assertEquals(7L, cursor.getLong(0))
+            assertEquals(8L, cursor.getLong(0))
         }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
