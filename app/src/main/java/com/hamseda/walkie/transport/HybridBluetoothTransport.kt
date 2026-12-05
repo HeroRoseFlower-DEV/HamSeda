@@ -97,6 +97,21 @@ class HybridBluetoothTransport(context: Context) : Transport {
         _error.value = null
     }
 
+    /**
+     * Child transport operations are best-effort so one unavailable radio
+     * does not prevent the other from working. Cancellation is different:
+     * it belongs to the caller and must never be swallowed by runCatching.
+     */
+    private suspend fun runChildOperation(label: String, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLog.log(TAG, "$label failed: ${failure.javaClass.simpleName}: ${failure.message}")
+        }
+    }
+
     override suspend fun startDiscovery() {
         selectedChild = null
         _error.value = null
@@ -110,8 +125,8 @@ class HybridBluetoothTransport(context: Context) : Transport {
             return
         }
 
-        if (classicSupported) runCatching { classic.startDiscovery() }
-        if (leSupported) runCatching { leLongRange.startDiscovery() }
+        if (classicSupported) runChildOperation("Classic discovery") { classic.startDiscovery() }
+        if (leSupported) runChildOperation("LE discovery") { leLongRange.startDiscovery() }
 
         mergePeers()
         refreshChildState(null)
@@ -131,8 +146,8 @@ class HybridBluetoothTransport(context: Context) : Transport {
     }
 
     override suspend fun stopDiscovery() {
-        runCatching { classic.stopDiscovery() }
-        runCatching { leLongRange.stopDiscovery() }
+        runChildOperation("Classic stop discovery") { classic.stopDiscovery() }
+        runChildOperation("LE stop discovery") { leLongRange.stopDiscovery() }
         mergePeers()
         if (selectedChild == null && _state.value == TransportState.DISCOVERING) {
             _state.value = TransportState.IDLE
@@ -190,7 +205,7 @@ class HybridBluetoothTransport(context: Context) : Transport {
                         TAG,
                         "LE long-range setup did not complete; retrying the same peer over Classic RFCOMM",
                     )
-                    runCatching { leLongRange.disconnect() }
+                    runChildOperation("LE fallback disconnect") { leLongRange.disconnect() }
                     if (connectionGeneration.get() != attempt) return
                     selectedChild = classic
                     waitingForLeFallback = false
@@ -238,8 +253,8 @@ class HybridBluetoothTransport(context: Context) : Transport {
             return
         }
 
-        if (classicSupported) runCatching { classic.listen() }
-        if (leSupported) runCatching { leLongRange.listen() }
+        if (classicSupported) runChildOperation("Classic listen") { classic.listen() }
+        if (leSupported) runChildOperation("LE listen") { leLongRange.listen() }
 
         val classicReady = classicSupported &&
             classic.state.value != TransportState.FAILED &&
@@ -275,8 +290,8 @@ class HybridBluetoothTransport(context: Context) : Transport {
         connectionGeneration.incrementAndGet()
         waitingForLeFallback = false
         switchingToClassicFallback = false
-        runCatching { classic.disconnect() }
-        runCatching { leLongRange.disconnect() }
+        runChildOperation("Classic disconnect") { classic.disconnect() }
+        runChildOperation("LE disconnect") { leLongRange.disconnect() }
         selectedChild = null
         _state.value = TransportState.IDLE
         _error.value = null
@@ -305,7 +320,7 @@ class HybridBluetoothTransport(context: Context) : Transport {
             ) return
             selectedChild = child
         }
-        scope.launch { runCatching { other.disconnect() } }
+        scope.launch { runChildOperation("inactive Bluetooth transport disconnect") { other.disconnect() } }
         _state.value = child.state.value
         _error.value = child.error.value
     }
