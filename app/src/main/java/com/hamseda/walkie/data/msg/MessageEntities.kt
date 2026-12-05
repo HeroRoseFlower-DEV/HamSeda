@@ -157,6 +157,16 @@ data class PeerEntity(
 
 
 /**
+ * Per-peer outgoing sequence high-water mark. It deliberately has no foreign
+ * key to messages: local message deletion must never make a senderSeq reusable.
+ */
+@Entity(tableName = "peer_sequences")
+data class PeerSequenceEntity(
+    @PrimaryKey val peerId: String,
+    val lastOwnSeq: Long,
+)
+
+/**
  * Records the version of the local at-rest encryption migration.
  * The singleton row is created only after every legacy text cell is encrypted.
  */
