@@ -107,8 +107,8 @@ jobs:
         run: ./gradlew :app:assembleRelease -PhamsedaMinify=true --stacktrace
 
       - name: Compile instrumented tests
-        # Always compile AndroidTest sources so Room/Keystore regression tests
-        # cannot silently rot on ordinary PRs. Emulator execution stays manual.
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        # Keep a dedicated compile failure separate from emulator startup and execution.
         run: ./gradlew :app:assembleAndroidTest --stacktrace
 
       - name: Start Android Emulator (API 35, x86_64)

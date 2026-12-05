@@ -2255,12 +2255,12 @@ class SessionManager(
             // Offline messaging frames: bounds-checked here; deeper codec
             // validation happens in MessagingEngine after authentication.
             MessageType.MSG ->
-                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT) null
+                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..(Protocol.MSG_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
                 if (plaintext.size in
                     (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..
-                    Protocol.MSG_CHUNK_PLAINTEXT
+                    (Protocol.MSG_CHUNK_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid CHUNK payload length"
             MessageType.REACTION ->
                 if (plaintext.size in Protocol.REACTION_MIN_PAYLOAD_BYTES..Protocol.REACTION_MAX_PAYLOAD_BYTES) null
@@ -2279,7 +2279,7 @@ class SessionManager(
             MessageType.PROFILE_PHOTO ->
                 if (plaintext.size in
                     (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
-                    Protocol.MSG_CHUNK_PLAINTEXT
+                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
                 ) null else "invalid PROFILE_PHOTO payload length"
             MessageType.KEY_CONFIRM ->
                 if (plaintext.size == 33) null else "invalid KEY_CONFIRM payload length"

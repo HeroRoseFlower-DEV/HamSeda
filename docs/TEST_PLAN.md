@@ -287,23 +287,6 @@ Physical/API 37 acceptance remains **NOT RUN** until verified on an API 37 emula
 - [ ] Confirm Bluetooth Classic permission/discoverability behavior remains independent of local-network permission.
 
 
-### Phase 0/1 — Secure storage and essential chat (wire protocol v6)
-
-Automated coverage added in this phase:
-- `LocalContentCipherTest`: Room converter round trip, fresh GCM nonce, ciphertext not containing plaintext, and tamper authentication failure.
-- `MessageMigrationTest`: v1→v2→v3 migration preserves legacy content and outbox state, and re-encrypts legacy message bodies before repository reads.
-- `MessageDaoTest`: local pin/save flags, reaction persistence, and cascading local deletion of the message, its reaction, and pending outbox row.
-- `MessagingCodecTest`: v6 reply target round trips in single-frame and chunked messages; reaction encode/decode, clear tombstones, invalid sizes, and UTF-8 validation.
-- `FrameTest`: v6 reaction frame type is recognized by the protocol type registry.
-
-Physical two-phone acceptance remains NOT RUN:
-- [ ] Install the same v6 build on two Android 8+ phones; confirm the first-contact SAS and session establishment remain successful.
-- [ ] Send ordinary and multi-chunk Persian/English messages with and without a reply; verify the reply preview resolves on the recipient.
-- [ ] Disconnect one phone, queue messages and reaction changes, reconnect, and confirm messages/reactions are delivered once and in the right conversation.
-- [ ] Verify delivered/read states, typing TTL, reaction clear, local pin/save, search, copy, and local deletion.
-- [ ] Upgrade a phone with an existing v2 message database; verify the conversation list, message history, and outbox survive and stored message/profile strings no longer appear as plaintext in SQLite.
-- [ ] Confirm v5 builds are rejected by the strict version check and both devices must use v6.
-
 ## Official release and compatibility evidence
 
 A successful build is recorded as build-only evidence unless the relevant runtime scenario was executed. Use the version-specific release gate in docs/RELEASE_PROCESS.md before publishing. Never mark API 37 permission enforcement or physical radio/audio cases as passed based only on the API 35 emulator job.

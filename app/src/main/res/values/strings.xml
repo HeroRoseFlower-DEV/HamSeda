@@ -195,10 +195,10 @@
     <string name="msg_action_clear_search">Clear search</string>
     <string name="msg_action_reply">Reply</string>
     <string name="msg_action_copy">Copy</string>
-    <string name="msg_action_pin">Pin on this device</string>
-    <string name="msg_action_unpin">Unpin on this device</string>
-    <string name="msg_action_star">Save on this device</string>
-    <string name="msg_action_unstar">Remove saved status on this device</string>
+    <string name="msg_action_pin">Pin</string>
+    <string name="msg_action_unpin">Unpin</string>
+    <string name="msg_action_star">Save</string>
+    <string name="msg_action_unstar">Remove saved status</string>
     <string name="msg_action_delete_local">Delete on this device</string>
     <string name="msg_action_cancel">Cancel</string>
     <string name="msg_replying_to">Replying to</string>

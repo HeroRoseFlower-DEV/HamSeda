@@ -21,20 +21,7 @@
 - **اتصال بلوتوث:** برای گوشی‌هایی که Wi‑Fi Direct در دسترس نیست یا ترجیح می‌دهید از بلوتوث استفاده کنید.
 - **صدای Opus:** برای انتقال بهینهٔ صدا.
 - **جفت‌سازی امن:** در اولین اتصال، کد شش‌رقمی نمایش‌داده‌شده روی هر دو گوشی را با هم مقایسه کنید.
-- **گفتگوی متنی آفلاین:** پیام‌های رمزنگاری‌شده، صف ارسال، وضعیت تحویل و خوانده‌شدن و نشانگر تایپ.
-- **ابزارهای گفتگو:** پاسخ به پیام، واکنش ایموجی، جست‌وجو، کپی متن و سنجاق/ذخیرهٔ محلی روی همان گوشی.
 - **کارکرد بدون اینترنت:** برای برقراری تماس نیازی به ثبت‌نام یا اتصال به سرویس آنلاین نیست.
-
-### مشخصات نسخهٔ فعلی
-
-| مشخصات | مقدار |
-|---|---:|
-| نسخهٔ نمایشی برنامه (`versionName`) | `1.2` |
-| کد نسخه (`versionCode`) | `3` |
-| پروتکل ارتباطی سیم (`Protocol.VERSION`) | `6` |
-| نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
-| Android Gradle Plugin | `9.5.2` |
-| Gradle Wrapper | `9.9.2` |
 
 ### چه چیزهایی لازم است؟
 
@@ -75,8 +62,6 @@
 - **Bluetooth:** Use Bluetooth when Wi‑Fi Direct is unavailable or not the preferred option.
 - **Opus audio:** Efficient audio encoding for voice communication.
 - **Secure pairing:** On the first connection, compare the six-digit code shown on both phones before continuing.
-- **Offline text chat:** Encrypted messages, queued delivery, sent/delivered/read states, and typing indicators.
-- **Chat tools:** Reply, emoji reactions, chat search, copy text, and local-only pinned/saved messages.
 - **Works offline:** No sign-up or online service is needed to start a conversation.
 
 ### What you need

@@ -14,7 +14,7 @@ import com.hamseda.walkie.data.security.LocalContentCipher
  * (user profiles keyed by identity fingerprint).
  */
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class],
+    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class],
     version = 3,
     exportSchema = false,
 )
@@ -59,6 +59,12 @@ abstract class MessageDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_reactions_peerId` ON `message_reactions` (`peerId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_reactions_messageId` ON `message_reactions` (`messageId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `content_security` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`version` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
             }
         }
 
@@ -69,71 +75,70 @@ abstract class MessageDatabase : RoomDatabase() {
          */
         val SECURE_CONTENT_CALLBACK = object : RoomDatabase.Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) {
-                // Prevent replaced legacy plaintext cells from remaining in
-                // SQLite free pages after the one-time encryption migration.
+                // A separate marker (not a user-controlled text prefix) records
+                // completion. The one transaction guarantees that a crash rolls
+                // back every rewrite and cannot trigger double-encryption later.
                 db.execSQL("PRAGMA secure_delete = ON")
+                val encryptedVersion = db.query(
+                    "SELECT version FROM `content_security` WHERE id = 1",
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                }
+                if (encryptedVersion >= 1) return
 
-                fun migrateMessagesBatch(): Boolean {
-                    val batch = mutableListOf<Triple<String, String, String>>()
-                    db.query(
-                        "SELECT `id`, `body`, `peerName` FROM `messages` " +
-                            "WHERE substr(`body`, 1, 7) != 'hsenc1:' " +
-                            "OR substr(`peerName`, 1, 7) != 'hsenc1:' LIMIT 64",
-                    ).use { cursor ->
-                        while (cursor.moveToNext()) {
-                            batch += Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+                db.beginTransaction()
+                try {
+                    var lastMessageId = ""
+                    while (true) {
+                        val batch = mutableListOf<Triple<String, String, String>>()
+                        db.query(
+                            "SELECT `id`, `body`, `peerName` FROM `messages` " +
+                                "WHERE `id` > ? ORDER BY `id` LIMIT 64",
+                            arrayOf(lastMessageId),
+                        ).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                batch += Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+                            }
                         }
-                    }
-                    if (batch.isEmpty()) return false
-                    db.beginTransaction()
-                    try {
+                        if (batch.isEmpty()) break
                         batch.forEach { (id, body, name) ->
                             db.execSQL(
                                 "UPDATE `messages` SET `body` = ?, `peerName` = ? WHERE `id` = ?",
-                                arrayOf(
-                                    LocalContentCipher.encryptIfPlain(body),
-                                    LocalContentCipher.encryptIfPlain(name),
-                                    id,
-                                ),
+                                arrayOf(LocalContentCipher.encrypt(body), LocalContentCipher.encrypt(name), id),
                             )
                         }
-                        db.setTransactionSuccessful()
-                    } finally {
-                        db.endTransaction()
+                        lastMessageId = batch.last().first
                     }
-                    return true
-                }
 
-                fun migratePeersBatch(): Boolean {
-                    val batch = mutableListOf<Pair<String, String>>()
-                    db.query(
-                        "SELECT `fingerprint`, `displayName` FROM `peers` " +
-                            "WHERE substr(`displayName`, 1, 7) != 'hsenc1:' LIMIT 64",
-                    ).use { cursor ->
-                        while (cursor.moveToNext()) {
-                            batch += cursor.getString(0) to cursor.getString(1)
+                    var lastFingerprint = ""
+                    while (true) {
+                        val batch = mutableListOf<Pair<String, String>>()
+                        db.query(
+                            "SELECT `fingerprint`, `displayName` FROM `peers` " +
+                                "WHERE `fingerprint` > ? ORDER BY `fingerprint` LIMIT 64",
+                            arrayOf(lastFingerprint),
+                        ).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                batch += cursor.getString(0) to cursor.getString(1)
+                            }
                         }
-                    }
-                    if (batch.isEmpty()) return false
-                    db.beginTransaction()
-                    try {
+                        if (batch.isEmpty()) break
                         batch.forEach { (fingerprint, name) ->
                             db.execSQL(
                                 "UPDATE `peers` SET `displayName` = ? WHERE `fingerprint` = ?",
-                                arrayOf(LocalContentCipher.encryptIfPlain(name), fingerprint),
+                                arrayOf(LocalContentCipher.encrypt(name), fingerprint),
                             )
                         }
-                        db.setTransactionSuccessful()
-                    } finally {
-                        db.endTransaction()
+                        lastFingerprint = batch.last().first
                     }
-                    return true
-                }
 
-                // Repeated bounded batches avoid loading an unbounded chat
-                // history into memory during the first upgrade on older phones.
-                while (migrateMessagesBatch()) Unit
-                while (migratePeersBatch()) Unit
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO `content_security` (`id`, `version`) VALUES (1, 1)",
+                    )
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
 
                 // Best-effort checkpoint: the database may be in a non-WAL
                 // mode (for example an in-memory test database).

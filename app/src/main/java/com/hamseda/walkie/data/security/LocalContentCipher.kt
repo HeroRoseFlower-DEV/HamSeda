@@ -30,9 +30,14 @@ object LocalContentCipher {
         return PREFIX + Base64.encodeToString(nonce + encrypted, Base64.NO_WRAP)
     }
 
-    /** Legacy plaintext is returned for one-time migration; malformed ciphertext fails closed. */
-    fun decryptIfEncrypted(value: String): String {
-        if (!value.startsWith(PREFIX)) return value
+    /**
+     * Strictly decodes an authenticated value. Callers must never fall back
+     * to plaintext for database fields after the atomic migration marker is set.
+     */
+    fun decrypt(value: String): String {
+        if (!value.startsWith(PREFIX)) {
+            throw IllegalStateException("Stored HamSeda content is missing its encryption marker")
+        }
         val payload = try {
             Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
         } catch (e: IllegalArgumentException) {
@@ -57,10 +62,13 @@ object LocalContentCipher {
         }
     }
 
+    /** Format check for callers that have a separate, trusted migration marker. */
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
 
-    fun encryptIfPlain(value: String): String =
-        if (isEncrypted(value)) value else encrypt(value)
+    /** Legacy helper retained for migrations that explicitly know a value is plaintext or ciphertext. */
+    fun decryptIfEncrypted(value: String): String =
+        if (isEncrypted(value)) decrypt(value) else value
+
 
     private fun key(): SecretKey {
         cachedKey?.let { return it }

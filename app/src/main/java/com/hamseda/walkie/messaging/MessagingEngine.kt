@@ -277,9 +277,6 @@ class MessagingEngine(
         val normalized = emoji.orEmpty()
         val previous = dao.getReaction(msgId, MessageReactionEntity.LOCAL_REACTOR_ID)
         val updatedAt = maxOf(System.currentTimeMillis(), (previous?.updatedAt ?: 0L) + 1L)
-        // Validate and build once before persistence. Invalid reaction input
-        // must never become a local tombstone that cannot be synchronized.
-        val payload = MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized)
         dao.upsertReaction(
             MessageReactionEntity(
                 peerId = peerId,
@@ -291,9 +288,12 @@ class MessagingEngine(
         )
         if (currentPeerId.value == peerId && _online.value) {
             val mgr = manager ?: return
-            if (!mgr.sendMessagingFrame(MessageType.REACTION, payload)) {
-                Log.w(TAG, "reaction queued locally; live send will be retried on reconnect")
-            }
+            runCatching {
+                mgr.sendMessagingFrame(
+                    MessageType.REACTION,
+                    MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized),
+                )
+            }.onFailure { Log.w(TAG, "reaction send failed", it) }
         }
     }
 
