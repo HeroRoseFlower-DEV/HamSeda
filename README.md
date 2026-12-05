@@ -32,7 +32,7 @@
 | نسخهٔ نمایشی برنامه (`versionName`) | `1.2` |
 | کد نسخه (`versionCode`) | `3` |
 | پروتکل ارتباطی سیم (`Protocol.VERSION`) | `6` |
-| نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32000 bps` |
+| نرخ هدف Opus (`DEFAULT_BITRATE_BPS`) | `32_000 bps` |
 | Android Gradle Plugin | `9.5.2` |
 | Gradle Wrapper | `9.9.2` |
 
