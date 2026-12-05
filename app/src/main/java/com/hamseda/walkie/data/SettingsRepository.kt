@@ -95,12 +95,16 @@ class SettingsRepository(private val context: Context) {
                 try {
                     when {
                         encrypted && LocalContentCipher.isLegacyEmpty(stored) -> {
-                            val authenticatedEmpty = LocalContentCipher.encrypt("")
+                            // Empty profile names contain no user content. The
+                            // old marker was unauthenticated and may predate
+                            // creation of the Keystore alias, so normalize it
+                            // to the canonical unencrypted empty preference.
                             context.dataStore.edit { preferences ->
                                 if (preferences[Keys.PROFILE_NAME] == stored &&
                                     preferences[Keys.PROFILE_NAME_ENCRYPTED] == true
                                 ) {
-                                    preferences[Keys.PROFILE_NAME] = authenticatedEmpty
+                                    preferences[Keys.PROFILE_NAME] = ""
+                                    preferences[Keys.PROFILE_NAME_ENCRYPTED] = false
                                 }
                             }
                             ""
