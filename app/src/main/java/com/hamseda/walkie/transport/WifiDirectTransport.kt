@@ -49,6 +49,7 @@ import java.net.BindException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -1510,19 +1511,58 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // ------------------------------------------------------------------ io
 
     override suspend fun sendFrame(frameBytes: ByteArray) {
-        val (f, generation) = mutex.withLock { framed to operationGeneration.get() }
-        f ?: throw IOException("not connected")
+        sendFrames(listOf(frameBytes))
+    }
+
+    /**
+     * TCP is a blocking byte stream just like RFCOMM. Batch complete frames
+     * into one write and actively close the exact socket if the writer stalls;
+     * coroutine cancellation alone cannot interrupt SocketOutputStream.write.
+     */
+    override suspend fun sendFrames(frames: List<ByteArray>) {
+        if (frames.isEmpty()) return
+        val (current, generation) = mutex.withLock { framed to operationGeneration.get() }
+        val source = current ?: throw IOException("not connected")
+        val writeFinished = AtomicBoolean(false)
+        val watchdog = scope.launch {
+            delay(TCP_WRITE_STALL_TIMEOUT_MS)
+            if (writeFinished.compareAndSet(false, true) &&
+                operationGeneration.get() == generation &&
+                framed === source
+            ) {
+                val reason = "Wi-Fi Direct TCP send stalled (>${TCP_WRITE_STALL_TIMEOUT_MS} ms)"
+                AppLog.log(TAG, "$reason; closing the matching P2P socket")
+                scope.launch {
+                    handleGroupLost(reason, generation, expectedSocket = source)
+                }
+            }
+        }
+
         try {
-            // TCP output is a blocking platform call. Do not pin a CPU
-            // dispatcher thread while a weak radio/link applies backpressure.
+            // TCP output is a blocking platform call. Keep it off the CPU
+            // dispatcher and let the bounded sender queue absorb short pauses.
             withContext(Dispatchers.IO) {
-                f.writeFrame(frameBytes)
+                source.writeFrames(frames)
             }
-        } catch (e: IOException) {
+            // If the watchdog won concurrently with the return from write(),
+            // the link is already scheduled for teardown and must not be used.
+            if (!writeFinished.compareAndSet(false, true)) {
+                throw IOException("Wi-Fi Direct send exceeded its stall deadline")
+            }
+        } catch (cancelled: CancellationException) {
+            if (writeFinished.compareAndSet(false, true)) {
+                scope.launch {
+                    handleGroupLost("Wi-Fi Direct TCP send cancelled", generation, expectedSocket = source)
+                }
+            }
+            throw cancelled
+        } catch (error: IOException) {
             scope.launch {
-                handleGroupLost(e.message ?: "write error", generation, expectedSocket = f)
+                handleGroupLost(error.message ?: "write error", generation, expectedSocket = source)
             }
-            throw e
+            throw error
+        } finally {
+            watchdog.cancel()
         }
     }
 
@@ -1910,5 +1950,6 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         private const val OWNER_BIND_RETRY_DELAY_MS = 200L
         private const val GROUP_OWNER_ADDRESS_WAIT_MS = 2_500L
         private const val GROUP_OWNER_ADDRESS_RETRY_DELAY_MS = 200L
+        private const val TCP_WRITE_STALL_TIMEOUT_MS = 12_000L
     }
 }
