@@ -249,6 +249,13 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun startDiscovery() {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING ||
+            acceptThread?.isAlive == true
+        ) {
+            AppLog.log(TAG, "discovery ignored: Bluetooth is connected, connecting, or accepting")
+            return
+        }
         val attempt = synchronized(discoveryLock) { ++discoveryGeneration }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
         if (missing.isNotEmpty()) {
