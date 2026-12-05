@@ -38,9 +38,10 @@ fun PeerAvatar(
     photoPath: String?,
     size: Dp = 52.dp,
     modifier: Modifier = Modifier,
+    photoRevision: Long = 0L,
 ) {
-    var bitmap by remember(photoPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(photoPath) {
+    var bitmap by remember(photoPath, photoRevision) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(photoPath, photoRevision) {
         // Clear BEFORE the async decode (round-7 L14): until the new
         // result lands, the previous bitmap would otherwise keep
         // rendering — including for a peer/path with no photo at all.
