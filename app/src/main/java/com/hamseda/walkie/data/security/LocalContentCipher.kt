@@ -28,7 +28,21 @@ object LocalContentCipher {
      * every older value permanently unreadable.
      */
     fun requireExistingKey() {
-        keyCreationLocked = true
+        synchronized(this) { keyCreationLocked = true }
+    }
+
+    /** True when a previously generated app-scoped AES key is still present. */
+    fun hasExistingKey(): Boolean = synchronized(this) {
+        cachedKey?.let { return@synchronized true }
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) cachedKey = existing
+        existing != null
+    }
+
+    /** Creates the key only when no persisted ciphertext is known to depend on it. */
+    fun ensureKeyForMigration() {
+        key()
     }
 
     fun encrypt(plaintext: String): String {
