@@ -314,10 +314,9 @@ class MessagingEngine(
         if (currentPeerId.value == peerId && _online.value) {
             val mgr = manager ?: return
             runCatching {
-                mgr.sendMessagingFrame(
-                    MessageType.REACTION,
-                    MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized),
-                )
+                sendEncodedFrame(mgr, MessageType.REACTION) {
+                    MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized)
+                }
             }.onFailure { Log.w(TAG, "reaction send failed", it) }
         }
     }
@@ -695,6 +694,23 @@ class MessagingEngine(
         }
     }
 
+    /**
+     * SessionManager copies control payloads into its bounded outbound queue.
+     * Clear this caller-owned plaintext copy immediately after that copy.
+     */
+    private fun sendEncodedFrame(
+        mgr: SessionManager,
+        type: Byte,
+        encode: () -> ByteArray,
+    ): Boolean {
+        val payload = encode()
+        return try {
+            mgr.sendMessagingFrame(type, payload)
+        } finally {
+            payload.fill(0)
+        }
+    }
+
     private fun isLiveSession(mgr: SessionManager, peerId: String): Boolean =
         manager === mgr && _online.value && currentPeerId.value == peerId &&
             mgr.phase.value == SessionManager.Phase.IN_SESSION
@@ -961,10 +977,9 @@ class MessagingEngine(
                 for ((peerTag, id) in batch) {
                     if (peerTag != currentPeerId.value) continue
                     runCatching {
-                        mgr.sendMessagingFrame(
-                            MessageType.MSG_ACK,
-                            MessagingCodec.encodeId(UUID.fromString(id)),
-                        )
+                        sendEncodedFrame(mgr, MessageType.MSG_ACK) {
+                            MessagingCodec.encodeId(UUID.fromString(id))
+                        }
                     }.onFailure { Log.w(TAG, "ack send failed", it) }
                 }
             }
@@ -1023,10 +1038,9 @@ class MessagingEngine(
         val mgr = manager ?: return
         for (id in ids) {
             runCatching {
-                mgr.sendMessagingFrame(
-                    MessageType.MSG_READ,
-                    MessagingCodec.encodeId(UUID.fromString(id)),
-                )
+                sendEncodedFrame(mgr, MessageType.MSG_READ) {
+                    MessagingCodec.encodeId(UUID.fromString(id))
+                }
             }.onFailure { Log.w(TAG, "read receipt send failed", it) }
         }
     }
@@ -1044,10 +1058,9 @@ class MessagingEngine(
         if (currentPeerId.value != peerId) return
         val mgr = manager ?: return
         runCatching {
-            mgr.sendMessagingFrame(
-                MessageType.MSG_READ,
-                MessagingCodec.encodeId(UUID.fromString(msgId)),
-            )
+            sendEncodedFrame(mgr, MessageType.MSG_READ) {
+                MessagingCodec.encodeId(UUID.fromString(msgId))
+            }
         }.onFailure { Log.w(TAG, "read receipt send failed", it) }
     }
 
@@ -1087,10 +1100,9 @@ class MessagingEngine(
             if (!isLiveSession(mgr, active)) return@launch
             if (typing && activePeer.value != active) return@launch
             runCatching {
-                mgr.sendMessagingFrame(
-                    MessageType.TYPING,
-                    MessagingCodec.encodeTyping(typing),
-                )
+                sendEncodedFrame(mgr, MessageType.TYPING) {
+                    MessagingCodec.encodeTyping(typing)
+                }
             }.onFailure { Log.w(TAG, "typing send failed", it) }
         }
     }
@@ -1137,10 +1149,9 @@ class MessagingEngine(
             // that has since been reused for peer B.
             if (!isLiveSession(mgr, peerId)) return@launch
             runCatching {
-                mgr.sendMessagingFrame(
-                    MessageType.MSG_HELLO,
-                    MessagingCodec.encodeHello(lastSeen),
-                )
+                sendEncodedFrame(mgr, MessageType.MSG_HELLO) {
+                    MessagingCodec.encodeHello(lastSeen)
+                }
             }.onFailure { Log.w(TAG, "hello send failed", it) }
         }
     }
