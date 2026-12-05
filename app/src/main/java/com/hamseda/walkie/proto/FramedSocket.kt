@@ -56,8 +56,8 @@ class FramedSocket(
     @Throws(IOException::class)
     fun writeFrame(frameBytes: ByteArray) {
         if (closed.get()) throw IOException("socket closed")
-        require(frameBytes.size <= Protocol.MAX_FRAME) {
-            "frame too large: ${frameBytes.size}"
+        require(frameBytes.isNotEmpty() && frameBytes.size <= Protocol.MAX_FRAME) {
+            "frame size out of bounds: ${frameBytes.size}"
         }
         val envelope = ByteBuffer.allocate(4 + frameBytes.size)
             .order(ByteOrder.BIG_ENDIAN)
