@@ -197,6 +197,7 @@
     <string name="msg_search_hint">Search in this chat</string>
     <string name="msg_search_results">%1$d matching messages</string>
     <string name="msg_search_no_results">No messages match your search.</string>
+    <string name="msg_chat_empty">No messages yet. Send a message to start the conversation.</string>
     <string name="msg_action_clear_search">Clear search</string>
     <string name="msg_action_reply">Reply</string>
     <string name="msg_action_copy">Copy</string>
