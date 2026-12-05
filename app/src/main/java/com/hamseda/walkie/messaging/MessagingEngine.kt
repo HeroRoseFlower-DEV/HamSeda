@@ -543,7 +543,11 @@ class MessagingEngine(
             null
         }
         if (single != null) {
-            return isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.MSG, single)
+            return try {
+                isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.MSG, single)
+            } finally {
+                single.fill(0)
+            }
         }
         val chunks = try {
             MessagingCodec.chunk(id, item.senderSeq, item.timestamp, item.body.value, item.replyToMessageId?.let(UUID::fromString))
@@ -551,15 +555,18 @@ class MessagingEngine(
             Log.w(TAG, "chunk encode failed", e)
             return false
         }
-        for (payload in chunks) {
-            // A multi-chunk send spans real time: if the session dropped
-            // (or was replaced by another peer's) mid-message, stop —
-            // the remaining chunks must not land on the new session
-            // (round-7 M3). The row stays queued and retries whole.
-            if (manager !== mgr || currentPeerId.value != peerId) return false
-            if (!mgr.sendMessagingFrame(MessageType.CHUNK, payload)) return false
+        try {
+            for (payload in chunks) {
+                // A multi-chunk send spans real time: if the session dropped
+                // (or was replaced by another peer's) mid-message, stop —
+                // the remaining chunks must not land on the new session.
+                if (!isLiveSession(mgr, peerId)) return false
+                if (!mgr.sendMessagingFrame(MessageType.CHUNK, payload)) return false
+            }
+            return true
+        } finally {
+            chunks.forEach { it.fill(0) }
         }
-        return true
     }
 
     /**
