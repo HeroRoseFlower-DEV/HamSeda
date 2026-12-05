@@ -196,6 +196,7 @@
     <string name="msg_search">جست‌وجو</string>
     <string name="msg_search_hint">جست‌وجو در این گفتگو</string>
     <string name="msg_search_results">%1$d پیام پیدا شد</string>
+    <string name="msg_search_no_results">پیامی با این عبارت پیدا نشد.</string>
     <string name="msg_action_clear_search">پاک‌کردن جست‌وجو</string>
     <string name="msg_action_reply">پاسخ‌دادن</string>
     <string name="msg_action_copy">کپی</string>
@@ -223,6 +224,10 @@
     <string name="profile_name_hint">نام شما</string>
     <string name="profile_save">ذخیره</string>
     <string name="profile_saved">ذخیره شد</string>
+    <string name="profile_saving">در حال ذخیره…</string>
+    <string name="profile_save_failed">ذخیرهٔ نام انجام نشد. دوباره تلاش کنید.</string>
+    <string name="profile_photo_failed">به‌روزرسانی عکس انجام نشد. تصویر دیگری انتخاب کنید.</string>
+    <string name="profile_photo_working">در حال به‌روزرسانی عکس…</string>
     <string name="profile_pick_photo">انتخاب عکس</string>
     <string name="profile_remove_photo">حذف عکس</string>
     <string name="profile_desc">نام و عکس شما هنگام اتصال، به‌صورت رمزنگاری‌شده برای همتا ارسال می‌شود و هیچ‌جا آپلود نمی‌شود.</string>
