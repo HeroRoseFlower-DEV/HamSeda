@@ -108,6 +108,15 @@ class FramedSocketTest {
     }
 
     @Test
+    fun `empty frame write is rejected`() {
+        val (a, b, _) = pipe()
+        assertThrows(IllegalArgumentException::class.java) {
+            a.writeFrame(ByteArray(0))
+        }
+        a.close(); b.close()
+    }
+
+    @Test
     fun `oversized write is rejected`() {
         val (a, b, _) = pipe()
         assertThrows(IllegalArgumentException::class.java) {
