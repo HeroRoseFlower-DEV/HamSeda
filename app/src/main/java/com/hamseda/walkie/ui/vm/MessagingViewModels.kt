@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.messaging.MessagingEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -65,35 +66,38 @@ class ChatViewModel(
         viewModelScope.launch { engine.markReadVisible(peerId) }
     }
 
-    fun send(text: String, replyToMessageId: String? = null) {
+    private fun launchMessageAction(
+        operation: String,
+        action: suspend () -> Unit,
+    ) {
         viewModelScope.launch {
-            runCatching { engine.sendText(peerId, text, replyToMessageId) }
-                .onFailure { android.util.Log.w("ChatViewModel", "send failed", it) }
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "$operation failed", error)
+            }
         }
     }
 
-    fun sendAttachment(uri: Uri) {
-        viewModelScope.launch {
-            runCatching { engine.sendAttachment(peerId, uri) }
-                .onFailure { android.util.Log.w("ChatViewModel", "attachment send failed", it) }
-        }
-    }
+    fun send(text: String, replyToMessageId: String? = null) =
+        launchMessageAction("send") { engine.sendText(peerId, text, replyToMessageId) }
 
-    fun setPinned(messageId: String, pinned: Boolean) {
-        viewModelScope.launch { runCatching { engine.setPinned(peerId, messageId, pinned) } }
-    }
+    fun sendAttachment(uri: Uri) =
+        launchMessageAction("attachment send") { engine.sendAttachment(peerId, uri) }
 
-    fun setStarred(messageId: String, starred: Boolean) {
-        viewModelScope.launch { runCatching { engine.setStarred(peerId, messageId, starred) } }
-    }
+    fun setPinned(messageId: String, pinned: Boolean) =
+        launchMessageAction("pin update") { engine.setPinned(peerId, messageId, pinned) }
 
-    fun deleteMessageLocally(messageId: String) {
-        viewModelScope.launch { runCatching { engine.deleteMessageLocally(peerId, messageId) } }
-    }
+    fun setStarred(messageId: String, starred: Boolean) =
+        launchMessageAction("star update") { engine.setStarred(peerId, messageId, starred) }
 
-    fun setReaction(messageId: String, emoji: String?) {
-        viewModelScope.launch { runCatching { engine.setReaction(peerId, messageId, emoji) } }
-    }
+    fun deleteMessageLocally(messageId: String) =
+        launchMessageAction("local message delete") { engine.deleteMessageLocally(peerId, messageId) }
+
+    fun setReaction(messageId: String, emoji: String?) =
+        launchMessageAction("reaction update") { engine.setReaction(peerId, messageId, emoji) }
 
     fun onTyping(typing: Boolean) = engine.setTyping(typing)
 
