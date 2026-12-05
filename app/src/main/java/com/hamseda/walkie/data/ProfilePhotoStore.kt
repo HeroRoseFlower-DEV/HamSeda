@@ -63,15 +63,19 @@ class ProfilePhotoStore(private val appContext: Context) {
     suspend fun importOwnPhoto(uri: Uri): File? = withContext(Dispatchers.IO) {
         try {
             val bytes = downscale(uri, MAX_EDGE_PX) ?: return@withContext null
-            val out = File(profileDir(), "own.jpg")
-            // Under the shared lock (round-7 L7): a session-up read of
-            // own.jpg (sendProfile) must never observe a half-written
-            // file — the advertised hash is computed over the read
-            // bytes, so torn bytes would verify and stick.
-            synchronized(FILE_LOCK) {
-                FileOutputStream(out).use { it.write(bytes) }
+            try {
+                val out = File(profileDir(), "own.jpg")
+                // Under the shared lock (round-7 L7): a session-up read of
+                // own.jpg (sendProfile) must never observe a half-written
+                // file — the advertised hash is computed over the read
+                // bytes, so torn bytes would verify and stick.
+                synchronized(FILE_LOCK) {
+                    FileOutputStream(out).use { it.write(bytes) }
+                }
+                out
+            } finally {
+                bytes.fill(0)
             }
-            out
         } catch (e: Exception) {
             Log.w(TAG, "importOwnPhoto failed", e)
             null
@@ -184,18 +188,23 @@ class ProfilePhotoStore(private val appContext: Context) {
                 true,
             ).also { if (it != bmp) bmp.recycle() }
         } else bmp
-        val out = ByteArrayOutputStream()
-        var quality = JPEG_QUALITY
-        while (true) {
-            out.reset()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
-                break
+        try {
+            val out = ByteArrayOutputStream()
+            var quality = JPEG_QUALITY
+            while (true) {
+                out.reset()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
+                    break
+                }
+                quality = (quality - 15).coerceAtLeast(MIN_JPEG_QUALITY)
             }
-            quality = (quality - 15).coerceAtLeast(MIN_JPEG_QUALITY)
+            return out.toByteArray().takeIf { it.size <= Protocol.PROFILE_PHOTO_MAX_BYTES }
+        } finally {
+            // Recycle both the original and the scaled bitmap (they may be
+            // the same instance) even when compression throws.
+            if (!scaled.isRecycled) scaled.recycle()
         }
-        if (scaled != bmp) scaled.recycle()
-        return out.toByteArray().takeIf { it.size <= Protocol.PROFILE_PHOTO_MAX_BYTES }
     }
 
     companion object {
