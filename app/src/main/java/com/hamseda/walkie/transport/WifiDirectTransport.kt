@@ -264,6 +264,10 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             // P2P radio as disabled and never invoke discoverPeers().
             refreshP2pEnabledState()
         }
+        if (discoveryGeneration.get() != scanAttempt) {
+            AppLog.log(TAG, "p2p discovery preflight superseded by a newer radio operation")
+            return
+        }
         AppLog.log(TAG, "p2p discovery radio check: p2pEnabled=$p2pEnabled, wifiEnabled=$wifiEnabled")
         if (!p2pEnabled) {
             _state.value = TransportState.UNAVAILABLE
@@ -283,6 +287,10 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         // transition races between old and new requests.
         if (p2pListenModeActive || p2pDiscoveryActive) {
             val stopFailure = stopP2pRadioModeAndAwait()
+            if (discoveryGeneration.get() != scanAttempt) {
+                AppLog.log(TAG, "p2p mode transition superseded; not starting a stale discovery scan")
+                return
+            }
             if (stopFailure != null) {
                 AppLog.log(TAG, "could not clear previous P2P mode before scan: $stopFailure")
                 _error.value = TransportError.ConnectFailed("Wi-Fi Direct could not switch to scan mode: $stopFailure")
@@ -290,6 +298,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 return
             }
         }
+        if (discoveryGeneration.get() != scanAttempt) return
         p2pDiscoveryActive = true
         try {
             mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
