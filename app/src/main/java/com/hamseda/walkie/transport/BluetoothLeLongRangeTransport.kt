@@ -211,35 +211,47 @@ class BluetoothLeLongRangeTransport(
             }
         }
 
-        try {
-            val filter = ScanFilter.Builder()
-                .setServiceUuid(SERVICE_PARCEL_UUID)
-                .build()
-            val settings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                .setLegacy(false)
-                .setPhy(BluetoothDevice.PHY_LE_CODED)
-                .setReportDelay(0L)
-                .build()
-            scanCallback = callback
-            scanner.startScan(listOf(filter), settings, callback)
-            _state.value = TransportState.DISCOVERING
-            AppLog.log(TAG, "LE extended scan started on PHY_LE_CODED")
-        } catch (e: SecurityException) {
-            scanCallback = null
-            val stillMissing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
-            _error.value = if (stillMissing.isNotEmpty()) {
-                TransportError.PermissionDenied(stillMissing)
-            } else {
-                TransportError.ConnectFailed("Android denied Bluetooth LE scan: ${e.message}")
+        mutex.withLock {
+            // Connect/listen/disconnect can invalidate this request while the
+            // scan was preparing. Serialize the final platform call with those
+            // operations and never start inquiry over an active connection or
+            // an incoming-listener session.
+            if (scanGeneration.get() != attempt ||
+                acceptingIncoming ||
+                _state.value == TransportState.CONNECTING ||
+                _state.value == TransportState.CONNECTED
+            ) return@withLock
+
+            try {
+                val filter = ScanFilter.Builder()
+                    .setServiceUuid(SERVICE_PARCEL_UUID)
+                    .build()
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .setLegacy(false)
+                    .setPhy(BluetoothDevice.PHY_LE_CODED)
+                    .setReportDelay(0L)
+                    .build()
+                scanCallback = callback
+                scanner.startScan(listOf(filter), settings, callback)
+                _state.value = TransportState.DISCOVERING
+                AppLog.log(TAG, "LE extended scan started on PHY_LE_CODED")
+            } catch (e: SecurityException) {
+                scanCallback = null
+                val stillMissing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = true)
+                _error.value = if (stillMissing.isNotEmpty()) {
+                    TransportError.PermissionDenied(stillMissing)
+                } else {
+                    TransportError.ConnectFailed("Android denied Bluetooth LE scan: ${e.message}")
+                }
+                _state.value = if (stillMissing.isNotEmpty()) TransportState.UNAVAILABLE else TransportState.FAILED
+            } catch (e: Exception) {
+                scanCallback = null
+                _error.value = TransportError.ConnectFailed(
+                    "Bluetooth LE scan could not start: ${e.javaClass.simpleName}",
+                )
+                _state.value = TransportState.FAILED
             }
-            _state.value = if (stillMissing.isNotEmpty()) TransportState.UNAVAILABLE else TransportState.FAILED
-        } catch (e: Exception) {
-            scanCallback = null
-            _error.value = TransportError.ConnectFailed(
-                "Bluetooth LE scan could not start: ${e.javaClass.simpleName}",
-            )
-            _state.value = TransportState.FAILED
         }
     }
 
