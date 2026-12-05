@@ -678,8 +678,8 @@ class BluetoothLeLongRangeTransport(
             var socket: BluetoothSocket? = null
             var watchdog: Job? = null
             try {
-                socket = device.createL2capChannel(psm)
-                val attemptSocket = socket
+                val attemptSocket = device.createL2capChannel(psm)
+                socket = attemptSocket
                 pendingClientSocket.set(attemptSocket)
                 if (!isCurrentLeConnectionAttempt(
                         expectedGeneration,
