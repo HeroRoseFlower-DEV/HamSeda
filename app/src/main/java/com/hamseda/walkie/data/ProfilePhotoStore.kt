@@ -117,7 +117,12 @@ class ProfilePhotoStore(private val appContext: Context) {
      * (round-7 L7). Returns null when no photo is set.
      */
     fun readOwnPhotoBytes(): ByteArray? = synchronized(FILE_LOCK) {
-        ownPhotoFile()?.readBytes()
+        try {
+            ownPhotoFile()?.readBytes()
+        } catch (e: Exception) {
+            Log.w(TAG, "readOwnPhotoBytes failed", e)
+            null
+        }
     }
 
     /**
@@ -133,7 +138,9 @@ class ProfilePhotoStore(private val appContext: Context) {
                 try {
                     val out = peerPhotoTarget(fingerprint) ?: return@withContext null
                     val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
-                    if (!actual.contentEquals(expectedHash)) {
+                    val matches = MessageDigest.isEqual(actual, expectedHash)
+                    actual.fill(0)
+                    if (!matches) {
                         Log.w(TAG, "peer photo hash mismatch; discarding")
                         return@withContext null
                     }
@@ -170,8 +177,15 @@ class ProfilePhotoStore(private val appContext: Context) {
             synchronized(FILE_LOCK) {
                 try {
                     if (!file.isFile) return@withContext false
-                    val actual = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-                    if (!actual.contentEquals(expectedHash)) return@withContext false
+                    val fileBytes = file.readBytes()
+                    val actual = try {
+                        MessageDigest.getInstance("SHA-256").digest(fileBytes)
+                    } finally {
+                        fileBytes.fill(0)
+                    }
+                    val matches = MessageDigest.isEqual(actual, expectedHash)
+                    actual.fill(0)
+                    if (!matches) return@withContext false
                     file.delete()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -220,7 +234,10 @@ class ProfilePhotoStore(private val appContext: Context) {
             var quality = JPEG_QUALITY
             while (true) {
                 out.reset()
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    Log.w(TAG, "Bitmap compression failed")
+                    return null
+                }
                 if (out.size() <= Protocol.PROFILE_PHOTO_MAX_BYTES || quality <= MIN_JPEG_QUALITY) {
                     break
                 }
