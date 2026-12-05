@@ -2,6 +2,7 @@ package com.hamseda.walkie.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absolutePadding
@@ -22,7 +23,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -125,12 +125,13 @@ fun TelegramBubble(
         },
     )
 
-    // Telegram caps bubble width (~78% of the screen in portrait): the
-    // bubble wraps its content instead of stretching to a fixed width, so
-    // short messages get small bubbles like the real client.
-    val maxBubbleWidth = (LocalConfiguration.current.screenWidthDp * 0.78f).dp
-    Box(modifier = modifier.widthIn(max = maxBubbleWidth)) {
-        Canvas(modifier = Modifier.matchParentSize()) {
+    // Telegram caps bubble width (~78% of the available chat pane). Use
+    // the measured parent width instead of screenWidthDp so split-screen,
+    // foldable and resizable windows cannot produce over-wide bubbles.
+    BoxWithConstraints(modifier = modifier) {
+        val maxBubbleWidth = maxWidth * 0.78f
+        Box(modifier = Modifier.widthIn(max = maxBubbleWidth)) {
+            Canvas(modifier = Modifier.matchParentSize()) {
             val path = telegramBubblePath(
                 topNear = topNear,
                 bottomNear = bottomNear,
@@ -158,6 +159,7 @@ fun TelegramBubble(
                 bottom = 6.dp,
             ),
         )
+        }
     }
 }
 
