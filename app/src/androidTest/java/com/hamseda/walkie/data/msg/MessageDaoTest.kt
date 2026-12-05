@@ -279,6 +279,19 @@ class MessageDaoTest {
     }
 
     @Test
+    fun markReadByIds_batchesBeyondLegacySqliteBindLimit() = runTest {
+        val ids = (1..1_100).map { "bulk-$it" }
+        ids.forEach { id ->
+            dao.insertIncomingDedup(msg(id, fromMe = false, state = MessageState.DELIVERED))
+        }
+
+        assertEquals(ids.size, dao.markReadByIds(ids))
+        val remaining = dao.observeConversation("peer1").first()
+            .count { it.state != MessageState.READ }
+        assertEquals(0, remaining)
+    }
+
+    @Test
     fun advanceToSent_neverDowngrades() = runTest {
         dao.insertOutgoing(msg("s1"), OutboxEntity("s1"))
         dao.advanceToSent("s1")
