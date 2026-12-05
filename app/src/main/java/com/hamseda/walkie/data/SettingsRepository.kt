@@ -94,6 +94,17 @@ class SettingsRepository(private val context: Context) {
             .map { (stored, encrypted) ->
                 try {
                     when {
+                        encrypted && LocalContentCipher.isLegacyEmpty(stored) -> {
+                            val authenticatedEmpty = LocalContentCipher.encrypt("")
+                            context.dataStore.edit { preferences ->
+                                if (preferences[Keys.PROFILE_NAME] == stored &&
+                                    preferences[Keys.PROFILE_NAME_ENCRYPTED] == true
+                                ) {
+                                    preferences[Keys.PROFILE_NAME] = authenticatedEmpty
+                                }
+                            }
+                            ""
+                        }
                         encrypted -> LocalContentCipher.decrypt(stored)
                         stored.isEmpty() -> ""
                         else -> {
