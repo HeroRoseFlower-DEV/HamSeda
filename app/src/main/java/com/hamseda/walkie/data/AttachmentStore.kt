@@ -106,7 +106,13 @@ class AttachmentStore(private val context: Context) {
                 require(total > 0L) { "Empty files cannot be sent" }
                 if (target.exists() && !target.delete()) throw IOException("Cannot replace staged file")
                 if (!temp.renameTo(target)) throw IOException("Cannot finalize staged file")
-                StoredAttachment(target, name, mime, total, digest.digest().toHex())
+                val hash = digest.digest()
+                val hashHex = try {
+                    hash.toHex()
+                } finally {
+                    hash.fill(0)
+                }
+                StoredAttachment(target, name, mime, total, hashHex)
             } catch (error: Throwable) {
                 temp.delete()
                 target.delete()
