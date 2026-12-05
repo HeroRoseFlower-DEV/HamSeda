@@ -256,6 +256,7 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
     private val photoStore = ProfilePhotoStore(deps.appContext)
     private val _photoTick = MutableStateFlow(0L)
+    val profilePhotoRevision: StateFlow<Long> = _photoTick.asStateFlow()
     val profilePhotoPath: StateFlow<String?> = _photoTick
         .map { photoStore.ownPhotoFile()?.absolutePath }
         .flowOn(Dispatchers.IO) // disk stat off the main thread
