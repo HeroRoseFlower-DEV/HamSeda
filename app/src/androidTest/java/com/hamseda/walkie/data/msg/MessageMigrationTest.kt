@@ -85,7 +85,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To3_viaRoomOpenPath_preservesDataAndEncryptsLegacyContent() = runTest {
+    fun migrate1To5_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -116,6 +116,7 @@ class MessageMigrationTest {
                 MessageDatabase.MIGRATION_1_2,
                 MessageDatabase.MIGRATION_2_3,
                 MessageDatabase.MIGRATION_3_4,
+                MessageDatabase.MIGRATION_4_5,
             )
             .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
             .build()
@@ -168,6 +169,12 @@ class MessageMigrationTest {
         v2.openHelper.writableDatabase.query("SELECT version FROM content_security WHERE id = 1").use { c ->
             check(c.moveToFirst())
             assertEquals(1, c.getInt(0))
+        }
+        v2.openHelper.writableDatabase.query(
+            "SELECT lastOwnSeq FROM peer_sequences WHERE peerId = 'peer1'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals(7L, cursor.getLong(0))
         }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
