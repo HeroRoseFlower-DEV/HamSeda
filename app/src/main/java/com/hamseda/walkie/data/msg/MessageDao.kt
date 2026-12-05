@@ -41,8 +41,14 @@ interface MessageDao {
      */
     @Transaction
     suspend fun insertOutgoing(msg: MessageEntity, outbox: OutboxEntity) {
+        require(msg.isFromMe) { "only outgoing messages belong in the outbox" }
+        require(msg.id == outbox.msgId) { "message and outbox ids must match" }
         insertMessage(msg)
         insertOutbox(outbox)
+        val current = lastOwnSeq(msg.peerId) ?: 0L
+        if (msg.senderSeq > current) {
+            upsertPeerSequence(PeerSequenceEntity(msg.peerId, msg.senderSeq))
+        }
     }
 
     /**
@@ -59,7 +65,7 @@ interface MessageDao {
         require(msg.id == outbox.msgId) { "message and outbox ids must match" }
         // Reconcile with existing rows as a defensive backstop if a future
         // code path or an older build inserted a message without the ledger.
-        val previous = maxOf(lastOwnSeq(msg.peerId) ?: 0L, maxOwnSeq(msg.peerId) ?: 0L)
+        val previous = lastOwnSeq(msg.peerId) ?: (maxOwnSeq(msg.peerId) ?: 0L)
         require(previous >= 0L && previous < Long.MAX_VALUE) {
             "outgoing message sequence is exhausted or invalid"
         }
@@ -218,11 +224,22 @@ interface MessageDao {
      * silently marked read without a receipt having been sent for it
      * (round-7 L4). Returns rows changed.
      */
+    @Transaction
+    suspend fun markReadByIds(ids: List<String>): Int {
+        var changed = 0
+        // Android SQLite versions used on API 26–28 can enforce the
+        // historical 999-variable limit. Keep each UPDATE below it.
+        for (batch in ids.chunked(400)) {
+            changed += markReadByIdsBatch(batch)
+        }
+        return changed
+    }
+
     @Query(
         "UPDATE messages SET state = " + MessageState.READ +
             " WHERE id IN (:ids) AND isFromMe = 0 AND state < " + MessageState.READ,
     )
-    suspend fun markReadByIds(ids: List<String>): Int
+    suspend fun markReadByIdsBatch(ids: List<String>): Int
 
     @Query("SELECT MAX(senderSeq) FROM messages WHERE peerId = :peerId AND isFromMe = 1")
     suspend fun maxOwnSeq(peerId: String): Long?
