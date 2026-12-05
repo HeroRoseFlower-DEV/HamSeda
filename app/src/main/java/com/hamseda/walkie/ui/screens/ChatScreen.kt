@@ -274,14 +274,27 @@ fun ChatScreen(
                     .fillMaxWidth(),
             ) {
                 ChatWallpaper(dark = dark, modifier = Modifier.matchParentSize())
-                LazyColumn(
-                    state = listState,
-                    reverseLayout = true,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                ) {
-                    items(
-                        chatItems,
+                if (searchQuery.isNotBlank() && visibleMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.msg_search_no_results),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    ) {
+                        items(
+                            chatItems,
                         key = { it.key },
                         contentType = { item ->
                             if (item is ChatItem.Divider) "date-divider" else "message"
@@ -471,6 +484,7 @@ fun ChatScreen(
                             }
                             // Telegram-like grouping gaps: tight inside a run.
                             Spacer(Modifier.size(if (item.isLastInGroup) 8.dp else 2.dp))
+                        }
                         }
                     }
                 }
