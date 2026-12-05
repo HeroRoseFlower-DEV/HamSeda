@@ -19,6 +19,17 @@ object LocalContentCipher {
     private const val NONCE_BYTES = 12
     private const val TAG_BITS = 128
     @Volatile private var cachedKey: SecretKey? = null
+    @Volatile private var keyCreationLocked = false
+
+    /**
+     * Call once encrypted values have been persisted. If the Keystore alias
+     * later disappears (for example after key invalidation/data restore), new
+     * ciphertext must not be written under a replacement key: that would make
+     * every older value permanently unreadable.
+     */
+    fun requireExistingKey() {
+        keyCreationLocked = true
+    }
 
     fun encrypt(plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -73,7 +84,7 @@ object LocalContentCipher {
         val ciphertext = payload.copyOfRange(NONCE_BYTES, payload.size)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, nonce))
+            cipher.init(Cipher.DECRYPT_MODE, key(requireExisting = true), GCMParameterSpec(TAG_BITS, nonce))
             val plaintext = cipher.doFinal(ciphertext)
             try {
                 Charsets.UTF_8.newDecoder()
@@ -104,7 +115,7 @@ object LocalContentCipher {
         if (isEncrypted(value)) decrypt(value) else value
 
 
-    private fun key(): SecretKey {
+    private fun key(requireExisting: Boolean = false): SecretKey {
         cachedKey?.let { return it }
         synchronized(this) {
             cachedKey?.let { return it }
@@ -113,6 +124,10 @@ object LocalContentCipher {
             if (existing != null) {
                 cachedKey = existing
                 return existing
+            }
+            if (requireExisting || keyCreationLocked) {
+                keyCreationLocked = true
+                throw IllegalStateException("The existing HamSeda encryption key is missing; refusing to replace it")
             }
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             generator.init(
