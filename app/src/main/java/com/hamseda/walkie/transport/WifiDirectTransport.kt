@@ -299,53 +299,65 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             }
         }
         if (discoveryGeneration.get() != scanAttempt) return
-        p2pDiscoveryActive = true
-        try {
-            mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    if (discoveryGeneration.get() != scanAttempt) return
-                    p2pDiscoveryActive = true
-                    p2pListenModeActive = false
-                    _state.value = TransportState.DISCOVERING
-                    _error.value = null
-                    AppLog.log(TAG, "p2p discovery started; waiting for peer-change broadcasts")
-                    // Some framework/OEM versions do not send a fresh
-                    // PEERS_CHANGED broadcast for an already cached list.
-                    // Query it once on success as well as on later broadcasts.
-                    requestCurrentPeers(scanAttempt, "discovery-start")
-                }
+        mutex.withLock {
+            // connect() and disconnect() take this mutex too. Re-check the
+            // discovery token after waiting for it so an old scan cannot
+            // restart the radio after a newer connect/listen request.
+            if (discoveryGeneration.get() != scanAttempt ||
+                listeningRequested ||
+                _state.value == TransportState.CONNECTING ||
+                _state.value == TransportState.AUTHENTICATING ||
+                _state.value == TransportState.CONNECTED
+            ) return@withLock
 
-                override fun onFailure(reason: Int) {
-                    if (discoveryGeneration.get() != scanAttempt) return
-                    p2pDiscoveryActive = false
-                    val name = reasonName(reason)
-                    AppLog.log(TAG, "p2p discovery failed: $name (code=$reason)")
+            p2pDiscoveryActive = true
+            try {
+                mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        if (discoveryGeneration.get() != scanAttempt) return
+                        p2pDiscoveryActive = true
+                        p2pListenModeActive = false
+                        _state.value = TransportState.DISCOVERING
+                        _error.value = null
+                        AppLog.log(TAG, "p2p discovery started; waiting for peer-change broadcasts")
+                        // Some framework/OEM versions do not send a fresh
+                        // PEERS_CHANGED broadcast for an already cached list.
+                        // Query it once on success as well as on later broadcasts.
+                        requestCurrentPeers(scanAttempt, "discovery-start")
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        if (discoveryGeneration.get() != scanAttempt) return
+                        p2pDiscoveryActive = false
+                        val name = reasonName(reason)
+                        AppLog.log(TAG, "p2p discovery failed: $name (code=$reason)")
+                        _error.value = TransportError.ConnectFailed(
+                            "discovery failed: $name (code=$reason)",
+                        )
+                        _state.value = TransportState.IDLE
+                    }
+                })
+            } catch (e: SecurityException) {
+                if (discoveryGeneration.get() != scanAttempt) return@withLock
+                p2pDiscoveryActive = false
+                AppLog.log(TAG, "p2p discovery denied by Android: ${e.message}")
+                val stillMissing = PermissionHelper.missingWifiDirectPermissions(context)
+                if (stillMissing.isNotEmpty()) {
+                    _error.value = TransportError.PermissionDenied(stillMissing)
+                    _state.value = TransportState.UNAVAILABLE
+                } else {
                     _error.value = TransportError.ConnectFailed(
-                        "discovery failed: $name (code=$reason)",
+                        "Wi-Fi Direct discovery was denied by Android; re-check nearby-device/location permissions",
                     )
-                    _state.value = TransportState.IDLE
+                    _state.value = TransportState.FAILED
                 }
-            })
-        } catch (e: SecurityException) {
-            if (discoveryGeneration.get() != scanAttempt) return
-            p2pDiscoveryActive = false
-            AppLog.log(TAG, "p2p discovery denied by Android: ${e.message}")
-            val stillMissing = PermissionHelper.missingWifiDirectPermissions(context)
-            if (stillMissing.isNotEmpty()) {
-                _error.value = TransportError.PermissionDenied(stillMissing)
-                _state.value = TransportState.UNAVAILABLE
-            } else {
-                _error.value = TransportError.ConnectFailed(
-                    "Wi-Fi Direct discovery was denied by Android; re-check nearby-device/location permissions",
-                )
+            } catch (e: IllegalStateException) {
+                if (discoveryGeneration.get() != scanAttempt) return@withLock
+                p2pDiscoveryActive = false
+                AppLog.log(TAG, "p2p discovery rejected by framework: ${e.message}")
+                _error.value = TransportError.ConnectFailed("Wi-Fi Direct discovery could not be started")
                 _state.value = TransportState.FAILED
             }
-        } catch (e: IllegalStateException) {
-            if (discoveryGeneration.get() != scanAttempt) return
-            p2pDiscoveryActive = false
-            AppLog.log(TAG, "p2p discovery rejected by framework: ${e.message}")
-            _error.value = TransportError.ConnectFailed("Wi-Fi Direct discovery could not be started")
-            _state.value = TransportState.FAILED
         }
     }
 
@@ -623,6 +635,9 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override suspend fun listen() {
+        // Waiting for an incoming peer supersedes every outstanding discovery
+        // request, including one still waiting for a framework radio callback.
+        discoveryGeneration.incrementAndGet()
         val missing = PermissionHelper.missingWifiDirectConnectPermissions(context)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
