@@ -1242,21 +1242,40 @@ class MessagingEngine(
 
     private val photoReassembly = ConcurrentHashMap<String, PhotoReassembly>()
 
+    private fun wipePhotoReassembly(state: PhotoReassembly) {
+        state.parts.forEach { it?.fill(0) }
+        state.expectedHash.fill(0)
+    }
+
+    private fun clearPhotoReassembly() {
+        photoReassembly.entries.toList().forEach { (key, state) ->
+            if (photoReassembly.remove(key, state)) wipePhotoReassembly(state)
+        }
+    }
+
     /**
      * PROFILE_PHOTO chunk receipt. Reassembles with a 10-minute deadline;
      * on completion verifies SHA-256 against the hash from the peer's
      * PROFILE frame before saving to app-private storage.
      */
     private suspend fun onPhotoChunk(chunk: MessagingCodec.DecodedPhotoChunk, peerId: String) {
-        val peer = dao.getPeer(peerId) ?: return
+        val peer = dao.getPeer(peerId)
+        if (peer == null) {
+            chunk.bytes.fill(0)
+            return
+        }
         val key = "${peerId}:${chunk.photoId}"
         val now = System.currentTimeMillis()
-        photoReassembly.entries.removeIf { it.value.deadline < now }
-        // Entry-count bound, same as text reassembly (round-7 M5): a
-        // photo entry can hold ~44 KB, so the cap is tighter.
+        photoReassembly.entries.toList().forEach { (staleKey, stale) ->
+            if (stale.deadline < now && photoReassembly.remove(staleKey, stale)) {
+                wipePhotoReassembly(stale)
+            }
+        }
+        // Entry-count bound; evicted image bytes and hashes are wiped.
         if (!photoReassembly.containsKey(key) && photoReassembly.size >= MAX_PHOTO_REASSEMBLY_ENTRIES) {
-            photoReassembly.entries.minByOrNull { it.value.deadline }
-                ?.let { photoReassembly.remove(it.key) }
+            photoReassembly.entries.minByOrNull { it.value.deadline }?.let { oldest ->
+                if (photoReassembly.remove(oldest.key, oldest.value)) wipePhotoReassembly(oldest.value)
+            }
         }
         val state = photoReassembly.getOrPut(key) {
             PhotoReassembly(
@@ -1267,43 +1286,48 @@ class MessagingEngine(
             )
         }
         if (state.total != chunk.total) {
-            photoReassembly.remove(key)
+            if (photoReassembly.remove(key, state)) wipePhotoReassembly(state)
+            chunk.bytes.fill(0)
             return
         }
+        state.parts[chunk.index]?.fill(0)
         state.parts[chunk.index] = chunk.bytes
         state.deadline = now + Protocol.MSG_REASSEMBLY_TIMEOUT_MS
-        if (state.parts.all { it != null }) {
-            photoReassembly.remove(key)
+        if (state.parts.all { it != null } && photoReassembly.remove(key, state)) {
             var size = 0
-            for (p in state.parts) size += p!!.size
-            if (size > Protocol.PROFILE_PHOTO_MAX_BYTES) return
-            val bytes = ByteArray(size)
-            var off = 0
-            for (p in state.parts) {
-                p!!.copyInto(bytes, off)
-                off += p.size
+            for (part in state.parts) size += part!!.size
+            if (size > Protocol.PROFILE_PHOTO_MAX_BYTES) {
+                wipePhotoReassembly(state)
+                return
             }
-            val file = photoStore.savePeerPhoto(peerId, bytes, state.expectedHash)
-            if (file != null) {
-                // Atomic conditional link (WHERE photoHash = :expectedHash):
-                // a PROFILE frame that changed or removed the photo mid-save
-                // makes this a no-op (0 rows) instead of linking a stale
-                // file — the check-then-set race is closed inside SQLite.
-                val linked = dao.updatePeerPhoto(
-                    peerId,
-                    file.absolutePath,
-                    now,
-                    state.expectedHash,
-                )
-                if (linked > 0) {
-                    refreshPeerProfile()
-                } else {
-                    // Our bytes are stale. Drop them — but only if the
-                    // shared peer path still holds our bytes: a newer
-                    // transfer may have overwritten it since our save, and
-                    // deleting then would orphan the row's fresh link.
-                    photoStore.deleteIfHashMatches(file, state.expectedHash)
+            val bytes = ByteArray(size)
+            var offset = 0
+            for (part in state.parts) {
+                part!!.copyInto(bytes, offset)
+                offset += part.size
+            }
+            val expectedHash = state.expectedHash.copyOf()
+            wipePhotoReassembly(state)
+            try {
+                val file = photoStore.savePeerPhoto(peerId, bytes, expectedHash)
+                if (file != null) {
+                    // Conditional DB link prevents a changed PROFILE hash from
+                    // attaching an obsolete transfer to the peer's profile.
+                    val linked = dao.updatePeerPhoto(
+                        peerId,
+                        file.absolutePath,
+                        now,
+                        expectedHash,
+                    )
+                    if (linked > 0) {
+                        refreshPeerProfile()
+                    } else {
+                        photoStore.deleteIfHashMatches(file, expectedHash)
+                    }
                 }
+            } finally {
+                bytes.fill(0)
+                expectedHash.fill(0)
             }
         }
     }
