@@ -113,6 +113,7 @@ class BluetoothLeLongRangeTransport(
     @Volatile private var framed: FramedSocket? = null
     @Volatile private var l2capSocket: BluetoothSocket? = null
     private val pendingClientSocket = AtomicReference<BluetoothSocket?>()
+    @Volatile private var acceptingIncoming = false
     private var serviceAddedWaiter: CompletableDeferred<Int>? = null
     private var connectWatchdog: Job? = null
     private val peerLock = Any()
@@ -325,8 +326,12 @@ class BluetoothLeLongRangeTransport(
             if (_state.value == TransportState.CONNECTED ||
                 _state.value == TransportState.CONNECTING
             ) return
+            // Invalidate every callback from the previous listener/session
+            // before closing its resources. A late GATT callback must never
+            // attach itself to the replacement listener.
+            val attempt = generation.incrementAndGet()
+            acceptingIncoming = true
             releaseResourcesLocked()
-            generation.incrementAndGet()
             _state.value = TransportState.IDLE
             _error.value = null
 
@@ -334,8 +339,10 @@ class BluetoothLeLongRangeTransport(
                 val server = a.listenUsingL2capChannel()
                 l2capServer = server
 
-                val openedGattServer = bluetoothManager?.openGattServer(context, serverGattCallback)
-                    ?: throw IOException("Bluetooth GATT server could not be opened")
+                val openedGattServer = bluetoothManager?.openGattServer(
+                    context,
+                    createServerGattCallback(attempt),
+                ) ?: throw IOException("Bluetooth GATT server could not be opened")
                 gattServer = openedGattServer
 
                 val characteristic = BluetoothGattCharacteristic(
@@ -365,14 +372,18 @@ class BluetoothLeLongRangeTransport(
                     throw IOException("GATT service registration failed (status=$serviceStatus)")
                 }
 
-                startCodedAdvertising(a, generation.get())
-                startAcceptThread(server, generation.get())
+                startCodedAdvertising(a, attempt)
+                startAcceptThread(server, attempt)
                 _discoverable.value = true
                 AppLog.log(TAG, "LE long-range listener ready (coded advertising, secure L2CAP CoC, requested S=8)")
             } catch (e: CancellationException) {
+                if (generation.get() == attempt) generation.incrementAndGet()
+                acceptingIncoming = false
                 releaseResourcesLocked()
                 throw e
             } catch (e: Exception) {
+                if (generation.get() == attempt) generation.incrementAndGet()
+                acceptingIncoming = false
                 AppLog.log(TAG, "LE long-range listen failed: ${e.javaClass.simpleName}: ${e.message}")
                 releaseResourcesLocked()
                 _error.value = TransportError.ConnectFailed(
@@ -443,7 +454,7 @@ class BluetoothLeLongRangeTransport(
                         try { socket.close() } catch (_: IOException) {}
                         continue
                     }
-                    scope.launch { onSocketReady(socket, expectedGeneration) }
+                    scope.launch { onSocketReady(socket, expectedGeneration, incoming = true) }
                     return@Thread
                 }
             } catch (e: IOException) {
@@ -494,14 +505,19 @@ class BluetoothLeLongRangeTransport(
             if (_state.value == TransportState.CONNECTED ||
                 _state.value == TransportState.CONNECTING
             ) return
-            releaseResourcesLocked()
+            // Invalidate the previous listener/attempt before releasing its
+            // callbacks and sockets. This closes the window where stale GATT
+            // events could act on a newly started outgoing connection.
             val attempt = generation.incrementAndGet()
+            acceptingIncoming = false
+            releaseResourcesLocked()
             _state.value = TransportState.CONNECTING
             _error.value = null
 
             val device = try {
                 a.getRemoteDevice(peer.id)
             } catch (_: IllegalArgumentException) {
+                generation.incrementAndGet()
                 _error.value = TransportError.PeerNotFound("invalid Bluetooth LE device address")
                 _state.value = TransportState.FAILED
                 return
@@ -524,11 +540,17 @@ class BluetoothLeLongRangeTransport(
                 }
                 AppLog.log(TAG, "connecting GATT control channel to LE long-range peer")
             } catch (e: SecurityException) {
+                if (generation.get() == attempt) generation.incrementAndGet()
+                acceptingIncoming = false
+                releaseResourcesLocked()
                 _error.value = TransportError.PermissionDenied(
                     PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false),
                 )
                 _state.value = TransportState.FAILED
             } catch (e: Exception) {
+                if (generation.get() == attempt) generation.incrementAndGet()
+                acceptingIncoming = false
+                releaseResourcesLocked()
                 _error.value = TransportError.ConnectFailed("Bluetooth LE GATT connect failed: ${e.message}")
                 _state.value = TransportState.FAILED
             }
@@ -541,7 +563,11 @@ class BluetoothLeLongRangeTransport(
     ): BluetoothGattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (generation.get() != expectedGeneration) {
+            if (!isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value)) {
+                try { gatt.close() } catch (_: Exception) {}
+                return
+            }
+            if (clientGatt != null && clientGatt !== gatt) {
                 try { gatt.close() } catch (_: Exception) {}
                 return
             }
@@ -574,7 +600,12 @@ class BluetoothLeLongRangeTransport(
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (generation.get() != expectedGeneration) return
+            if (!isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value) ||
+                clientGatt !== gatt
+            ) {
+                if (clientGatt !== gatt) try { gatt.close() } catch (_: Exception) {}
+                return
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 failAttempt(expectedGeneration, "Bluetooth LE service discovery failed (status=$status)")
                 return
@@ -596,7 +627,7 @@ class BluetoothLeLongRangeTransport(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
-            handlePsmRead(device, expectedGeneration, characteristic.uuid, characteristic.value, status)
+            handlePsmRead(gatt, device, expectedGeneration, characteristic.uuid, characteristic.value, status)
         }
 
         override fun onCharacteristicRead(
@@ -605,7 +636,7 @@ class BluetoothLeLongRangeTransport(
             value: ByteArray,
             status: Int,
         ) {
-            handlePsmRead(device, expectedGeneration, characteristic.uuid, value, status)
+            handlePsmRead(gatt, device, expectedGeneration, characteristic.uuid, value, status)
         }
 
         override fun onPhyUpdate(gatt: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
@@ -616,13 +647,19 @@ class BluetoothLeLongRangeTransport(
     }
 
     private fun handlePsmRead(
+        gatt: BluetoothGatt,
         device: BluetoothDevice,
         expectedGeneration: Long,
         characteristicUuid: UUID,
         value: ByteArray?,
         status: Int,
     ) {
-        if (generation.get() != expectedGeneration || characteristicUuid != PSM_CHARACTERISTIC_UUID) return
+        if (!isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value) ||
+            clientGatt !== gatt || characteristicUuid != PSM_CHARACTERISTIC_UUID
+        ) {
+            if (clientGatt !== gatt) try { gatt.close() } catch (_: Exception) {}
+            return
+        }
         if (status != BluetoothGatt.GATT_SUCCESS) {
             failAttempt(expectedGeneration, "Bluetooth LE PSM read failed (status=$status)")
             return
@@ -639,131 +676,185 @@ class BluetoothLeLongRangeTransport(
     private fun connectL2cap(device: BluetoothDevice, psm: Int, expectedGeneration: Long) {
         scope.launch(Dispatchers.IO) {
             var socket: BluetoothSocket? = null
-            val watchdog = scope.launch {
-                delay(Protocol.CONNECT_TIMEOUT_MS.toLong())
-                pendingClientSocket.getAndSet(null)?.let {
-                    AppLog.log(TAG, "LE CoC connect timed out; closing pending socket")
-                    try { it.close() } catch (_: IOException) {}
-                }
-            }
+            var watchdog: Job? = null
             try {
                 socket = device.createL2capChannel(psm)
-                pendingClientSocket.set(socket)
-                if (generation.get() != expectedGeneration) {
-                    pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
+                val attemptSocket = socket
+                pendingClientSocket.set(attemptSocket)
+                if (!isCurrentLeConnectionAttempt(
+                        expectedGeneration,
+                        generation.get(),
+                        _state.value,
+                    )
+                ) {
+                    pendingClientSocket.compareAndSet(attemptSocket, null)
+                    try { attemptSocket.close() } catch (_: IOException) {}
                     return@launch
                 }
-                socket.connect()
+                // Start the deadline only after the actual socket is stored.
+                // The old watchdog could fire before socket creation, miss the
+                // pending connect entirely, and allow a blocking connect() to
+                // outlive its timeout. Compare-and-set also prevents an old
+                // watchdog from ever closing a replacement attempt's socket.
+                watchdog = scope.launch {
+                    delay(Protocol.CONNECT_TIMEOUT_MS.toLong())
+                    if (pendingClientSocket.compareAndSet(attemptSocket, null)) {
+                        AppLog.log(TAG, "LE CoC connect timed out; closing its exact pending socket")
+                        try { attemptSocket.close() } catch (_: IOException) {}
+                    }
+                }
+                attemptSocket.connect()
                 watchdog.cancel()
-                pendingClientSocket.compareAndSet(socket, null)
-                if (!socket.isConnected || generation.get() != expectedGeneration) {
+                pendingClientSocket.compareAndSet(attemptSocket, null)
+                if (!attemptSocket.isConnected ||
+                    !isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value)
+                ) {
                     throw IOException("LE CoC connection did not remain active")
                 }
                 AppLog.log(TAG, "secure LE L2CAP CoC established")
-                onSocketReady(socket, expectedGeneration)
+                onSocketReady(attemptSocket, expectedGeneration)
                 socket = null
             } catch (e: CancellationException) {
-                watchdog.cancel()
-                pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
-                try { socket?.close() } catch (_: IOException) {}
+                watchdog?.cancel()
+                socket?.let {
+                    pendingClientSocket.compareAndSet(it, null)
+                    try { it.close() } catch (_: IOException) {}
+                }
                 throw e
             } catch (e: Exception) {
-                watchdog.cancel()
-                pendingClientSocket.getAndSet(null)?.let { try { it.close() } catch (_: IOException) {} }
-                try { socket?.close() } catch (_: IOException) {}
+                watchdog?.cancel()
+                socket?.let {
+                    pendingClientSocket.compareAndSet(it, null)
+                    try { it.close() } catch (_: IOException) {}
+                }
                 failAttempt(
                     expectedGeneration,
                     "secure LE L2CAP connect failed: ${e.message ?: e.javaClass.simpleName}",
                 )
+            } finally {
+                watchdog?.cancel()
             }
         }
     }
 
     // --------------------------------------------------------------- GATT server
 
-    private val serverGattCallback = object : BluetoothGattServerCallback() {
-        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-            if (service.uuid == SERVICE_UUID) serviceAddedWaiter?.complete(status)
-        }
+    private fun createServerGattCallback(expectedGeneration: Long): BluetoothGattServerCallback =
+        object : BluetoothGattServerCallback() {
+            override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                if (generation.get() == expectedGeneration &&
+                    gattServer != null &&
+                    service.uuid == SERVICE_UUID
+                ) {
+                    serviceAddedWaiter?.complete(status)
+                }
+            }
 
-        @SuppressLint("MissingPermission")
-        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                val existing = gattPeerDevice
-                if (existing != null && !existing.address.equals(device.address, ignoreCase = true)) {
-                    AppLog.log(TAG, "rejecting second GATT peer while a one-to-one session is pending")
-                    try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
+            @SuppressLint("MissingPermission")
+            override fun onConnectionStateChange(
+                device: BluetoothDevice,
+                status: Int,
+                newState: Int,
+            ) {
+                if (generation.get() != expectedGeneration || gattServer == null) {
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
+                    }
                     return
                 }
-                gattPeerDevice = device
-                try {
-                    gattServer?.setPreferredPhy(
-                        device,
-                        BluetoothDevice.PHY_LE_CODED_MASK,
-                        BluetoothDevice.PHY_LE_CODED_MASK,
-                        BluetoothDevice.PHY_OPTION_S8,
-                    )
-                } catch (e: Exception) {
-                    AppLog.log(TAG, "peripheral LE PHY S=8 request failed: ${e.javaClass.simpleName}")
-                }
-                AppLog.log(TAG, "GATT control peer connected; requested LE Coded PHY S=8")
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                val wasPeer = gattPeerDevice?.address?.equals(device.address, ignoreCase = true) == true
-                if (wasPeer) {
-                    gattPeerDevice = null
-                    val current = framed
-                    if (current != null) {
-                        scope.launch { handleLost("Bluetooth LE GATT control link disconnected", current) }
-                    } else if (_state.value == TransportState.IDLE) {
-                        AppLog.log(TAG, "LE GATT peer disconnected before CoC setup")
+
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    if (!acceptingIncoming) {
+                        AppLog.log(TAG, "rejecting LE GATT peer outside an active listen window")
+                        try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
+                        return
+                    }
+                    val existing = gattPeerDevice
+                    if (existing != null && !existing.address.equals(device.address, ignoreCase = true)) {
+                        AppLog.log(TAG, "rejecting second GATT peer while a one-to-one session is pending")
+                        try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
+                        return
+                    }
+                    gattPeerDevice = device
+                    try {
+                        gattServer?.setPreferredPhy(
+                            device,
+                            BluetoothDevice.PHY_LE_CODED_MASK,
+                            BluetoothDevice.PHY_LE_CODED_MASK,
+                            BluetoothDevice.PHY_OPTION_S8,
+                        )
+                    } catch (e: Exception) {
+                        AppLog.log(TAG, "peripheral LE PHY S=8 request failed: ${e.javaClass.simpleName}")
+                    }
+                    AppLog.log(TAG, "GATT control peer connected; requested LE Coded PHY S=8")
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    val wasPeer = gattPeerDevice?.address?.equals(device.address, ignoreCase = true) == true
+                    if (wasPeer) {
+                        gattPeerDevice = null
+                        val current = framed
+                        when {
+                            current != null -> scope.launch {
+                                handleLost("Bluetooth LE GATT control link disconnected", current)
+                            }
+                            acceptingIncoming -> failAttempt(
+                                expectedGeneration,
+                                "Bluetooth LE GATT peer disconnected before CoC setup",
+                            )
+                            else -> AppLog.log(TAG, "LE GATT peer disconnected without an active incoming setup")
+                        }
                     }
                 }
             }
-        }
 
-        @SuppressLint("MissingPermission")
-        override fun onCharacteristicReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            characteristic: BluetoothGattCharacteristic,
-        ) {
-            if (characteristic.uuid != PSM_CHARACTERISTIC_UUID ||
-                gattPeerDevice?.address?.equals(device.address, ignoreCase = true) != true
+            @SuppressLint("MissingPermission")
+            override fun onCharacteristicReadRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                offset: Int,
+                characteristic: BluetoothGattCharacteristic,
             ) {
-                gattServer?.sendResponse(
+                val server = gattServer
+                if (generation.get() != expectedGeneration ||
+                    !acceptingIncoming ||
+                    server == null ||
+                    characteristic.uuid != PSM_CHARACTERISTIC_UUID ||
+                    gattPeerDevice?.address?.equals(device.address, ignoreCase = true) != true
+                ) {
+                    server?.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
+                        offset,
+                        null,
+                    )
+                    return
+                }
+                val value = psmCharacteristic?.value
+                if (value == null || offset > value.size) {
+                    server.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_INVALID_OFFSET,
+                        offset,
+                        null,
+                    )
+                    return
+                }
+                server.sendResponse(
                     device,
                     requestId,
-                    BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
+                    BluetoothGatt.GATT_SUCCESS,
                     offset,
-                    null,
+                    value.copyOfRange(offset, value.size),
                 )
-                return
             }
-            val value = psmCharacteristic?.value
-            if (value == null || offset > value.size) {
-                gattServer?.sendResponse(
-                    device,
-                    requestId,
-                    BluetoothGatt.GATT_INVALID_OFFSET,
-                    offset,
-                    null,
-                )
-                return
-            }
-            gattServer?.sendResponse(
-                device,
-                requestId,
-                BluetoothGatt.GATT_SUCCESS,
-                offset,
-                value.copyOfRange(offset, value.size),
-            )
-        }
 
-        override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
-            logNegotiatedPhy("peripheral", txPhy, rxPhy, status)
+            override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+                if (generation.get() == expectedGeneration) {
+                    logNegotiatedPhy("peripheral", txPhy, rxPhy, status)
+                }
+            }
         }
-    }
 
     private fun logNegotiatedPhy(role: String, txPhy: Int, rxPhy: Int, status: Int) {
         val tx = if (txPhy == BluetoothDevice.PHY_LE_CODED) "LE_CODED" else txPhy.toString()
@@ -773,13 +864,34 @@ class BluetoothLeLongRangeTransport(
 
     // --------------------------------------------------------------- socket I/O
 
-    private suspend fun onSocketReady(socket: BluetoothSocket, expectedGeneration: Long) {
+    private suspend fun onSocketReady(
+        socket: BluetoothSocket,
+        expectedGeneration: Long,
+        incoming: Boolean = false,
+    ) {
         mutex.withLock {
-            if (generation.get() != expectedGeneration ||
-                _state.value == TransportState.CONNECTED
-            ) {
+            val currentAttempt = if (incoming) {
+                generation.get() == expectedGeneration &&
+                    acceptingIncoming &&
+                    _state.value == TransportState.IDLE
+            } else {
+                isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value)
+            }
+            if (!currentAttempt || _state.value == TransportState.CONNECTED) {
                 try { socket.close() } catch (_: IOException) {}
                 return@withLock
+            }
+            if (incoming) {
+                val expectedAddress = gattPeerDevice?.address
+                val actualAddress = try { socket.remoteDevice.address } catch (_: SecurityException) { null }
+                if (expectedAddress.isNullOrBlank() ||
+                    !expectedAddress.equals(actualAddress, ignoreCase = true)
+                ) {
+                    try { socket.close() } catch (_: IOException) {}
+                    AppLog.log(TAG, "discarding stale or mismatched incoming LE CoC socket")
+                    return@withLock
+                }
+                acceptingIncoming = false
             }
 
             closeSocketLocked()
@@ -858,6 +970,10 @@ class BluetoothLeLongRangeTransport(
         mutex.withLock {
             if (framed !== source) return@withLock
             AppLog.log(TAG, "LE long-range connection lost: $reason")
+            // Invalidate callbacks before releasing GATT/CoC resources. GATT
+            // may dispatch a final disconnect/service event during close().
+            generation.incrementAndGet()
+            acceptingIncoming = false
             closeSessionResourcesLocked()
             _error.value = TransportError.ConnectionLost(reason)
             _state.value = TransportState.IDLE
@@ -867,10 +983,16 @@ class BluetoothLeLongRangeTransport(
     private fun failAttempt(expectedGeneration: Long, reason: String) {
         scope.launch {
             mutex.withLock {
+                val incomingSetup = acceptingIncoming && _state.value == TransportState.IDLE
                 if (generation.get() != expectedGeneration ||
-                    _state.value != TransportState.CONNECTING
+                    (!isCurrentLeConnectionAttempt(expectedGeneration, generation.get(), _state.value) &&
+                        !incomingSetup)
                 ) return@withLock
                 AppLog.log(TAG, "LE long-range attempt failed: $reason")
+                // A failed attempt must become stale immediately; otherwise a
+                // late GATT read or connect callback can revive it as CONNECTED.
+                generation.incrementAndGet()
+                acceptingIncoming = false
                 closeSessionResourcesLocked()
                 _error.value = TransportError.ConnectFailed(reason)
                 _state.value = TransportState.FAILED
@@ -881,18 +1003,24 @@ class BluetoothLeLongRangeTransport(
     private fun onGattDisconnected(gatt: BluetoothGatt, expectedGeneration: Long, status: Int) {
         scope.launch {
             mutex.withLock {
-                if (generation.get() != expectedGeneration || clientGatt !== gatt) return@withLock
+                if (generation.get() != expectedGeneration || clientGatt !== gatt) {
+                    if (clientGatt !== gatt) try { gatt.close() } catch (_: Exception) {}
+                    return@withLock
+                }
+                val current = framed
+                // Invalidate the GATT callback before closeSessionResourcesLocked
+                // closes the peer and may dispatch another state callback.
+                generation.incrementAndGet()
+                acceptingIncoming = false
                 clientGatt = null
                 try { gatt.close() } catch (_: Exception) {}
-                val current = framed
+                closeSessionResourcesLocked()
                 if (current != null) {
-                    closeSessionResourcesLocked()
                     _error.value = TransportError.ConnectionLost(
                         "Bluetooth LE GATT control connection ended (status=$status)",
                     )
                     _state.value = TransportState.IDLE
                 } else if (_state.value == TransportState.CONNECTING) {
-                    closeSessionResourcesLocked()
                     _error.value = TransportError.ConnectFailed(
                         "Bluetooth LE GATT connection ended before CoC setup (status=$status)",
                     )
@@ -976,6 +1104,7 @@ class BluetoothLeLongRangeTransport(
         }
         mutex.withLock {
             generation.incrementAndGet()
+            acceptingIncoming = false
             releaseResourcesLocked()
             _state.value = TransportState.IDLE
             _error.value = null
