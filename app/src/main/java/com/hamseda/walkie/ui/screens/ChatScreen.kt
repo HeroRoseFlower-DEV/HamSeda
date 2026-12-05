@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
@@ -139,6 +140,8 @@ fun ChatScreen(
     val messages by vm.messages.collectAsStateWithLifecycle()
     val peerTyping by vm.peerTyping.collectAsStateWithLifecycle()
     val online by vm.online.collectAsStateWithLifecycle()
+    val attachmentSending by vm.attachmentSending.collectAsStateWithLifecycle()
+    val attachmentSendFailed by vm.attachmentSendFailed.collectAsStateWithLifecycle()
     val peerProfile by vm.peerProfile.collectAsStateWithLifecycle()
     val peerName by vm.peerName.collectAsStateWithLifecycle()
     // `dark` is the RESOLVED theme (user's ThemeMode override applied by
@@ -505,6 +508,34 @@ fun ChatScreen(
                     }
                 }
             }
+            if (attachmentSending || attachmentSendFailed) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (dark) TelegramColors.InputBarDark else Color.White)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (attachmentSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.msg_attachment_sending),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.msg_attachment_send_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
             TelegramInput(
                 peerId = peerId,
                 onSend = { text, complete ->
@@ -518,6 +549,7 @@ fun ChatScreen(
                 },
                 onTyping = { vm.onTyping(it) },
                 onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                attachmentBusy = attachmentSending,
                 dark = dark,
             )
             // The screen's single bottom inset, resolved in the LAYOUT
@@ -809,6 +841,7 @@ private fun TelegramInput(
     onSend: (String, (Boolean) -> Unit) -> Unit,
     onTyping: (Boolean) -> Unit,
     onAttach: () -> Unit,
+    attachmentBusy: Boolean,
     dark: Boolean,
 ) {
     // rememberSaveable: rotating the phone must not discard the typed draft.
@@ -854,6 +887,7 @@ private fun TelegramInput(
         ) {
             IconButton(
                 onClick = onAttach,
+                enabled = !attachmentBusy,
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
