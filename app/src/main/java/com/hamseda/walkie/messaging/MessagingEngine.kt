@@ -1072,10 +1072,18 @@ class MessagingEngine(
         }
     }
 
-    private fun onHello(lastSeenSeq: Long, peerId: String) {
+    private suspend fun onHello(lastSeenSeq: Long, peerId: String) {
+        // A peer may only acknowledge sequence numbers that this device
+        // actually allocated for that peer. Accepting an arbitrary large
+        // watermark would make drainOutbox() silently discard queued messages.
+        val localLastSeq = dao.lastOwnSeq(peerId) ?: (dao.maxOwnSeq(peerId) ?: 0L)
+        if (lastSeenSeq > localLastSeq) {
+            Log.w(TAG, "ignoring HELLO watermark $lastSeenSeq above local sequence $localLastSeq")
+            return
+        }
+
         // The cursor describes the SENDING peer's view of our outbox —
-        // store it under the peer whose session delivered the HELLO
-        // (the enqueue-time tag, round-7 I1; round-6 C1).
+        // store it under the peer whose session delivered the HELLO.
         val prev = helloLastSeenSeq[peerId] ?: 0L
         if (lastSeenSeq > prev) helloLastSeenSeq[peerId] = lastSeenSeq
         scope.launch { drainOutbox() }
