@@ -2,6 +2,7 @@ package com.hamseda.walkie.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -337,7 +339,13 @@ fun PeerCard(
     modifier: Modifier = Modifier,
 ) {
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(
+                enabled = !connecting,
+                role = Role.Button,
+                onClick = onConnect,
+            ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
@@ -364,20 +372,28 @@ fun PeerCard(
                     text = peer.displayName,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = when (peer.transport) {
                         TransportType.WIFI_DIRECT -> stringResource(R.string.transport_wifi_direct)
                         TransportType.BLUETOOTH -> stringResource(R.string.transport_bluetooth)
-                    TransportType.BLUETOOTH_LE_LONG_RANGE -> stringResource(R.string.transport_bluetooth_le_long_range)
+                        TransportType.BLUETOOTH_LE_LONG_RANGE -> stringResource(R.string.transport_bluetooth_le_long_range)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onConnect, enabled = !connecting) {
+            if (connecting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
                 Text(
                     text = stringResource(R.string.peer_connect),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                 )
             }
