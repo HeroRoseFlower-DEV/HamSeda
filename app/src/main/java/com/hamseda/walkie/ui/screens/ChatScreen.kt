@@ -391,6 +391,9 @@ fun ChatScreen(
                                         Column(
                                             modifier = Modifier.combinedClickable(
                                                 onClick = {
+                                                    if (msg.attachmentPath != null) {
+                                                        openChatAttachment(context, msg)
+                                                    }
                                                     if (menuMessageId != null) menuMessageId = null
                                                 },
                                                 onLongClick = { menuMessageId = msg.id },
