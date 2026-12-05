@@ -2255,7 +2255,7 @@ class SessionManager(
             // Offline messaging frames: bounds-checked here; deeper codec
             // validation happens in MessagingEngine after authentication.
             MessageType.MSG ->
-                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..(Protocol.MSG_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)) null
+                if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
                 if (plaintext.size in
