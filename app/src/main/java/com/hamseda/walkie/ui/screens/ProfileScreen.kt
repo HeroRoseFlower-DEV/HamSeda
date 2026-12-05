@@ -85,6 +85,7 @@ fun ProfileScreen(
 ) {
     val savedName by vm.profileName.collectAsStateWithLifecycle()
     val photoPath by vm.photoPath.collectAsStateWithLifecycle()
+    val photoRevision by vm.photoRevision.collectAsStateWithLifecycle()
     val savingName by vm.savingName.collectAsStateWithLifecycle()
     val nameSaveFailed by vm.nameSaveFailed.collectAsStateWithLifecycle()
     val nameSavedTick by vm.nameSavedTick.collectAsStateWithLifecycle()
@@ -204,7 +205,7 @@ fun ProfileScreen(
             Box(contentAlignment = Alignment.BottomEnd) {
                 val currentName = name ?: savedName
                 if (photoPath != null) {
-                    PeerAvatar(name = currentName, photoPath = photoPath, size = 110.dp)
+                    PeerAvatar(name = currentName, photoPath = photoPath, size = 110.dp, photoRevision = photoRevision)
                 } else {
                     Box(
                         modifier = Modifier
