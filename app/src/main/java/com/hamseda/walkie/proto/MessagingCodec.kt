@@ -351,7 +351,6 @@ object MessagingCodec {
         val total = buffer.int
         val nameLength = buffer.short.toInt() and 0xFFFF
         val mimeLength = buffer.short.toInt() and 0xFFFF
-        val hash = ByteArray(32).also { buffer.get(it) }
         if (sequence <= 0L || size !in 1L..Protocol.ATTACHMENT_MAX_BYTES ||
             nameLength !in 1..Protocol.ATTACHMENT_MAX_NAME_BYTES ||
             mimeLength !in 3..Protocol.ATTACHMENT_MAX_MIME_BYTES ||
@@ -362,14 +361,23 @@ object MessagingCodec {
         if (total != expectedTotal || total !in 1..Protocol.ATTACHMENT_MAX_CHUNKS) {
             throw MsgCodecException("attachment chunk count does not match file size")
         }
+        val hash = ByteArray(32).also { buffer.get(it) }
         val nameBytes = ByteArray(nameLength).also { buffer.get(it) }
         val mimeBytes = ByteArray(mimeLength).also { buffer.get(it) }
-        val name = decodeUtf8Strict(nameBytes, "attachment filename")
-        val mime = decodeAsciiStrict(mimeBytes, "attachment MIME type")
-        if (name.isBlank() || name.any { Character.isISOControl(it) || it == '/' || it == '\\' } ||
-            !isValidAttachmentMime(mime)
-        ) throw MsgCodecException("invalid attachment filename or MIME type")
-        return DecodedAttachmentStart(id, sequence, timestamp, size, total, name, mime, hash)
+        try {
+            val name = decodeUtf8Strict(nameBytes, "attachment filename")
+            val mime = decodeAsciiStrict(mimeBytes, "attachment MIME type")
+            if (name.isBlank() || name.any { Character.isISOControl(it) || it == '/' || it == '\\' } ||
+                !isValidAttachmentMime(mime)
+            ) throw MsgCodecException("invalid attachment filename or MIME type")
+            return DecodedAttachmentStart(id, sequence, timestamp, size, total, name, mime, hash)
+        } catch (error: Exception) {
+            hash.fill(0)
+            throw error
+        } finally {
+            nameBytes.fill(0)
+            mimeBytes.fill(0)
+        }
     }
 
     fun encodeAttachmentChunk(fileId: UUID, index: Int, bytes: ByteArray): ByteArray {
