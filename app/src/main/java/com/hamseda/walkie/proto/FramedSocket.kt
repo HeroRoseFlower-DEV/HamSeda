@@ -122,7 +122,12 @@ class FramedSocket(
             if (length <= 0 || length > Protocol.MAX_FRAME) {
                 throw FrameException("envelope length out of bounds: $length")
             }
-            val frame = readExactly(length) ?: return ReadResult.Closed
+            // Once a valid length prefix has arrived, EOF before the declared
+            // payload is complete is truncation, even when zero payload bytes
+            // were received. It must not be mistaken for a clean frame-boundary
+            // close, or the peer can silently truncate the final frame.
+            val frame = readExactly(length)
+                ?: throw EOFException("truncated frame: got 0 of $length bytes before EOF")
             ReadResult.Frame(frame)
         } catch (e: FrameException) {
             throw e
