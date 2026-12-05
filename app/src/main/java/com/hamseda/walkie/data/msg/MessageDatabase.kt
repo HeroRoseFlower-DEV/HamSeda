@@ -113,7 +113,13 @@ abstract class MessageDatabase : RoomDatabase() {
                 ).use { cursor ->
                     if (cursor.moveToFirst()) cursor.getInt(0) else 0
                 }
-                if (encryptedVersion >= 2) return
+                if (encryptedVersion >= 2) {
+                    LocalContentCipher.requireExistingKey()
+                    return
+                }
+                // Version 1 already contains ciphertext; never silently create
+                // a replacement key while upgrading its legacy empty markers.
+                if (encryptedVersion >= 1) LocalContentCipher.requireExistingKey()
 
                 db.beginTransaction()
                 try {
@@ -188,6 +194,7 @@ abstract class MessageDatabase : RoomDatabase() {
                 } finally {
                     db.endTransaction()
                 }
+                LocalContentCipher.requireExistingKey()
 
                 // Best-effort checkpoint: the database may be in a non-WAL
                 // mode (for example an in-memory test database).
