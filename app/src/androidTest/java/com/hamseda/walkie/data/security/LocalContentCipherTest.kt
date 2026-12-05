@@ -16,7 +16,7 @@ class LocalContentCipherTest {
     @Test
     fun roomConverterStoresAuthenticatedCiphertextAndRoundTrips() {
         val converter = SecureTextConverter()
-        val plaintext = "پیام خصوصی هم‌صدا"
+        val plaintext = "hsenc1: user-controlled text, not ciphertext"
         val stored = converter.encode(SecureText(plaintext))!!
         assertTrue(stored.startsWith("hsenc1:"))
         assertFalse(stored.contains(plaintext))
