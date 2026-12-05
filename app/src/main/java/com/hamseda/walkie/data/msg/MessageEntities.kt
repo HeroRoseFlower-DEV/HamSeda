@@ -167,11 +167,12 @@ data class PeerSequenceEntity(
 )
 
 /**
- * Records the version of the local at-rest encryption migration.
- * The singleton row is created only after every legacy text cell is encrypted.
+ * Records the local at-rest encryption migration:
+ * 1 = legacy text encrypted; 2 = empty values also use authenticated AES-GCM.
+ * The singleton row advances only after each migration transaction completes.
  */
 @Entity(tableName = "content_security")
 data class ContentSecurityEntity(
     @PrimaryKey val id: Int = 1,
-    val version: Int = 1,
+    val version: Int = 2,
 )
