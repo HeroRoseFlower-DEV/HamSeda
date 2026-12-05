@@ -16,6 +16,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** UI-facing result for one text-composer submission. */
+data class ChatSendUiState(
+    val requestId: Long = 0L,
+    val isSending: Boolean = false,
+    val succeeded: Boolean = false,
+    val failed: Boolean = false,
+)
+
 /** Conversations list: recency-ordered threads with unread badges. */
 class MessagesViewModel(deps: VmDeps) : ViewModel() {
     private val engine: MessagingEngine = deps.messaging
@@ -86,22 +94,41 @@ class ChatViewModel(
         }
     }
 
-    fun send(
-        text: String,
-        replyToMessageId: String? = null,
-        onResult: (Boolean) -> Unit,
-    ) {
+    private var nextSendRequestId = 0L
+    private val _sendUiState = MutableStateFlow(ChatSendUiState())
+    val sendUiState: StateFlow<ChatSendUiState> = _sendUiState.asStateFlow()
+
+    /**
+     * Starts one send and returns its request id. The ViewModel owns the
+     * in-flight state, so rotation cannot re-enable the composer while the
+     * same database transaction is still running.
+     */
+    fun send(text: String, replyToMessageId: String? = null): Long? {
+        if (_sendUiState.value.isSending) return null
+        val requestId = ++nextSendRequestId
+        _sendUiState.value = ChatSendUiState(requestId = requestId, isSending = true)
         viewModelScope.launch {
             try {
                 engine.sendText(peerId, text, replyToMessageId)
-                onResult(true)
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    succeeded = true,
+                )
             } catch (cancelled: CancellationException) {
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    failed = true,
+                )
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("ChatViewModel", "send failed", error)
-                onResult(false)
+                _sendUiState.value = ChatSendUiState(
+                    requestId = requestId,
+                    failed = true,
+                )
             }
         }
+        return requestId
     }
 
     fun sendAttachment(uri: Uri) {
