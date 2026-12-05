@@ -313,6 +313,7 @@ class MessagingEngine(
         )
         if (currentPeerId.value == peerId && _online.value) {
             val mgr = manager ?: return
+            if (!isLiveSession(mgr, peerId)) return
             runCatching {
                 sendEncodedFrame(mgr, MessageType.REACTION) {
                     MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized)
@@ -1036,7 +1037,9 @@ class MessagingEngine(
         // its receipts.
         if (currentPeerId.value != peerId) return
         val mgr = manager ?: return
+        if (!isLiveSession(mgr, peerId)) return
         for (id in ids) {
+            if (!isLiveSession(mgr, peerId)) return
             runCatching {
                 sendEncodedFrame(mgr, MessageType.MSG_READ) {
                     MessagingCodec.encodeId(UUID.fromString(id))
@@ -1057,6 +1060,7 @@ class MessagingEngine(
         // UUIDv7 — to the wrong peer.
         if (currentPeerId.value != peerId) return
         val mgr = manager ?: return
+        if (!isLiveSession(mgr, peerId)) return
         runCatching {
             sendEncodedFrame(mgr, MessageType.MSG_READ) {
                 MessagingCodec.encodeId(UUID.fromString(msgId))
