@@ -126,15 +126,16 @@ fun PairingScreen(
             // pane width. screenWidthDp can be wider than a split-screen or
             // resizable window and previously caused the code card to clip.
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val availableWidth = maxWidth
                 val codeSize = when {
-                    maxWidth < 320.dp -> 28.sp
-                    maxWidth < 360.dp -> 32.sp
-                    maxWidth < 400.dp -> 38.sp
+                    availableWidth < 320.dp -> 28.sp
+                    availableWidth < 360.dp -> 32.sp
+                    availableWidth < 400.dp -> 38.sp
                     else -> 44.sp
                 }
                 val codeSpacing = when {
-                    maxWidth < 360.dp -> 2.sp
-                    maxWidth < 400.dp -> 4.sp
+                    availableWidth < 360.dp -> 2.sp
+                    availableWidth < 400.dp -> 4.sp
                     else -> 6.sp
                 }
                 Card(
@@ -151,7 +152,7 @@ fun PairingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
-                                horizontal = if (maxWidth < 360.dp) 12.dp else 20.dp,
+                                horizontal = if (availableWidth < 360.dp) 12.dp else 20.dp,
                                 vertical = 20.dp,
                             ),
                         fontSize = codeSize,
