@@ -43,6 +43,11 @@ class ChatViewModel(
     val peerTyping: StateFlow<Boolean> = engine.peerTyping
     val online: StateFlow<Boolean> = engine.online
 
+    private val _attachmentSending = MutableStateFlow(false)
+    val attachmentSending: StateFlow<Boolean> = _attachmentSending.asStateFlow()
+    private val _attachmentSendFailed = MutableStateFlow(false)
+    val attachmentSendFailed: StateFlow<Boolean> = _attachmentSendFailed.asStateFlow()
+
     /** Peer display name from the latest conversation snapshot. */
     val peerName: StateFlow<String> =
         engine.conversations
@@ -99,8 +104,23 @@ class ChatViewModel(
         }
     }
 
-    fun sendAttachment(uri: Uri) =
-        launchMessageAction("attachment send") { engine.sendAttachment(peerId, uri) }
+    fun sendAttachment(uri: Uri) {
+        if (_attachmentSending.value) return
+        viewModelScope.launch {
+            _attachmentSending.value = true
+            _attachmentSendFailed.value = false
+            try {
+                engine.sendAttachment(peerId, uri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "attachment send failed", error)
+                _attachmentSendFailed.value = true
+            } finally {
+                _attachmentSending.value = false
+            }
+        }
+    }
 
     fun setPinned(messageId: String, pinned: Boolean) =
         launchMessageAction("pin update") { engine.setPinned(peerId, messageId, pinned) }
