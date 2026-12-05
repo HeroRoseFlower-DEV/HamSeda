@@ -385,22 +385,20 @@ class MessagingEngine(
             }
         }
         val msgId = Uuid7.generate()
-        val now = System.currentTimeMillis()
-        val entity: MessageEntity
+        val entity = MessageEntity(
+            id = msgId.toString(),
+            peerId = peerId,
+            peerName = SecureText(peerDisplayName(peerId)),
+            isFromMe = true,
+            // Replaced by the database's atomic per-peer sequence allocator.
+            senderSeq = 0L,
+            body = SecureText(trimmed),
+            timestamp = System.currentTimeMillis(),
+            replyToMessageId = replyToMessageId,
+            state = MessageState.QUEUED,
+        )
         sendMutex.withLock {
-            val seq = (dao.maxOwnSeq(peerId) ?: 0L) + 1
-            entity = MessageEntity(
-                id = msgId.toString(),
-                peerId = peerId,
-                peerName = SecureText(peerDisplayName(peerId)),
-                isFromMe = true,
-                senderSeq = seq,
-                body = SecureText(trimmed),
-                timestamp = now,
-                replyToMessageId = replyToMessageId,
-                state = MessageState.QUEUED,
-            )
-            dao.insertOutgoing(entity, OutboxEntity(msgId = msgId.toString()))
+            dao.insertOutgoingWithNextSequence(entity, OutboxEntity(msgId = msgId.toString()))
         }
         drainOutbox()
         return entity.id
@@ -417,13 +415,13 @@ class MessagingEngine(
         var queued = false
         try {
             sendMutex.withLock {
-                val sequence = (dao.maxOwnSeq(peerId) ?: 0L) + 1L
                 val entity = MessageEntity(
                     id = id.toString(),
                     peerId = peerId,
                     peerName = SecureText(peerDisplayName(peerId)),
                     isFromMe = true,
-                    senderSeq = sequence,
+                    // Replaced by the database's atomic per-peer sequence allocator.
+                    senderSeq = 0L,
                     body = SecureText(""),
                     timestamp = System.currentTimeMillis(),
                     attachmentPath = stored.file.absolutePath,
@@ -433,7 +431,7 @@ class MessagingEngine(
                     attachmentSha256 = stored.sha256Hex,
                     state = MessageState.QUEUED,
                 )
-                dao.insertOutgoing(entity, OutboxEntity(msgId = id.toString()))
+                dao.insertOutgoingWithNextSequence(entity, OutboxEntity(msgId = id.toString()))
                 queued = true
             }
             drainOutbox()
