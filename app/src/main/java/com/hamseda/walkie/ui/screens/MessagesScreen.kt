@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -199,7 +200,7 @@ private fun TelegramOfflineBanner(onOpenDiscovery: () -> Unit, dark: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenDiscovery)
+            .clickable(role = Role.Button, onClick = onOpenDiscovery)
             .background(if (dark) TelegramColors.DatePillBgDark else TelegramColors.DatePillBgLight)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
@@ -271,7 +272,7 @@ private fun TelegramNewChatCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .background(TelegramColors.SendButton.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
