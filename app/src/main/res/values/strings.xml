@@ -213,6 +213,8 @@
     <string name="msg_state_queued">Queued</string>
     <string name="msg_state_failed">Not delivered</string>
     <string name="msg_send_failed">Message could not be saved. Your text is still here; try again.</string>
+    <string name="msg_attachment_sending">Preparing and adding attachment…</string>
+    <string name="msg_attachment_send_failed">The attachment could not be added. Check the file and try again.</string>
     <string name="msg_today">Today</string>
     <string name="msg_yesterday">Yesterday</string>
     <string name="msg_new_conversation">New conversation</string>
