@@ -11,6 +11,7 @@ import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 /** A corrupted or obsolete persisted locale must not reach Locale construction. */
@@ -107,6 +108,17 @@ class SettingsRepository(private val context: Context) {
                         stored
                     }
                 }
+            }
+            .catch { error ->
+                // A stale/invalidated Keystore key or damaged encrypted value
+                // must not take down MainActivity during its startup collection.
+                // Keep the app usable and let the user set a fresh local name.
+                android.util.Log.e(
+                    "SettingsRepository",
+                    "Could not load the locally encrypted profile name",
+                    error,
+                )
+                emit("")
             }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
