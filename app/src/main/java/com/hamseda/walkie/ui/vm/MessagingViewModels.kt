@@ -81,8 +81,23 @@ class ChatViewModel(
         }
     }
 
-    fun send(text: String, replyToMessageId: String? = null) =
-        launchMessageAction("send") { engine.sendText(peerId, text, replyToMessageId) }
+    fun send(
+        text: String,
+        replyToMessageId: String? = null,
+        onResult: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                engine.sendText(peerId, text, replyToMessageId)
+                onResult(true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "send failed", error)
+                onResult(false)
+            }
+        }
+    }
 
     fun sendAttachment(uri: Uri) =
         launchMessageAction("attachment send") { engine.sendAttachment(peerId, uri) }
