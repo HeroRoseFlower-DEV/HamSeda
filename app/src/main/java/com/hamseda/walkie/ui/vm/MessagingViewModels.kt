@@ -167,23 +167,79 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
             .flowOn(Dispatchers.IO) // disk stat off the main thread
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val _savingName = MutableStateFlow(false)
+    val savingName: StateFlow<Boolean> = _savingName.asStateFlow()
+    private val _nameSaveFailed = MutableStateFlow(false)
+    val nameSaveFailed: StateFlow<Boolean> = _nameSaveFailed.asStateFlow()
+    private val _nameSavedTick = MutableStateFlow(0L)
+    val nameSavedTick: StateFlow<Long> = _nameSavedTick.asStateFlow()
+
+    private val _photoBusy = MutableStateFlow(false)
+    val photoBusy: StateFlow<Boolean> = _photoBusy.asStateFlow()
+    private val _photoActionFailed = MutableStateFlow(false)
+    val photoActionFailed: StateFlow<Boolean> = _photoActionFailed.asStateFlow()
+
     fun setName(name: String) {
+        if (_savingName.value) return
         viewModelScope.launch {
-            runCatching { deps.settings.setProfileName(name) }
+            _savingName.value = true
+            _nameSaveFailed.value = false
+            try {
+                deps.settings.setProfileName(name)
+                _nameSavedTick.value += 1L
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile name save failed", error)
+                _nameSaveFailed.value = true
+            } finally {
+                _savingName.value = false
+            }
         }
     }
 
     fun setPhoto(uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            photoStore.importOwnPhoto(uri)
-            _photoTick.value = System.currentTimeMillis()
+        if (_photoBusy.value) return
+        viewModelScope.launch {
+            _photoBusy.value = true
+            _photoActionFailed.value = false
+            try {
+                val file = photoStore.importOwnPhoto(uri)
+                if (file != null) {
+                    _photoTick.value = System.currentTimeMillis()
+                } else {
+                    _photoActionFailed.value = true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile photo import failed", error)
+                _photoActionFailed.value = true
+            } finally {
+                _photoBusy.value = false
+            }
         }
     }
 
     fun removePhoto() {
-        viewModelScope.launch(Dispatchers.IO) {
-            photoStore.removeOwnPhoto()
-            _photoTick.value = System.currentTimeMillis()
+        if (_photoBusy.value) return
+        viewModelScope.launch {
+            _photoBusy.value = true
+            _photoActionFailed.value = false
+            try {
+                if (photoStore.removeOwnPhoto()) {
+                    _photoTick.value = System.currentTimeMillis()
+                } else {
+                    _photoActionFailed.value = true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ProfileViewModel", "profile photo removal failed", error)
+                _photoActionFailed.value = true
+            } finally {
+                _photoBusy.value = false
+            }
         }
     }
 }
