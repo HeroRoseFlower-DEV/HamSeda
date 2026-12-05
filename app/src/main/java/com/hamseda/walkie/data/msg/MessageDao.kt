@@ -46,6 +46,29 @@ interface MessageDao {
     }
 
     /**
+     * Allocates the next per-peer sender sequence and persists the message,
+     * outbox row, and high-water mark in ONE transaction. A crash cannot
+     * consume a sequence without creating its delivery obligation.
+     */
+    @Transaction
+    suspend fun insertOutgoingWithNextSequence(
+        msg: MessageEntity,
+        outbox: OutboxEntity,
+    ): Long {
+        require(msg.isFromMe) { "only outgoing messages allocate local sequences" }
+        require(msg.id == outbox.msgId) { "message and outbox ids must match" }
+        val previous = lastOwnSeq(msg.peerId) ?: (maxOwnSeq(msg.peerId) ?: 0L)
+        require(previous >= 0L && previous < Long.MAX_VALUE) {
+            "outgoing message sequence is exhausted or invalid"
+        }
+        val next = previous + 1L
+        upsertPeerSequence(PeerSequenceEntity(msg.peerId, next))
+        insertMessage(msg.copy(senderSeq = next))
+        insertOutbox(outbox)
+        return next
+    }
+
+    /**
      * Idempotent receive: returns the row id, or -1 if this msgId was seen
      * before. Callers must still ACK duplicates (at-least-once sender).
      */
@@ -201,6 +224,12 @@ interface MessageDao {
 
     @Query("SELECT MAX(senderSeq) FROM messages WHERE peerId = :peerId AND isFromMe = 1")
     suspend fun maxOwnSeq(peerId: String): Long?
+
+    @Query("SELECT lastOwnSeq FROM peer_sequences WHERE peerId = :peerId")
+    suspend fun lastOwnSeq(peerId: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPeerSequence(sequence: PeerSequenceEntity)
 
     @Query("SELECT MAX(senderSeq) FROM messages WHERE peerId = :peerId AND isFromMe = 0")
     suspend fun maxPeerSeq(peerId: String): Long?
