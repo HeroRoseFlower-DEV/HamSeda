@@ -96,7 +96,10 @@ fun ProfileScreen(
 
     // rememberSaveable: rotation must not lose an unsaved name edit.
     var name by rememberSaveable { mutableStateOf<String?>(null) }
-    var savedFlash by rememberSaveable { mutableStateOf(false) }
+    // Success feedback is transient, unlike the unsaved name draft. Reset it
+    // on recreation so "Saved" cannot remain visible indefinitely after a
+    // rotation that happened during the 1.8-second flash.
+    var savedFlash by remember { mutableStateOf(false) }
     // The ViewModel owns the operation and its monotonic completion tick,
     // so rotation cannot show "Saved" before DataStore has actually committed.
     var handledSavedTick by rememberSaveable { mutableLongStateOf(nameSavedTick) }
