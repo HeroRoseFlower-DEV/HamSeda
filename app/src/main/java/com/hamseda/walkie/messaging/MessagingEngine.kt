@@ -1245,34 +1245,36 @@ class MessagingEngine(
      * after hash verification (see [onPhotoChunk]).
      */
     private suspend fun onProfileFrame(profile: MessagingCodec.DecodedProfile, peerId: String) {
-        val now = System.currentTimeMillis()
-        val existing = dao.getPeer(peerId)
-        val hashChanged = existing == null ||
-            !existing.photoHash.contentEquals(profile.photoHash)
-        dao.upsertPeer(
-            PeerEntity(
-                fingerprint = peerId,
-                displayName = SecureText(profile.name),
-                photoHash = profile.photoHash,
-                photoPath = if (hashChanged) null else existing?.photoPath,
-                lastSeen = now,
-            ),
-        )
-        if (hashChanged && !profile.hasPhoto) {
-            // Peer removed their photo: drop the stale file. AFTER the
-            // upsert on purpose: the upsert stores the new (empty) hash
-            // and nulls photoPath first, so a photo transfer completing
-            // concurrently can no longer re-link the old file afterwards
-            // (its conditional link matches the OLD hash, just replaced) —
-            // deleting first used to leave exactly that file orphaned.
-            photoStore.removePeerPhoto(peerId)
+        try {
+            val now = System.currentTimeMillis()
+            val existing = dao.getPeer(peerId)
+            val hashChanged = existing == null ||
+                !existing.photoHash.contentEquals(profile.photoHash)
+            val hasPhoto = profile.hasPhoto
+            dao.upsertPeer(
+                PeerEntity(
+                    fingerprint = peerId,
+                    displayName = SecureText(profile.name),
+                    photoHash = profile.photoHash,
+                    photoPath = if (hashChanged) null else existing?.photoPath,
+                    lastSeen = now,
+                ),
+            )
+            if (hashChanged && !hasPhoto) {
+                // Commit the new hash/path state before deleting the stale file.
+                photoStore.removePeerPhoto(peerId)
+            }
+            // Keep the denormalized names on past messages in sync when the peer
+            // actually configured a profile name; avoid wiping transport names with "".
+            if (profile.name.isNotEmpty()) {
+                dao.updatePeerName(peerId, SecureText(profile.name))
+            }
+            refreshPeerProfile()
+        } finally {
+            // The profile digest is copied into SQLite by upsertPeer. Do not
+            // retain the extra decoded copy from the authenticated frame.
+            profile.photoHash.fill(0)
         }
-        // Keep the denormalized names on past messages in sync when the peer
-        // actually configured a profile name; avoid wiping transport names with "".
-        if (profile.name.isNotEmpty()) {
-            dao.updatePeerName(peerId, SecureText(profile.name))
-        }
-        refreshPeerProfile()
     }
 
     private data class PhotoReassembly(
