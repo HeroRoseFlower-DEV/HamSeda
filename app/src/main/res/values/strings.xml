@@ -196,6 +196,7 @@
     <string name="msg_search">Search</string>
     <string name="msg_search_hint">Search in this chat</string>
     <string name="msg_search_results">%1$d matching messages</string>
+    <string name="msg_search_no_results">No messages match your search.</string>
     <string name="msg_action_clear_search">Clear search</string>
     <string name="msg_action_reply">Reply</string>
     <string name="msg_action_copy">Copy</string>
@@ -223,6 +224,10 @@
     <string name="profile_name_hint">Your name</string>
     <string name="profile_save">Save</string>
     <string name="profile_saved">Saved</string>
+    <string name="profile_saving">Saving…</string>
+    <string name="profile_save_failed">Could not save your name. Please try again.</string>
+    <string name="profile_photo_failed">The photo could not be updated. Try another image.</string>
+    <string name="profile_photo_working">Updating photo…</string>
     <string name="profile_pick_photo">Choose photo</string>
     <string name="profile_remove_photo">Remove photo</string>
     <string name="profile_desc">Your name and photo are sent encrypted to your peer when you connect. They are never uploaded anywhere.</string>
