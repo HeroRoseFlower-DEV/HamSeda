@@ -106,7 +106,8 @@ abstract class MessageDatabase : RoomDatabase() {
                 // A separate marker (not a user-controlled text prefix) records
                 // completion. The one transaction guarantees that a crash rolls
                 // back every rewrite and cannot trigger double-encryption later.
-                // This PRAGMA returns a result row, so execSQL (which only accepts\n                // statements without results) crashes on Android SQLite.\n                db.query("PRAGMA secure_delete = ON").use { }
+                // This PRAGMA returns a row, so query() is required rather than execSQL().
+                db.query("PRAGMA secure_delete = ON").use { }
                 val encryptedVersion = db.query(
                     "SELECT version FROM `content_security` WHERE id = 1",
                 ).use { cursor ->
