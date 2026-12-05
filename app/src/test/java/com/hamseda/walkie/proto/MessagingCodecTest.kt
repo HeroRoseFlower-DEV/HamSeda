@@ -224,6 +224,36 @@ class MessagingCodecTest {
     }
 
     @Test
+    fun helloRejectsNegativeWatermarks() {
+        try {
+            MessagingCodec.encodeHello(-1L)
+            throw AssertionError("expected negative watermark rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            MessagingCodec.decodeHello(
+                java.nio.ByteBuffer.allocate(8)
+                    .order(java.nio.ByteOrder.BIG_ENDIAN)
+                    .putLong(-1L)
+                    .array(),
+            )
+            throw AssertionError("expected malformed HELLO rejection")
+        } catch (_: MsgCodecException) {
+        }
+    }
+
+    @Test
+    fun textRejectsMalformedUtf8() {
+        val payload = MessagingCodec.encodeText(id, 1L, 0L, "ok")
+        payload[payload.lastIndex] = 0xFF.toByte()
+        try {
+            MessagingCodec.decodeText(payload)
+            throw AssertionError("expected malformed UTF-8 rejection")
+        } catch (_: MsgCodecException) {
+        }
+    }
+
+    @Test
     fun `decode rejects non-positive senderSeq`() {
         // Round-7 L9: seq spaces start at 1; a peer-supplied 0 or
         // negative (or poison like Long.MAX_VALUE-adjacent garbage) is
