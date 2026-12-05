@@ -195,10 +195,10 @@
     <string name="msg_action_clear_search">پاک‌کردن جست‌وجو</string>
     <string name="msg_action_reply">پاسخ‌دادن</string>
     <string name="msg_action_copy">کپی</string>
-    <string name="msg_action_pin">سنجاق‌کردن</string>
-    <string name="msg_action_unpin">برداشتن سنجاق</string>
-    <string name="msg_action_star">ذخیره</string>
-    <string name="msg_action_unstar">حذف از ذخیره‌ها</string>
+    <string name="msg_action_pin">سنجاق‌کردن روی این گوشی</string>
+    <string name="msg_action_unpin">برداشتن سنجاق از این گوشی</string>
+    <string name="msg_action_star">ذخیره در این گوشی</string>
+    <string name="msg_action_unstar">حذف از ذخیره‌های این گوشی</string>
     <string name="msg_action_delete_local">حذف از این گوشی</string>
     <string name="msg_action_cancel">لغو</string>
     <string name="msg_replying_to">در حال پاسخ به</string>
