@@ -78,6 +78,21 @@ class FramedSocketTest {
     }
 
     @Test
+    fun `EOF immediately after the envelope header is a truncated frame`() {
+        val rawOut = PipedOutputStream()
+        val rawIn = PipedInputStream(rawOut)
+        val b = FramedSocket.fromStreams(rawIn, object : java.io.OutputStream() {
+            override fun write(x: Int) {}
+        })
+        rawOut.write(byteArrayOf(0, 0, 0, 50)) // claims a 50-byte payload
+        rawOut.close() // no payload bytes arrive
+        val result = b.readFrame()
+        assertTrue(result is FramedSocket.ReadResult.Error)
+        assertTrue((result as FramedSocket.ReadResult.Error).cause is java.io.EOFException)
+        b.close()
+    }
+
+    @Test
     fun `oversized envelope length is rejected`() {
         val rawOut = PipedOutputStream()
         val rawIn = PipedInputStream(rawOut)
