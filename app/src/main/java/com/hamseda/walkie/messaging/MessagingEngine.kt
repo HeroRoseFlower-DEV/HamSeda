@@ -255,8 +255,8 @@ class MessagingEngine(
         helloLastSeenSeq.clear()
         // Drop partial chunk reassemblies: they belong to the old session's
         // key material and must never complete under a new one.
-        reassembly.clear()
-        photoReassembly.clear()
+        clearTextReassembly()
+        clearPhotoReassembly()
         clearAttachmentTransfers()
         // Drain both queues (round-7 I1): entries still queued here were
         // delivered by the dead session and must never be processed or
@@ -809,19 +809,32 @@ class MessagingEngine(
 
     private val reassembly = ConcurrentHashMap<String, Reassembly>()
 
+    private fun wipeReassembly(state: Reassembly) {
+        state.parts.forEach { it?.fill(0) }
+    }
+
+    private fun clearTextReassembly() {
+        reassembly.entries.toList().forEach { (key, state) ->
+            if (reassembly.remove(key, state)) wipeReassembly(state)
+        }
+    }
+
     private suspend fun onChunkFrame(chunk: MessagingCodec.DecodedChunk, peerId: String) {
         val key = chunk.msgId.toString()
         val now = System.currentTimeMillis()
-        // Prune stale reassemblies on every chunk (cheap: usually 0-1 entries).
-        reassembly.entries.removeIf { it.value.deadline < now }
+        // Expired chunks contain message plaintext; remove and wipe their
+        // buffers rather than merely dropping map references.
+        reassembly.entries.toList().forEach { (staleKey, stale) ->
+            if (stale.deadline < now && reassembly.remove(staleKey, stale)) {
+                wipeReassembly(stale)
+            }
+        }
         // Bound the number of DISTINCT in-flight messages, not just the
-        // chunks per message (round-7 M5): a peer streaming first-chunks
-        // for fresh random ids would otherwise accumulate entries until
-        // OOM — expiry pruning alone never fires while chunks keep
-        // arriving. Evict the entry closest to its deadline.
+        // chunks per message. Wipe the entry evicted to enforce the cap.
         if (!reassembly.containsKey(key) && reassembly.size >= MAX_REASSEMBLY_ENTRIES) {
-            reassembly.entries.minByOrNull { it.value.deadline }
-                ?.let { reassembly.remove(it.key) }
+            reassembly.entries.minByOrNull { it.value.deadline }?.let { oldest ->
+                if (reassembly.remove(oldest.key, oldest.value)) wipeReassembly(oldest.value)
+            }
         }
         val state = reassembly.getOrPut(key) {
             Reassembly(
@@ -833,36 +846,45 @@ class MessagingEngine(
                 deadline = now + Protocol.MSG_REASSEMBLY_TIMEOUT_MS,
             )
         }
-        // Every chunk of one message must agree with the first chunk's
-        // header (round-7 L6): text has no final integrity check (photos
-        // have SHA-256), so without this, two interleaved streams sharing
-        // a msgId would silently merge into one corrupted message. A
-        // mismatch means the entry is poisoned — drop it entirely.
+        // Every chunk of one message must agree with the first chunk's header.
         if (state.total != chunk.total ||
             state.senderSeq != chunk.senderSeq ||
             state.timestamp != chunk.timestamp ||
             state.replyToId != chunk.replyToId
         ) {
-            reassembly.remove(key)
+            if (reassembly.remove(key, state)) wipeReassembly(state)
+            chunk.bytes.fill(0)
             return
         }
+        // A replayed index replaces the previous copy; wipe the superseded bytes.
+        state.parts[chunk.index]?.fill(0)
         state.parts[chunk.index] = chunk.bytes
         state.deadline = now + Protocol.MSG_REASSEMBLY_TIMEOUT_MS
-        if (state.parts.all { it != null }) {
-            reassembly.remove(key)
+        if (state.parts.all { it != null } && reassembly.remove(key, state)) {
             var size = 0
-            for (p in state.parts) size += p!!.size
-            if (size > Protocol.MSG_MAX_BYTES) return
-            val bytes = ByteArray(size)
-            var off = 0
-            for (p in state.parts) {
-                p!!.copyInto(bytes, off)
-                off += p.size
+            for (part in state.parts) size += part!!.size
+            if (size > Protocol.MSG_MAX_BYTES) {
+                wipeReassembly(state)
+                return
             }
-            onTextFrame(
-                MessagingCodec.DecodedText(chunk.msgId, state.senderSeq, state.timestamp, bytes.toString(Charsets.UTF_8), state.replyToId),
-                peerId,
-            )
+            val bytes = ByteArray(size)
+            var offset = 0
+            for (part in state.parts) {
+                part!!.copyInto(bytes, offset)
+                offset += part.size
+            }
+            wipeReassembly(state)
+            try {
+                val text = MessagingCodec.decodeMessageText(bytes)
+                onTextFrame(
+                    MessagingCodec.DecodedText(
+                        chunk.msgId, state.senderSeq, state.timestamp, text, state.replyToId,
+                    ),
+                    peerId,
+                )
+            } finally {
+                bytes.fill(0)
+            }
         }
     }
 
