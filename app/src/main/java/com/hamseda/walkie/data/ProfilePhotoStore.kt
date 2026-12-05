@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import com.hamseda.walkie.proto.Protocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -96,6 +97,8 @@ class ProfilePhotoStore(private val appContext: Context) {
             } finally {
                 bytes.fill(0)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.w(TAG, "importOwnPhoto failed", e)
             null
@@ -136,6 +139,8 @@ class ProfilePhotoStore(private val appContext: Context) {
                     }
                     writeAtomically(out, bytes)
                     out
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     Log.w(TAG, "savePeerPhoto failed", e)
                     null
@@ -168,6 +173,8 @@ class ProfilePhotoStore(private val appContext: Context) {
                     val actual = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
                     if (!actual.contentEquals(expectedHash)) return@withContext false
                     file.delete()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     Log.w(TAG, "deleteIfHashMatches failed", e)
                     false
