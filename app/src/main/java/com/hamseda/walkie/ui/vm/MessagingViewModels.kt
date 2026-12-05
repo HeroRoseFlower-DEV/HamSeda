@@ -103,8 +103,11 @@ class ChatViewModel(
      * in-flight state, so rotation cannot re-enable the composer while the
      * same database transaction is still running.
      */
-    fun send(text: String, replyToMessageId: String? = null): Long? {
-        if (_sendUiState.value.isSending) return null
+    fun send(text: String, replyToMessageId: String? = null): Long {
+        // A second tap can arrive before Compose has recomposed the disabled
+        // button. Return the active request id so the composer still receives
+        // its eventual completion and clears (or preserves) the draft once.
+        if (_sendUiState.value.isSending) return _sendUiState.value.requestId
         val requestId = ++nextSendRequestId
         _sendUiState.value = ChatSendUiState(requestId = requestId, isSending = true)
         viewModelScope.launch {
