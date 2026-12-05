@@ -21,7 +21,6 @@ object LocalContentCipher {
     @Volatile private var cachedKey: SecretKey? = null
 
     fun encrypt(plaintext: String): String {
-        if (plaintext.isEmpty()) return PREFIX + Base64.encodeToString(ByteArray(0), Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         // Android Keystore requires the provider to generate the IV when
         // randomizedEncryptionRequired is enabled on the key.
@@ -48,7 +47,9 @@ object LocalContentCipher {
         } catch (e: IllegalArgumentException) {
             throw IllegalStateException("Stored HamSeda content is malformed", e)
         }
-        if (payload.isEmpty()) return ""
+        if (payload.isEmpty()) {
+            throw IllegalStateException("Stored HamSeda content uses the unauthenticated legacy empty marker")
+        }
         if (payload.size < NONCE_BYTES + 16) {
             throw IllegalStateException("Stored HamSeda content is truncated")
         }
@@ -66,6 +67,9 @@ object LocalContentCipher {
             payload.fill(0)
         }
     }
+
+    /** Old builds represented empty values with the unauthenticated bare prefix. */
+    fun isLegacyEmpty(value: String): Boolean = value == PREFIX
 
     /** Format check for callers that have a separate, trusted migration marker. */
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
