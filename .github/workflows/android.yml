@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           APK_FILES=(app/build/outputs/apk/release/*.apk)
-          if [ "${APK_FILES[@]+present}" = "" ]; then
+          if [ "${#APK_FILES[@]}" -eq 0 ]; then
             echo "::error::No minified release APKs were produced."
             exit 1
           fi
