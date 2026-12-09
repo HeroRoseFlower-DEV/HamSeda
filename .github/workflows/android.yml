@@ -258,12 +258,15 @@ jobs:
           echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Upload debug APK artifact
+      - name: Upload universal debug APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: HamSeda-debug-apk
+          # ABI splits are separate outputs. Do not zip all four variants
+          # together with the universal APK: that multiplies the artifact
+          # download size without making any individual APK larger.
+          name: HamSeda-universal-debug-apk
           path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/debug/*.apk.sha256
+            app/build/outputs/apk/debug/app-universal-debug.apk
+            app/build/outputs/apk/debug/app-universal-debug.apk.sha256
           retention-days: 30
           if-no-files-found: error
