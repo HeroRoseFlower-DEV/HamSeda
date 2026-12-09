@@ -344,7 +344,7 @@ jobs:
 
             if [ -n "$EXPECTED_CERT" ]; then
               SPLIT_CERT="$( "$APKSIGNER" verify --print-certs "$SPLIT_APK" 2>/dev/null \
-                | grep -i "SHA-256" | head -n 1 | tr -d ' :' | tr 'a-f' 'A-F' | grep -o '[0-9A-F]\\{64\\}')"
+                | grep -i "SHA-256" | head -n 1 | tr -d ' :' | tr 'a-f' 'A-F' | grep -o '[0-9A-F]\{64\}')"
               if [ "$SPLIT_CERT" != "$EXPECTED_NORM" ]; then
                 echo "::error::ABI-specific APK certificate mismatch for $abi"
                 exit 1
