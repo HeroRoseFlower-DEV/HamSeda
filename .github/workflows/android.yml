@@ -96,14 +96,10 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      # ProGuard smoke build (round-7 L24): the shipped variant keeps
-      # minify off, so without this step the R8 rules in
-      # proguard-rules.pro (Room/JNI/proto/crypto keeps) would never be
-      # exercised until the first release that turns minify on. The
-      # -PhamsedaMinify property flips isMinifyEnabled for this build
-      # only; the artifacts are discarded.
-      - name: Build minified release APK (ProGuard rules smoke test)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+      # Exercise the same R8 + resource-shrunk release path used for shipping.
+      # This catches missing JNI/Room keep rules before changes are merged.
+      - name: Build minified release APK (R8 and resource-shrinking verification)
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
         run: ./gradlew :app:assembleRelease -PhamsedaMinify=true --stacktrace
 
       - name: Compile instrumented tests
@@ -227,8 +223,9 @@ jobs:
         id: apk
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
-          echo "APK: $APK"
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*universal*.apk' -print -quit)"
+          test -n "$APK"
+          echo "Universal APK: $APK"
           test -s "$APK"
           ls -lh "$APK"
 
