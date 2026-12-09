@@ -1,5 +1,6 @@
-# HamSeda ProGuard rules (release builds keep minify disabled as of v1.2;
-# these rules exist so a future minified release stays correct).
+# HamSeda R8 rules for the minified production release.
+# Retain JNI symbols, Room's reflected database implementation, and the
+# runtime protocol/crypto types that must keep stable names.
 
 # Keep the JNI entry points of the native Opus codec. Without this, a
 # minified build would mangle the native method names and every call would
