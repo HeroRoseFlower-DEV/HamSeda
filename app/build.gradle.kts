@@ -7,13 +7,11 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// CI-only R8 smoke build (round-7 L24): -PhamsedaMinify=true exercises
-// proguard-rules.pro on every PR even though the shipped variant keeps
-// minify off. Read at script top level; `providers` does not resolve
-// inside the android {} configuration lambdas.
+// Ship R8 code shrinking and optimization by default. CI can explicitly
+// pass -PhamsedaMinify=false for a controlled unshrunk comparison build.
 val minifyRelease = providers.gradleProperty("hamsedaMinify")
     .map { it.toBoolean() }
-    .getOrElse(false)
+    .getOrElse(true)
 
 // Release signing is injected only by the tag-triggered release workflow.
  // Pull-request CI deliberately builds an unsigned release variant.
@@ -88,6 +86,19 @@ android {
         }
     }
 
+    // Keep every supported CPU architecture available, but also publish
+    // device-specific APKs so users download only the native Opus library
+    // needed by their phone. The universal APK remains the compatibility
+    // fallback and continues to contain all four ABIs.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            isUniversalApk = true
+        }
+    }
+
     signingConfigs {
         create("release") {
             if (releaseSigningConfigured) {
@@ -105,6 +116,7 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = minifyRelease
+            isShrinkResources = minifyRelease
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
