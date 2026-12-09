@@ -246,7 +246,8 @@ jobs:
           HAMSEDA_CERT_SHA256: ${{ secrets.HAMSEDA_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          # Always verify and publish the all-ABI APK as the universal fallback.
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal-release.apk' -print -quit)"
           AAB="$(find app/build/outputs/bundle/release -maxdepth 1 -type f -name '*.aab' -print -quit)"
           test -n "$APK" && test -s "$APK"
           test -n "$AAB" && test -s "$AAB"
@@ -316,21 +317,69 @@ jobs:
               "$LLVM_READELF" -lW "$LIB"
               exit 1
             fi
-            echo "Verified release native Opus JNI: ABI=$abi, 16KiB ELF LOAD alignment"
+            echo "Verified universal release native Opus JNI: ABI=$abi, 16KiB ELF LOAD alignment"
           done
 
+          # Validate and publish one signed APK per ABI. These contain the
+          # exact same app/features as the universal APK, but only one native
+          # Opus library, substantially reducing the download for each device.
           mkdir -p release-assets
-          # Deterministic names: the publish step below references them
-          # explicitly instead of a glob, so a stray file can never be
-          # uploaded by accident.
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            SPLIT_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*${abi}-release.apk" -print -quit)"
+            if [ -z "$SPLIT_APK" ] || [ ! -s "$SPLIT_APK" ]; then
+              echo "::error::Missing ABI-specific release APK for $abi"
+              exit 1
+            fi
+            "$APKSIGNER" verify --verbose --print-certs "$SPLIT_APK"
+
+            if ! unzip -Z1 "$SPLIT_APK" | grep -Fq "lib/$abi/libhamseda_opus_jni.so"; then
+              echo "::error::ABI-specific APK for $abi does not contain its Opus JNI library"
+              exit 1
+            fi
+            mapfile -t packaged_abis < <(unzip -Z1 "$SPLIT_APK" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)
+            if [ "${#packaged_abis[@]}" -ne 1 ] || [ "${packaged_abis[0]}" != "$abi" ]; then
+              echo "::error::ABI-specific APK for $abi contains unexpected native architectures: ${packaged_abis[*]}"
+              exit 1
+            fi
+
+            if [ -n "$EXPECTED_CERT" ]; then
+              SPLIT_CERT="$( "$APKSIGNER" verify --print-certs "$SPLIT_APK" 2>/dev/null \
+                | grep -i "SHA-256" | head -n 1 | tr -d ' :' | tr 'a-f' 'A-F' | grep -o '[0-9A-F]\\{64\\}')"
+              if [ "$SPLIT_CERT" != "$EXPECTED_NORM" ]; then
+                echo "::error::ABI-specific APK certificate mismatch for $abi"
+                exit 1
+              fi
+            fi
+
+            unzip -q "$SPLIT_APK" "lib/$abi/libhamseda_opus_jni.so" -d "$NATIVE_TMP/$abi"
+            SPLIT_LIB="$NATIVE_TMP/$abi/lib/$abi/libhamseda_opus_jni.so"
+            if ! "$LLVM_READELF" -lW "$SPLIT_LIB" | awk '$1 == "LOAD" && $NF ~ /^0x0*4000$/ { found=1 } END { exit !found }'; then
+              echo "::error::ABI-specific native library for $abi has no 16 KiB-aligned LOAD segment"
+              "$LLVM_READELF" -lW "$SPLIT_LIB"
+              exit 1
+            fi
+
+            cp "$SPLIT_APK" "release-assets/HamSeda-$RELEASE_TAG-$abi.apk"
+            echo "Verified signed ABI APK: $abi"
+          done
+
+          # The universal APK remains available for devices/users who do not
+          # know their ABI. The AAB remains the optimized store distribution.
           cp "$APK" "release-assets/HamSeda-$RELEASE_TAG.apk"
           cp "$AAB" "release-assets/HamSeda-$RELEASE_TAG.aab"
           (
             cd release-assets
-            sha256sum "HamSeda-$RELEASE_TAG.apk" "HamSeda-$RELEASE_TAG.aab" > SHA256SUMS
+            sha256sum \
+              "HamSeda-$RELEASE_TAG.apk" \
+              "HamSeda-$RELEASE_TAG.aab" \
+              "HamSeda-$RELEASE_TAG-arm64-v8a.apk" \
+              "HamSeda-$RELEASE_TAG-armeabi-v7a.apk" \
+              "HamSeda-$RELEASE_TAG-x86_64.apk" \
+              "HamSeda-$RELEASE_TAG-x86.apk" > SHA256SUMS
             sha256sum --check SHA256SUMS
+            ls -lh *.apk *.aab
           )
-          echo "Release artifacts verified; SHA-256 manifest generated."
+          echo "Universal, ABI-specific, and bundle artifacts verified; SHA-256 manifest generated."
 
       - name: Publish GitHub Release
         env:
@@ -348,6 +397,10 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" \
             "release-assets/HamSeda-$RELEASE_TAG.apk" \
+            "release-assets/HamSeda-$RELEASE_TAG-arm64-v8a.apk" \
+            "release-assets/HamSeda-$RELEASE_TAG-armeabi-v7a.apk" \
+            "release-assets/HamSeda-$RELEASE_TAG-x86_64.apk" \
+            "release-assets/HamSeda-$RELEASE_TAG-x86.apk" \
             "release-assets/HamSeda-$RELEASE_TAG.aab" \
             release-assets/SHA256SUMS \
             --verify-tag \
