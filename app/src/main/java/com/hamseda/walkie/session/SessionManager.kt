@@ -1158,7 +1158,8 @@ class SessionManager(
 
     // ------------------------------------------------------- handshake
 
-    private fun beginHandshake() = synchronized(handshakeFrameLock) {
+    private fun beginHandshake() {
+        synchronized(handshakeFrameLock) {
         // A CONNECTED state callback and the first inbound HELLO can race on
         // different dispatcher threads. Keep startup atomic with inbound frame
         // processing so the commitment/reveal exchange cannot overtake local HELLO.
@@ -1219,6 +1220,7 @@ class SessionManager(
                 "HELLO sent (localProtocolVersion=${Protocol.VERSION.toInt() and 0xFF}, " +
                 "codecPreference=${hs.myCodecPref.toInt() and 0xFF})",
         )
+        }
     }
 
     /**
@@ -1299,7 +1301,8 @@ class SessionManager(
         if (drained > 0) AppLog.log(TAG, "processed $drained buffered session frame(s) after audio initialization")
     }
 
-    private fun onRawFrame(bytes: ByteArray) = synchronized(handshakeFrameLock) {
+    private fun onRawFrame(bytes: ByteArray) {
+        synchronized(handshakeFrameLock) {
         // An inbound frame proves that the transport's data path is already
         // usable, even if its CONNECTED state update is still queued behind the
         // socket-reader callback. Starting the handshake only when state ==
@@ -1340,6 +1343,7 @@ class SessionManager(
             Phase.ENTERING_SESSION -> queuePendingSessionFrameLocked(frame)
             Phase.IN_SESSION -> handleSessionFrame(frame)
             else -> frame.payload.fill(0)
+        }
         }
     }
 
