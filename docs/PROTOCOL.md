@@ -90,6 +90,7 @@ retained where possible and can displace queued audio at the total queue cap.
 | 0x59 | ATTACHMENT_START | `fileId(16) || senderSeq(8) || timestamp(8) || size(8) || totalChunks(4) || nameLen(2) || mimeLen(2) || sha256(32) || nameUtf8 || mimeAscii` — sealed (control key) |
 | 0x5A | ATTACHMENT_CHUNK | `fileId(16) || index(4) || bytes(1..3980)` — sealed (control key) |
 | 0x5B | ATTACHMENT_END | `fileId(16) || totalChunks(4) || size(8)` — sealed (control key) |
+| 0x5C | FILE_TRANSFER_ENDPOINT | `version(1) || ipv4(4) || port(2) || certificateLength(2) || DER X.509 certificate` — sealed (control key); Wi-Fi Direct only |
 
 For MSG/CHUNK, `replyToId` is a 16-byte UUID; all-zero means the message is not a reply. The MSG header is 48 bytes and the CHUNK header is 56 bytes. REACTION uses a monotonically increasing per-sender update value; an empty emoji is a persisted clear tombstone.
 
@@ -100,6 +101,12 @@ A chat attachment is announced by ATTACHMENT_START, followed by ATTACHMENT_CHUNK
 A file is limited to 8 MiB (at most 2,108 chunks). Receivers accept at most two concurrent transfers, write incrementally to an app-private temporary file, reject out-of-order/mis-sized chunks, and publish the file only after exact length and SHA-256 verification. The ordinary message ACK is emitted only after the verified file and its message metadata are committed to the local database. A disconnected transfer is discarded; the sender's durable outbox retries the complete transfer on the next compatible session. All three frame types use the authenticated AES-256-GCM control channel and the normal session replay window.
 
 The picker uses Android's Storage Access Framework. HamSeda copies the selected document into its app-private directory immediately and does not retain the external URI. This protocol extension is incompatible with v6: both phones must run a v7 build.
+
+General file transfer is a separate LocalSend Protocol v2.2 service, not an ATTACHMENT_* stream. After the authenticated v7 session enters IN_SESSION, each Wi-Fi Direct peer starts an HTTPS listener on its P2P interface and sends FILE_TRANSFER_ENDPOINT through the sealed control channel. The X.509 certificate is pinned byte-for-byte from that authenticated endpoint exchange and is required for mutual TLS. LocalSend prepare-upload/upload/cancel requests then carry file bytes over HTTPS. This feature is intentionally unavailable over Bluetooth RFCOMM because that transport is not an IP/HTTP transport. Multicast discovery is omitted: the paired HamSeda control session supplies the endpoint.
+
+Incoming files are receiver-controlled. The sender submits one metadata-only `prepare-upload` request for the entire selection. HamSeda displays the authenticated sender alias, device model/type, pinned certificate fingerprint, request time, every file name, MIME type, size, and optional SHA-256 checksum. The server withholds its `prepare-upload` response and creates no upload session or per-file token until the receiver explicitly approves a non-empty subset of the offered file IDs. The receiver can deselect individual files; the response contains tokens only for the selected files, so the sender never uploads bytes for files the receiver declined. Rejecting the entire offer or letting the 120-second decision window expire returns HTTP 403; a concurrent offer or active transfer returns HTTP 409. Only after approval does the receiver create upload tickets for the chosen files and return the LocalSend session ID and per-file tokens. The sender must not send file bytes before receiving those tokens. The foreground app navigates to the incoming-offer screen when a request arrives.
+
+Incoming files are streamed to a pending Downloads entry (MediaStore on API 29+) or a temporary file before publication. Exact content length and SHA-256 are verified before the destination is made visible. Android 8/9 use the legacy public Downloads permission; a user-selected SAF tree is supported on all supported API levels. Final files are original, unencrypted bytes. The temporary staging copy is also not encrypted. Native LocalSend v2.2 does not define byte-range resume; interrupted uploads are cancelled and must be restarted from the beginning.
 
 Sealed payloads: `nonce(12) || ciphertext || tag(16)`; the 29-byte header
 plus the sender's role byte (0/1, derived by comparing public keys) is the
@@ -133,10 +140,11 @@ Codec negotiation: `codec = min(prefA, prefB)` from the two HELLOs
 - Each frame spans 20 ms (960 samples/channel; 1920 bytes in PCM16 mode).
 - Opus uses official libopus 1.6.1, a 32 kbps target, voice mode, full-band
   maximum bandwidth, constrained VBR, and DTX for sustained silence. DTX reduces
-  payload bitrate while preserving the existing 20 ms packet cadence. Encoder
-  complexity is device-profile dependent: 4 on Android 8/9 (API 26–28), 8 on
-  Android 10+ (API 29+).
-- In-band FEC is enabled with a 10% expected-loss hint. TCP/RFCOMM itself is
+  payload bitrate while preserving the existing 20 ms packet cadence.
+  Complexity starts at 10 on every supported Android API; a runtime P95
+  CPU/wall-time governor adjusts the live encoder between 4 and 10 based on
+  the actual phone. See docs/OPUS_COMPLEXITY_POLICY.md.
+- In-band FEC is enabled with a 15% expected-loss hint. TCP/RFCOMM itself is
   reliable, but the app may intentionally discard queued stale audio frames to
   protect latency. When the jitter buffer detects exactly one missing sequence,
   it attempts recovery only if the immediate next packet advertises LBRR; that
@@ -163,4 +171,4 @@ TRANSPORT_LOST / PEER_TIMEOUT). Session keys are wiped on teardown.
 
 ## Versioning
 
-`version` is checked strictly: any frame with `version != 5` is rejected. Protocol v5 is not wire-compatible with v1–v4; update both phones together. The v5 KEY_CONFIRM transcript includes both exact HELLO payloads (including codec preferences) and each peer's ephemeral public key and nonce. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS; removing the pin restores first-contact verification.
+`version` is checked strictly: any frame with `version != 7` is rejected. Protocol v7 is not wire-compatible with v6 or earlier; update both phones together. The v7 KEY_CONFIRM transcript includes both exact HELLO payloads (including codec preferences) and each peer's ephemeral public key and nonce. On first contact, both users compare and confirm the SAS before the peer public key is pinned. Later sessions verify the pinned signing key and may skip SAS only when mutual trust is established; removing either pin restores first-contact verification.

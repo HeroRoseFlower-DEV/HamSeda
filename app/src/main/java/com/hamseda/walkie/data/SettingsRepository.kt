@@ -41,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val READ_RECEIPTS = booleanPreferencesKey("read_receipts")
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val PROFILE_NAME_ENCRYPTED = booleanPreferencesKey("profile_name_encrypted")
+        val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
     }
 
     val transportPreferenceFlow: Flow<TransportPreference> =
@@ -149,6 +150,17 @@ class SettingsRepository(private val context: Context) {
                 )
                 emit("")
             }
+
+    /** Persisted SAF tree used as the incoming-file destination; null means Downloads. */
+    val downloadTreeUriFlow: Flow<String?> =
+        context.dataStore.data.map { it[Keys.DOWNLOAD_TREE_URI] }
+
+    suspend fun setDownloadTreeUri(uri: String?) {
+        context.dataStore.edit { preferences ->
+            if (uri.isNullOrBlank()) preferences.remove(Keys.DOWNLOAD_TREE_URI)
+            else preferences[Keys.DOWNLOAD_TREE_URI] = uri
+        }
+    }
 
     suspend fun transportPreference(): TransportPreference = transportPreferenceFlow.first()
 

@@ -1,3 +1,21 @@
+## 2026-12-09 — Adaptive Opus encoder complexity
+
+- Replace the fixed Android-version split with libopus's default maximum complexity 10 on all supported APIs, then adapt it from 4 to 10 using live device CPU/wall P95 measurements.
+- Add a runtime governor that uses per-thread CPU time and wall-clock P95 over 50 voice frames. It lowers complexity under sustained encode pressure and raises it gradually when the actual device has sustained headroom.
+- Apply `OPUS_SET_COMPLEXITY` to the live encoder at frame boundaries; the encoder/decoder state, 32 kbps VOIP profile, FEC/DTX and wire protocol are unchanged.
+- Add pure controller tests, a live JNI setter/getter test, and a per-device benchmark for complexity 4–10. Physical-device timing and listening validation remain required.
+
+## 2026-12-06 — LocalSend v2.2 secure file transfer
+
+- Add a standalone **Files** destination and multi-document picker for arbitrary file types. File bytes are streamed over the Wi-Fi Direct P2P network; Bluetooth RFCOMM remains available for voice/chat and is not presented as a LocalSend transport.
+- Implement the LocalSend v2.2 HTTPS upload flow (prepare-upload, upload, cancel) with a per-device Android Keystore TLS identity. The endpoint and DER certificate are exchanged inside the already authenticated and AES-GCM-sealed HamSeda session; both sides require exact certificate pinning and mutual TLS.
+- Remove the old 8 MiB attachment framing limit from the new general-purpose file-transfer path. The sender calculates SHA-256 while streaming from the selected SAF URI; the receiver validates the declared length and digest before publishing the file.
+- Automatically save received files as original, unencrypted bytes in Downloads. Android 10+ uses a pending MediaStore.Downloads entry; Android 8/9 use a temporary file and the legacy storage permission. A persisted SAF tree can be selected as a custom destination.
+- Add a separate file-transfer history and localized Persian/English UI, including a Downloads/custom-folder setting.
+- Require explicit receiver approval before issuing any upload session or file token. Show the authenticated sender identity and the complete selected-file manifest (names, MIME types, sizes, checksums, batch total, and request time); reject or time out without accepting file bytes.
+- Submit a multi-file selection as one offer so the receiver can review the complete manifest, choose exactly which files to receive, and reject the entire request when desired. Only selected files receive upload tokens. Navigate to the incoming-offer screen as soon as a request arrives.
+- **Compatibility and validation:** LocalSend multicast discovery and RFCOMM file transport are intentionally not implemented; endpoint discovery is carried by the paired HamSeda session. LocalSend v2.2 has no standard byte-range resume. Physical two-device Wi-Fi Direct/TLS interoperability and Android 8/9/10+ storage tests remain required; CI build success alone does not establish hardware validation.
+
 # HamSeda Changelog
 
 ## 2026-12-05 — Image and file transfer

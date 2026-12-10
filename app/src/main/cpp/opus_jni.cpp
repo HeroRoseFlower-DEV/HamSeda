@@ -121,6 +121,33 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeEncode(
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeSetComplexity(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong encoder_handle,
+    jint complexity) {
+    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
+    if (encoder == nullptr || complexity < 0 || complexity > 10) {
+        return OPUS_BAD_ARG;
+    }
+    // OPUS_SET_COMPLEXITY is explicitly safe to change during a stream. The
+    // Kotlin codec lock serializes this control call with opus_encode().
+    return opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(complexity));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeGetComplexity(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong encoder_handle) {
+    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
+    if (encoder == nullptr) return OPUS_BAD_ARG;
+    opus_int32 complexity = 0;
+    const int result = opus_encoder_ctl(encoder, OPUS_GET_COMPLEXITY(&complexity));
+    return result == OPUS_OK ? complexity : result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeDecode(
     JNIEnv* env,
     jobject /* thiz */,

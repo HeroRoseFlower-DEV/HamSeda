@@ -10,6 +10,10 @@ import android.os.Build
  * in OpusCodecInstrumentedTest.
  */
 internal class NativeOpusCodec {
+    companion object {
+        const val OPUS_OK = 0
+    }
+
     internal val isAvailable: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
     init {
@@ -29,6 +33,19 @@ internal class NativeOpusCodec {
     fun encode(encoder: Long, pcm: ShortArray, frameSamples: Int, output: ByteArray): Int {
         check(isAvailable) { "Native libopus is only available on Android." }
         return nativeEncode(encoder, pcm, frameSamples, output)
+    }
+
+    /** Applies a new Opus encoder complexity at a frame boundary without resetting codec state. */
+    fun setEncoderComplexity(encoder: Long, complexity: Int): Int {
+        check(isAvailable) { "Native libopus is only available on Android." }
+        require(complexity in OpusComplexityController.MIN_COMPLEXITY..OpusComplexityController.MAX_COMPLEXITY)
+        return nativeSetComplexity(encoder, complexity)
+    }
+
+    /** Returns the complexity reported by OPUS_GET_COMPLEXITY. */
+    fun getEncoderComplexity(encoder: Long): Int {
+        check(isAvailable) { "Native libopus is only available on Android." }
+        return nativeGetComplexity(encoder)
     }
 
     fun decode(
@@ -75,6 +92,9 @@ internal class NativeOpusCodec {
         frameSamples: Int,
         output: ByteArray,
     ): Int
+
+    private external fun nativeSetComplexity(encoder: Long, complexity: Int): Int
+    private external fun nativeGetComplexity(encoder: Long): Int
 
     private external fun nativeDecode(
         decoder: Long,

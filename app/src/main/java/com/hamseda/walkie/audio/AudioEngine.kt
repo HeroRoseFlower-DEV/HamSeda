@@ -525,12 +525,26 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                     encodeWindowTotalNanos += encodeElapsedNanos
                     encodeWindowMaxNanos = maxOf(encodeWindowMaxNanos, encodeElapsedNanos)
                     if (encodeWindowFrames >= ENCODE_DIAGNOSTIC_INTERVAL) {
+                        val opusCodec = codec as? OpusCodec
+                        val complexityWindow = opusCodec?.latestComplexityWindow
+                        val complexityMetrics = complexityWindow?.let { window ->
+                            val cpuMetric = window.cpuMetricMillis?.let { cpuMillis ->
+                                "opusCpuMetricMs=${String.format(Locale.ROOT, "%.2f", cpuMillis)}"
+                            } ?: "opusCpuMetricMs=unavailable"
+                            "opusComplexity=${opusCodec?.encoderComplexityInUse ?: -1}, " +
+                                "$cpuMetric, " +
+                                "opusWallMetricMs=${String.format(Locale.ROOT, "%.2f", window.wallMetricMillis)}, " +
+                                "opusTimingSource=${if (window.cpuClockReliable) "thread-cpu" else "wall-fallback"}, " +
+                                "opusMeasurementSamples=${window.sampleCount}, " +
+                                "opusActiveFrames=${window.activeFrames}/${window.sampleCount}, " +
+                                "opusComplexityDecision=${window.decision}"
+                        } ?: "opusComplexity=${opusCodec?.encoderComplexityInUse ?: -1}"
                         AppLog.log(
                             TAG,
                             "capture encode timing: frames=$encodeWindowFrames, " +
                                 "avgMs=${String.format(Locale.ROOT, "%.2f", encodeWindowTotalNanos / encodeWindowFrames / 1_000_000.0)}, " +
                                 "maxMs=${String.format(Locale.ROOT, "%.2f", encodeWindowMaxNanos / 1_000_000.0)}, " +
-                                "audioProcessing=disabled",
+                                "$complexityMetrics, audioProcessing=disabled",
                         )
                         encodeWindowFrames = 0
                         encodeWindowTotalNanos = 0L

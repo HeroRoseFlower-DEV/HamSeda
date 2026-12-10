@@ -124,7 +124,7 @@
     <string name="startup_permissions_interrupted">درخواست مجوز پیش از پایان قطع شد. می‌توانی دوباره تلاش کنی.</string>
     <string name="startup_permissions_settings_hint">اگر اندروید دیگر پنجرهٔ درخواست مجوز را نشان نمی‌دهد، تنظیمات برنامه را باز کن و دسترسی‌های لازم را از آنجا فعال کن.</string>
     <string name="startup_permissions_requesting">در حال درخواست دسترسی بعدی از اندروید…</string>
-    <string name="startup_permissions_nearby">دستگاه‌های نزدیک: اجازهٔ جست‌وجو و اتصال بلوتوث و قابل‌مشاهده‌شدن گوشی، به‌علاوهٔ کشف و اتصال مستقیم از راه وای‌فای دایرکت. اندروید این دسترسی‌ها را در پنجرهٔ «دستگاه‌های نزدیک» گروه‌بندی می‌کند.</string>
+    <string name="startup_permissions_radio_discovery">کشف دستگاه‌های نزدیک: اجازهٔ جست‌وجو و اتصال بلوتوث و وای‌فای دایرکت. در اندروید ۸ تا ۱۲ ممکن است سیستم مجوز «موقعیت مکانی دقیق» را برای کشف رادیویی لازم بداند؛ هم‌صدا مختصات جغرافیایی شما را جمع‌آوری یا ارسال نمی‌کند.</string>
     <string name="startup_permissions_local_network">شبکهٔ محلی: اجازهٔ اتصال مستقیم وای‌فای در اندروید ۱۷ و نسخه‌های جدیدتر.</string>
     <string name="startup_permissions_microphone">میکروفون: اجازهٔ گفتگوی صوتی فشاری؛ ضبط صدا فقط در نشست صوتی و هنگام نگه‌داشتن دکمهٔ صحبت فعال می‌شود.</string>
 
@@ -242,4 +242,56 @@
     <string name="profile_setup_continue">ورود به هم‌صدا</string>
     <string name="home_intro_title">ارتباط مستقیم، ساده و خصوصی</string>
     <string name="home_intro_body">برای شروع، گوشی نزدیکت را پیدا کن و یک ارتباط امن دو نفره بساز.</string>
+
+    <string name="tab_files">فایل‌ها</string>
+    <string name="file_transfer_title">انتقال فایل</string>
+    <string name="file_transfer_choose">انتخاب فایل‌ها</string>
+    <string name="file_transfer_receive_note">پیش از دریافت هر فایل، نام فرستنده، مشخصات و فهرست کامل فایل‌ها نمایش داده می‌شود و تصمیم تأیید یا رد با شماست.</string>
+    <string name="file_transfer_incoming_offer">درخواست جدید دریافت فایل</string>
+    <string name="file_transfer_offer_sender">فرستنده: %1$s</string>
+    <string name="file_transfer_offer_device">دستگاه فرستنده: %1$s</string>
+    <string name="file_transfer_unknown_device">مشخصات دستگاه اعلام نشده</string>
+    <string name="file_transfer_offer_summary">%1$d فایل · مجموع حجم: %2$s</string>
+    <string name="file_transfer_offer_received_at">زمان درخواست: %1$s</string>
+    <string name="file_transfer_offer_fingerprint">اثر انگشت گواهی دستگاه جفت‌شده: %1$s</string>
+    <string name="file_transfer_offer_sha256">SHA-256: %1$s</string>
+    <string name="file_transfer_offer_no_sha256">فرستنده هش SHA-256 ارائه نکرده است</string>
+    <string name="file_transfer_offer_warning">تا زمانی که «تأیید و دریافت» را نزنید، هیچ محتوای فایلی ارسال یا در حافظه ذخیره نمی‌شود.</string>
+    <string name="file_transfer_offer_accept">تأیید و دریافت</string>
+    <string name="file_transfer_offer_select_hint">فقط فایل‌هایی را که می‌خواهید دریافت کنید انتخاب کنید؛ سایر فایل‌ها برای این دستگاه ارسال نمی‌شوند.</string>
+    <string name="file_transfer_offer_accept_selected">دریافت %1$d فایل انتخاب‌شده</string>
+    <string name="file_transfer_rejected">پذیرفته نشد</string>
+    <string name="file_transfer_offer_reject">رد درخواست</string>
+    <string name="file_transfer_offer_expired">این درخواست دیگر فعال نیست؛ فرستنده باید دوباره ارسال را آغاز کند.</string>
+    <string name="file_transfer_legacy_storage_denied">برای ذخیره در پوشهٔ دانلودها در اندروید ۸ و ۹، مجوز حافظه لازم است. می‌توانید در تنظیمات انتقال فایل، پوشهٔ دیگری انتخاب کنید.</string>
+    <string name="file_transfer_notification_channel">درخواست‌های دریافت فایل</string>
+    <string name="file_transfer_notification_channel_desc">اعلان برای درخواست فایل‌های ورودی که باید تأیید یا رد شوند.</string>
+    <string name="file_transfer_notification_title">درخواست دریافت فایل</string>
+    <string name="file_transfer_notifications_note">برای دیدن درخواست‌های جدید فایل وقتی برنامه در پس‌زمینه است، اعلان‌های هم‌صدا را فعال کنید. هیچ فایلی بدون تأیید شما دریافت نمی‌شود.</string>
+    <string name="file_transfer_enable_notifications">فعال‌کردن اعلان‌ها</string>
+    <string name="file_transfer_notification_text">%1$s می‌خواهد %2$d فایل با حجم %3$s ارسال کند. برای بررسی و تصمیم‌گیری باز کنید.</string>
+    <string name="file_transfer_history">سوابق انتقال</string>
+    <string name="file_transfer_empty">هنوز فایلی در این نشست منتقل نشده است.</string>
+    <string name="file_transfer_ready">انتقال امن آماده است</string>
+    <string name="file_transfer_working">در حال انتقال فایل‌ها</string>
+    <string name="file_transfer_wifi_required">نیازمند وای‌فای دایرکت</string>
+    <string name="file_transfer_not_ready">در انتظار ارتباط امن</string>
+    <string name="file_transfer_ready_desc">هر دو گوشی جفت شده‌اند. انتقال با HTTPS و اعتبارسنجی دوطرفهٔ گواهی انجام می‌شود.</string>
+    <string name="file_transfer_connect_desc">از طریق وای‌فای دایرکت به گوشی جفت‌شده متصل شوید. انتقال فایل روی بلوتوث RFCOMM پشتیبانی نمی‌شود.</string>
+    <string name="file_transfer_waiting_peer">سرویس امن انتقال فایل در حال راه‌اندازی روی هر دو گوشی است.</string>
+    <string name="file_transfer_sending_desc">فایل‌ها بدون تغییر قالب و محتوای اصلی ارسال می‌شوند.</string>
+    <string name="file_transfer_received">دریافت‌شده</string>
+    <string name="file_transfer_sent">ارسال‌شده</string>
+    <string name="file_transfer_preparing">در حال آماده‌سازی</string>
+    <string name="file_transfer_complete">تکمیل شد</string>
+    <string name="file_transfer_failed">ناموفق</string>
+    <string name="file_transfer_open">باز کردن</string>
+    <string name="file_transfer_open_with">باز کردن فایل دریافتی با</string>
+    <string name="settings_file_transfer">انتقال فایل</string>
+    <string name="settings_file_transfer_desc">محل ذخیرهٔ فایل‌های دریافتی را انتخاب کنید. فایل‌ها با قالب اصلی ذخیره می‌شوند و انتقال آن‌ها با HTTPS محافظت می‌شود.</string>
+    <string name="settings_downloads_default">ذخیرهٔ فایل‌های دریافتی در پوشهٔ دانلودها</string>
+    <string name="settings_downloads_custom">یک پوشهٔ سفارشی برای ذخیره انتخاب شده است</string>
+    <string name="settings_choose_folder">انتخاب پوشه</string>
+    <string name="settings_reset_folder">استفاده از دانلودها</string>
+
 </resources>

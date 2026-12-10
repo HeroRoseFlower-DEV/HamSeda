@@ -124,7 +124,7 @@
     <string name="startup_permissions_interrupted">The permission request was interrupted before it finished. You can try again.</string>
     <string name="startup_permissions_settings_hint">If Android no longer shows a permission prompt, open app settings and enable the required permissions there.</string>
     <string name="startup_permissions_requesting">Requesting the next required permission from Android…</string>
-    <string name="startup_permissions_nearby">Nearby devices: allow Bluetooth scanning, connecting and discoverability, plus Wi-Fi Direct discovery and direct phone-to-phone connections. Android groups these permissions into its Nearby devices prompt.</string>
+    <string name="startup_permissions_radio_discovery">Nearby-device discovery: allow Bluetooth and Wi-Fi Direct discovery and connections. On Android 8–12, Android may require precise-location permission for radio discovery; HamSeda does not collect or transmit your geographic coordinates.</string>
     <string name="startup_permissions_local_network">Local network: allow the direct Wi-Fi connection on Android 17 and newer.</string>
     <string name="startup_permissions_microphone">Microphone: allow push-to-talk voice. Audio capture still runs only during a voice session while you hold the talk button.</string>
 
@@ -242,4 +242,56 @@
     <string name="profile_setup_continue">Enter HamSeda</string>
     <string name="home_intro_title">Direct, simple and private</string>
     <string name="home_intro_body">Find a nearby phone and start a secure one-to-one connection.</string>
+
+    <string name="tab_files">Files</string>
+    <string name="file_transfer_title">File transfer</string>
+    <string name="file_transfer_choose">Choose files</string>
+    <string name="file_transfer_receive_note">Before any file is received, you see the sender identity and complete file list. You decide whether to accept or reject.</string>
+    <string name="file_transfer_incoming_offer">Incoming file request</string>
+    <string name="file_transfer_offer_sender">Sender: %1$s</string>
+    <string name="file_transfer_offer_device">Sender device: %1$s</string>
+    <string name="file_transfer_unknown_device">Device details not provided</string>
+    <string name="file_transfer_offer_summary">%1$d file(s) · Total size: %2$s</string>
+    <string name="file_transfer_offer_received_at">Request time: %1$s</string>
+    <string name="file_transfer_offer_fingerprint">Paired-device certificate fingerprint: %1$s</string>
+    <string name="file_transfer_offer_sha256">SHA-256: %1$s</string>
+    <string name="file_transfer_offer_no_sha256">The sender did not provide a SHA-256 checksum</string>
+    <string name="file_transfer_offer_warning">No file content is sent or saved until you choose Accept and receive.</string>
+    <string name="file_transfer_offer_accept">Accept and receive</string>
+    <string name="file_transfer_offer_select_hint">Select only the files you want. Unselected files will not be sent to this device.</string>
+    <string name="file_transfer_offer_accept_selected">Receive %1$d selected file(s)</string>
+    <string name="file_transfer_rejected">Not accepted</string>
+    <string name="file_transfer_offer_reject">Reject request</string>
+    <string name="file_transfer_offer_expired">This request is no longer active. Ask the sender to try again.</string>
+    <string name="file_transfer_legacy_storage_denied">Storage permission is needed to save to Downloads on Android 8 and 9. You can choose another folder in File Transfer settings.</string>
+    <string name="file_transfer_notification_channel">Incoming file requests</string>
+    <string name="file_transfer_notification_channel_desc">Notifications for file offers that need your approval or rejection.</string>
+    <string name="file_transfer_notification_title">Incoming file request</string>
+    <string name="file_transfer_notifications_note">Enable HamSeda notifications to see new file requests while the app is in the background. No file is received without your approval.</string>
+    <string name="file_transfer_enable_notifications">Enable notifications</string>
+    <string name="file_transfer_notification_text">%1$s wants to send %2$d file(s), totaling %3$s. Open to review and decide.</string>
+    <string name="file_transfer_history">Transfer history</string>
+    <string name="file_transfer_empty">No files have been transferred in this session.</string>
+    <string name="file_transfer_ready">Secure transfer ready</string>
+    <string name="file_transfer_working">Transferring files</string>
+    <string name="file_transfer_wifi_required">Wi-Fi Direct required</string>
+    <string name="file_transfer_not_ready">Waiting for secure connection</string>
+    <string name="file_transfer_ready_desc">Both phones are paired. Transfer uses HTTPS with mutual certificate pinning.</string>
+    <string name="file_transfer_connect_desc">Connect to the paired phone over Wi-Fi Direct. File transfer is not available over Bluetooth RFCOMM.</string>
+    <string name="file_transfer_waiting_peer">The secure file service is starting on both phones.</string>
+    <string name="file_transfer_sending_desc">Files are being sent in their original format.</string>
+    <string name="file_transfer_received">Received</string>
+    <string name="file_transfer_sent">Sent</string>
+    <string name="file_transfer_preparing">Preparing</string>
+    <string name="file_transfer_complete">Complete</string>
+    <string name="file_transfer_failed">Failed</string>
+    <string name="file_transfer_open">Open</string>
+    <string name="file_transfer_open_with">Open received file with</string>
+    <string name="settings_file_transfer">File transfer</string>
+    <string name="settings_file_transfer_desc">Choose where incoming files are stored. Files are saved in their original format; the transfer is protected by HTTPS.</string>
+    <string name="settings_downloads_default">Save incoming files to Downloads</string>
+    <string name="settings_downloads_custom">A custom save folder is selected</string>
+    <string name="settings_choose_folder">Choose folder</string>
+    <string name="settings_reset_folder">Use Downloads</string>
+
 </resources>

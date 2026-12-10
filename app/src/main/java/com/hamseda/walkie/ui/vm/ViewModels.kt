@@ -269,6 +269,8 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsRepository.ThemeMode.SYSTEM)
     val language = deps.settings.languageFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+    val downloadTreeUri = deps.settings.downloadTreeUriFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val phase = deps.manager.phase
 
@@ -321,6 +323,10 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun setReadReceipts(on: Boolean) {
         viewModelScope.launch { deps.settings.setReadReceipts(on) }
+    }
+
+    fun setDownloadTreeUri(uri: String?) {
+        viewModelScope.launch { deps.settings.setDownloadTreeUri(uri) }
     }
 
     fun setTheme(mode: SettingsRepository.ThemeMode) {

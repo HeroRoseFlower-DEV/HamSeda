@@ -84,15 +84,14 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
     val localNetworkPermissions = PermissionHelper.missingLocalNetworkPermission(context)
     val microphonePermissions = PermissionHelper.missingMicrophonePermission(context)
 
-    // Bluetooth and nearby Wi-Fi permissions belong to Android's Nearby
-    // Devices permission group. Request them together so Android can present
-    // the correct combined system prompt instead of a misleading partial flow.
-    val nearbyDevicePermissions = (bluetoothPermissions + wifiPermissions).distinct()
+    // Request all radio-discovery permissions together. Android may show
+    // separate Nearby Devices and Location dialogs depending on API level.
+    val radioPermissions = (bluetoothPermissions + wifiPermissions).distinct()
 
     val nextStep = when {
-        nearbyDevicePermissions.isNotEmpty() -> PermissionStep(
-            nearbyDevicePermissions,
-            R.string.startup_permissions_nearby,
+        radioPermissions.isNotEmpty() -> PermissionStep(
+            radioPermissions,
+            R.string.startup_permissions_radio_discovery,
         )
         localNetworkPermissions.isNotEmpty() -> PermissionStep(
             localNetworkPermissions,

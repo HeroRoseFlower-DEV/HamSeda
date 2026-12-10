@@ -190,6 +190,8 @@ object MessageType {
     const val ATTACHMENT_START: Byte = 0x59
     const val ATTACHMENT_CHUNK: Byte = 0x5A
     const val ATTACHMENT_END: Byte = 0x5B
+    // LocalSend HTTPS listener details; payload is still sealed by the live session.
+    const val FILE_TRANSFER_ENDPOINT: Byte = 0x5C
 
     fun isKnown(type: Byte): Boolean = type in setOf(
         HELLO, KEY_EXCHANGE, KEY_CONFIRM, SAS_CONFIRM, KEY_COMMIT, AUDIO,
@@ -197,7 +199,7 @@ object MessageType {
         PING, PONG, DISCONNECT, ERROR,
         MSG, MSG_ACK, MSG_READ, TYPING, CHUNK, MSG_HELLO,
         PROFILE, PROFILE_PHOTO, REACTION,
-        ATTACHMENT_START, ATTACHMENT_CHUNK, ATTACHMENT_END
+        ATTACHMENT_START, ATTACHMENT_CHUNK, ATTACHMENT_END, FILE_TRANSFER_ENDPOINT
     )
 
     /** Message types whose payload is sent in cleartext (handshake only). */

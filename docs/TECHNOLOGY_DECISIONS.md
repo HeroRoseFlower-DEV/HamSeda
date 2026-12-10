@@ -1,7 +1,7 @@
 # HamSeda Technology Decisions
 
 Decision record for the connectivity, audio, and platform APIs HamSeda uses.
-Last reviewed: 2026-10-15. Each section states what the code actually does
+Last reviewed: 2026-12-09. Each section states what the code actually does
 — not what the phone hardware might support — with official sources and the
 reason the alternative was not chosen.
 
@@ -15,9 +15,10 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 ## 1. Wi-Fi Direct — primary transport, Android 8+ (ADOPTED)
 
 - **Android 10+ band policy:** `WifiP2pConfig.Builder.setGroupOperatingBand(GROUP_OWNER_BAND_2GHZ)` is applied to every outgoing group request. After group formation the app independently reads `WifiP2pGroup.frequency` and refuses the session unless it is verifiably within 2400–2500 MHz.
-- **Android 8/9 compatibility:** Wi-Fi Direct remains available using the legacy `WifiP2pConfig()` constructor with WPS-PBC. Android chooses the operating channel. `WifiP2pGroup.getFrequency()` is also API 29+, so on Android 8/9 the channel cannot be queried through this public API; the app accepts the OS-selected group instead of rejecting an unverified frequency. Public band selection was added in API 29; hidden APIs/reflection are not used.
+- **Android 8/9 compatibility:** Wi-Fi Direct remains available using the legacy `WifiP2pConfig()` constructor with WPS-PBC. Android chooses the operating channel. `WifiP2pGroup.getFrequency()` is also API 29+, so on Android 8/9 the channel cannot be queried through this public API; the app accepts the OS-selected group instead of rejecting an unverified frequency. This is best-effort compatibility, not a guarantee that the group is 2.4 GHz. Public band selection was added in API 29; hidden APIs/reflection are not used.
 - **Band selection:** Android 10+ is fixed to 2.4 GHz. On Android 8/9 the channel is selected by the operating system and cannot be forced through the public API.
 
+- **Runtime permissions:** API 26–30 request `ACCESS_FINE_LOCATION` for Wi-Fi Direct and Bluetooth discovery; API 31–32 request fine + coarse location together with Bluetooth scan/connect; API 33+ use `NEARBY_WIFI_DEVICES` plus Bluetooth scan/connect. The app checks Location Mode because Android documents that P2P discovery/peer-list APIs still require it. It does not collect or transmit coordinates. On API 37+, `ACCESS_LOCAL_NETWORK` is checked before opening the P2P TCP socket. Android 8/9 do not request `WRITE_EXTERNAL_STORAGE` at startup; it is deferred until the receiver accepts a file for the public Downloads destination.
 - **API family:** `android.net.wifi.p2p.WifiP2pManager` (public Android Wi-Fi
   P2P / Wi-Fi Direct framework API).
 - **What the code does** (`transport/WifiDirectTransport.kt`):
@@ -73,7 +74,7 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 - **Preferred path (API 29+ when supported):** LE extended advertising and scanning are requested on `PHY_LE_CODED`; the app asks both controllers for LE Coded PHY with S=8 and logs the actual PHY callbacks. High advertising TX power and a short advertising interval are requested. These settings are requests only: Android documents that local/remote controllers and other applications can override the preferred PHY.
 - **Voice data path:** a short GATT control link publishes the dynamically allocated PSM, then the app opens Android's secure LE L2CAP Connection-oriented Channel (CoC). Android documents this socket as LE-only, authenticated and encrypted. The existing HamSeda ECDH/SAS/AES-GCM handshake remains in place above it; GATT characteristic data is not used as the voice stream.
-- **Compatibility:** Bluetooth Classic RFCOMM remains active as a parallel discovery/listen endpoint. A peer found on LE uses CoC; Classic-only peers use RFCOMM. Radios without both Coded PHY and Extended Advertising retain the Classic path. Android 8/9 also retain Classic while Wi-Fi Direct is available through the legacy P2P API.
+- **Compatibility:** the LE Coded PHY and Extended Advertising capability APIs, plus extended advertising itself, are available from API 26 when supported by the controller. However, the secure LE L2CAP CoC socket methods used for the voice data path (`BluetoothDevice.createL2capChannel` / `BluetoothAdapter.listenUsingL2capChannel`) were added in API 29. Therefore this implementation enables the LE long-range transport only on API 29+; Android 8/9 and devices lacking either controller feature use the existing Classic RFCOMM path.
 - **Automatic fallback:** when the same peer was discovered over Classic and the LE CoC setup fails, the client retries that peer through RFCOMM instead of immediately ending the session.
 - **Scope:** this remains a single two-phone session. No mesh, relay, forwarding, or third-device routing is introduced.
 - **Sources:**
@@ -168,6 +169,26 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 - **Not adopted:** Oboe/AAudio. Voice I/O uses `AudioRecord`/`AudioTrack`;
   only the `libopus 1.6.1` codec uses NDK/CMake (`app/src/main/cpp/`). Revisit
   native audio HAL I/O only with measured device benchmarks.
+
+### 4a. Opus encoder complexity (ADOPTED)
+
+- Use official libopus 1.6.1, `OPUS_APPLICATION_VOIP`, 48 kHz mono, 20 ms
+  frames and a 32 kbps target. The `OPUS_SET_COMPLEXITY` range is 0–10;
+  10 is the highest computational complexity and libopus default.
+- All supported Android APIs start at complexity 10 (libopus's default
+  maximum). SDK version is not used as a CPU-speed proxy because OEM updates,
+  custom ROMs, thermal state and SoC performance do not map reliably to API level.
+- A one-second/50-frame controller measures the encoding thread CPU time
+  (`Debug.threadCpuTimeNanos`) and wall time, evaluates P95, and changes
+  `OPUS_SET_COMPLEXITY` on the existing encoder without resetting its stream.
+  Sustained load lowers complexity; sustained headroom on voiced frames raises
+  it slowly. The normal operating floor is 4 to avoid unbounded quality loss.
+- The device benchmark runs the same synthetic speech-like stream at complexity
+  4–10 and records CPU/wall P50/P95 and packet size. It reports measurements
+  rather than asserting emulator-specific thresholds. Physical voice tests
+  remain necessary to evaluate intelligibility and clipping.
+- Policy, thresholds, implementation and validation: `docs/OPUS_COMPLEXITY_POLICY.md`.
+
 - **Sources:**
   - https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)
   - https://developer.android.com/reference/android/media/AudioManager#getAvailableCommunicationDevices()
@@ -194,9 +215,6 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ## 6. Build toolchain (ADOPTED 2026-10-15)
 
-- AGP 9.3.3 (built-in Kotlin; `org.jetbrains.kotlin.android` removed),
-  Kotlin 2.4.21 from the repository's version catalog, Gradle Wrapper 9.8.1,
-  JDK 17, Compose BOM 2026.09.00, compileSdk/targetSdk 37, minSdk 26.
-  The wrapper distribution, wrapper JAR, and GitHub Actions dependencies are
-  pinned and verified by the current CI workflow.
+- Android Gradle Plugin 9.5.2 (built-in Kotlin; `org.jetbrains.kotlin.android` removed), Kotlin 2.4.21, Gradle Wrapper 9.9.2, JDK 17, Compose BOM 2026.11.01, compileSdk 37.1, targetSdk 37, minSdk 26, NDK 30.0.16248370 and CMake 3.31.6.
+  The wrapper distribution, wrapper JAR, and GitHub Actions dependencies are pinned and verified by the current CI workflow.
 - Full version matrix with sources: README "Build matrix".

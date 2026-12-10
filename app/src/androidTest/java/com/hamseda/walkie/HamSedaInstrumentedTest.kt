@@ -26,12 +26,33 @@ import org.junit.runner.RunWith
 class HamSedaInstrumentedTest {
 
     @get:Rule
-    val runtimePermissionRule: GrantPermissionRule = GrantPermissionRule.grant(
-        android.Manifest.permission.RECORD_AUDIO,
-        android.Manifest.permission.NEARBY_WIFI_DEVICES,
-        android.Manifest.permission.BLUETOOTH_SCAN,
-        android.Manifest.permission.BLUETOOTH_CONNECT,
-    )
+    val runtimePermissionRule: GrantPermissionRule =
+        GrantPermissionRule.grant(*runtimePermissionsForCurrentApi())
+
+    /**
+     * Use only permission names that are runtime permissions on the emulator's
+     * Android release. This keeps the same instrumentation suite runnable on
+     * the Android 8 minimum-SDK emulator as well as current Android images.
+     */
+    private fun runtimePermissionsForCurrentApi(): Array<String> = buildList {
+        add(android.Manifest.permission.RECORD_AUDIO)
+        when {
+            android.os.Build.VERSION.SDK_INT >= 33 ->
+                add(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+            android.os.Build.VERSION.SDK_INT >= 31 -> {
+                add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            else -> add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            add(android.Manifest.permission.BLUETOOTH_SCAN)
+            add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            add(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+    }.distinct().toTypedArray()
 
     @Test
     fun appContext_isCorrect() {

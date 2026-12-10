@@ -2,6 +2,9 @@
 
 package com.hamseda.walkie.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +77,18 @@ fun SettingsScreen(
     val readReceipts by vm.readReceipts.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
+    val downloadTreeUri by vm.downloadTreeUri.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val downloadFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                .onSuccess { vm.setDownloadTreeUri(uri.toString()) }
+                .onFailure { android.util.Log.w("SettingsScreen", "could not retain download folder access", it) }
+        }
+    }
     val trustedPeers by vm.trustedPeers.collectAsStateWithLifecycle()
     val profileName by vm.profileName.collectAsStateWithLifecycle()
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
@@ -148,6 +164,38 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            SettingSection(title = stringResource(R.string.settings_file_transfer)) {
+                Text(
+                    text = stringResource(R.string.settings_file_transfer_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                Text(
+                    text = if (downloadTreeUri.isNullOrBlank()) {
+                        stringResource(R.string.settings_downloads_default)
+                    } else {
+                        stringResource(R.string.settings_downloads_custom)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = { downloadFolderPicker.launch(null) }) {
+                        Text(stringResource(R.string.settings_choose_folder))
+                    }
+                    if (!downloadTreeUri.isNullOrBlank()) {
+                        OutlinedButton(onClick = { vm.setDownloadTreeUri(null) }) {
+                            Text(stringResource(R.string.settings_reset_folder))
+                        }
+                    }
+                }
             }
 
             SettingSection(title = stringResource(R.string.settings_voice_quality)) {

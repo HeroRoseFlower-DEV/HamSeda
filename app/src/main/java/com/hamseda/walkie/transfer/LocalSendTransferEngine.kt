@@ -1,0 +1,1347 @@
+package com.hamseda.walkie.transfer
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import com.hamseda.walkie.data.SettingsRepository
+import com.hamseda.walkie.proto.MessageType
+import com.hamseda.walkie.session.SessionManager
+import com.hamseda.walkie.transport.TransportType
+import com.hamseda.walkie.util.AppLog
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+enum class TransferDirection { SENT, RECEIVED }
+enum class TransferStatus { PREPARING, TRANSFERRING, COMPLETE, FAILED, REJECTED }
+
+data class IncomingFileOfferItem(
+    val id: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val sha256: String?,
+)
+
+data class IncomingFileOffer(
+    val id: String,
+    val senderAlias: String,
+    val deviceModel: String?,
+    val deviceType: String?,
+    val certificateFingerprint: String?,
+    val files: List<IncomingFileOfferItem>,
+    val totalSizeBytes: Long,
+    val receivedAt: Long = System.currentTimeMillis(),
+)
+
+data class FileTransferRecord(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val direction: TransferDirection,
+    val status: TransferStatus,
+    val progress: Float = 0f,
+    val uri: String? = null,
+    val detail: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class FileTransferUiState(
+    val sessionActive: Boolean = false,
+    val wifiDirect: Boolean = false,
+    val localServerReady: Boolean = false,
+    val peerReady: Boolean = false,
+    val sending: Boolean = false,
+    val error: String? = null,
+    val message: String = "Connect to a trusted peer over Wi-Fi Direct to transfer files.",
+) {
+    val canSend: Boolean
+        get() = sessionActive && wifiDirect && localServerReady && peerReady && !sending
+}
+
+private data class LocalSendEndpoint(
+    val address: Inet4Address,
+    val port: Int,
+    val certificate: X509Certificate,
+)
+
+private object LocalSendEndpointCodec {
+    private const val VERSION: Byte = 1
+    private const val MAX_CERTIFICATE_BYTES = 2_048
+
+    fun encode(address: InetAddress, port: Int, certificate: X509Certificate): ByteArray {
+        require(address is Inet4Address && address.isSiteLocalAddress && !address.isLoopbackAddress) {
+            "LocalSend requires a Wi-Fi Direct IPv4 address"
+        }
+        require(port in 1..65_535)
+        val addressBytes = address.address
+        val certificateBytes = certificate.encoded
+        require(certificateBytes.size in 1..MAX_CERTIFICATE_BYTES)
+        return ByteBuffer.allocate(1 + 4 + 2 + 2 + certificateBytes.size)
+            .order(ByteOrder.BIG_ENDIAN)
+            .put(VERSION)
+            .put(addressBytes)
+            .putShort(port.toShort())
+            .putShort(certificateBytes.size.toShort())
+            .put(certificateBytes)
+            .array()
+    }
+
+    fun decode(payload: ByteArray): LocalSendEndpoint {
+        require(payload.size in 10..(10 + MAX_CERTIFICATE_BYTES)) { "invalid file-transfer endpoint size" }
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        require(buffer.get() == VERSION) { "unsupported file-transfer endpoint version" }
+        val addressBytes = ByteArray(4).also(buffer::get)
+        val address = InetAddress.getByAddress(addressBytes) as? Inet4Address
+            ?: throw IllegalArgumentException("endpoint is not IPv4")
+        require(address.isSiteLocalAddress && !address.isLoopbackAddress && !address.isAnyLocalAddress) {
+            "endpoint address is not a private Wi-Fi Direct address"
+        }
+        val port = buffer.short.toInt() and 0xFFFF
+        require(port in 1..65_535)
+        val certSize = buffer.short.toInt() and 0xFFFF
+        require(certSize in 1..MAX_CERTIFICATE_BYTES && buffer.remaining() == certSize)
+        val certificateBytes = ByteArray(certSize).also(buffer::get)
+        val certificate = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(certificateBytes)) as X509Certificate
+        certificate.checkValidity()
+        return LocalSendEndpoint(address, port, certificate)
+    }
+}
+
+/**
+ * LocalSend v2.2 upload engine for an already paired two-phone HamSeda
+ * session. Endpoint details are signalled over the existing authenticated
+ * HamSeda control channel; file bytes use LocalSend's HTTPS upload API over
+ * the Wi-Fi Direct link. Bluetooth RFCOMM is deliberately not used here.
+ */
+class LocalSendTransferEngine internal constructor(
+    context: Context,
+    private val settings: SettingsRepository,
+    private val scope: CoroutineScope,
+) {
+    private val appContext = context.applicationContext
+    // Key generation is deferred until a Wi-Fi Direct file-transfer session;
+    // a Keystore failure must not prevent voice/chat from starting.
+    private val identity by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { LocalSendTlsIdentity() }
+    private val storage = LocalSendStorage(appContext, settings)
+    private var manager: SessionManager? = null
+    private var server: LocalSendHttpServer? = null
+    private var localPort: Int = 0
+    @Volatile private var peerEndpoint: LocalSendEndpoint? = null
+
+    private val _state = MutableStateFlow(FileTransferUiState())
+    val state: StateFlow<FileTransferUiState> = _state.asStateFlow()
+
+    private val _records = MutableStateFlow<List<FileTransferRecord>>(emptyList())
+    val records: StateFlow<List<FileTransferRecord>> = _records.asStateFlow()
+
+    private val _pendingOffer = MutableStateFlow<IncomingFileOffer?>(null)
+    val pendingOffer: StateFlow<IncomingFileOffer?> = _pendingOffer.asStateFlow()
+
+    /** Approval is the only path that releases upload tokens to the sender. */
+    fun approveIncomingOffer(offerId: String, selectedFileIds: Set<String>): Boolean =
+        server?.approveIncomingOffer(offerId, selectedFileIds) ?: false
+
+    fun rejectIncomingOffer(offerId: String): Boolean =
+        server?.rejectIncomingOffer(offerId) ?: false
+
+    private fun publishIncomingOffer(offer: IncomingFileOffer?) {
+        _pendingOffer.value = offer
+        if (offer == null) FileTransferNotification.cancel(appContext)
+        else FileTransferNotification.show(appContext, offer)
+    }
+
+    suspend fun onSessionStarted(session: SessionManager) {
+        stopServer()
+        localPort = 0
+        // Do not clear peerEndpoint here. The other phone's endpoint frame can
+        // be dequeued before this phase collector starts the local listener.
+        // onSessionEnded() owns clearing it between sessions.
+        manager = session
+
+        if (session.transportType.value != TransportType.WIFI_DIRECT) {
+            _state.value = FileTransferUiState(
+                sessionActive = true,
+                wifiDirect = false,
+                message = "File transfer requires Wi-Fi Direct. Bluetooth remains available for voice and chat.",
+            )
+            return
+        }
+
+        val addressText = session.localTransportAddress
+            ?: throw IOException("Wi-Fi Direct local address is unavailable")
+        val address = InetAddress.getByName(addressText) as? Inet4Address
+            ?: throw IOException("Wi-Fi Direct did not provide an IPv4 address")
+        if (!address.isSiteLocalAddress || address.isLoopbackAddress) {
+            throw IOException("Wi-Fi Direct returned an invalid local address")
+        }
+        // An authenticated peer endpoint may arrive just before this method
+        // starts. Revalidate it now that the local P2P interface is available.
+        peerEndpoint?.let { endpoint -> requireSameWifiDirectSubnet(address, endpoint.address) }
+
+        val newServer = LocalSendHttpServer(
+            identity = identity,
+            storage = storage,
+            scope = scope,
+            expectedPeerCertificate = { peerEndpoint?.certificate },
+            expectedPeerAddress = { peerEndpoint?.address?.hostAddress },
+            onReceived = ::onFileReceived,
+            onPendingOfferChanged = ::publishIncomingOffer,
+            onIncomingApproved = ::onIncomingFilesApproved,
+            onTransferProgress = ::onIncomingTransferProgress,
+            onTransferFailed = ::onIncomingTransferFailed,
+        )
+        val port = newServer.start(address)
+        server = newServer
+        localPort = port
+        AppLog.log("HamSedaFileTransfer", "secure HTTPS listener ready on P2P interface (port=$port)")
+        _state.value = FileTransferUiState(
+            sessionActive = true,
+            wifiDirect = true,
+            localServerReady = true,
+            message = "Secure file service is ready. Waiting for the paired phone.",
+        )
+
+        val endpointPayload = LocalSendEndpointCodec.encode(address, port, identity.certificate)
+        try {
+            if (!session.sendMessagingFrame(MessageType.FILE_TRANSFER_ENDPOINT, endpointPayload)) {
+                throw IOException("Could not publish the secure file endpoint")
+            }
+        } finally {
+            endpointPayload.fill(0)
+        }
+        refreshReadyState()
+    }
+
+    private fun requireSameWifiDirectSubnet(local: Inet4Address, peer: Inet4Address) {
+        val localBytes = local.address
+        val peerBytes = peer.address
+        // Android Wi-Fi Direct uses a private /24 P2P subnet.
+        require((0..2).all { localBytes[it] == peerBytes[it] }) {
+            "peer file endpoint is outside the Wi-Fi Direct subnet"
+        }
+    }
+
+    fun onPeerEndpointFrame(payload: ByteArray) {
+        try {
+            val decoded = LocalSendEndpointCodec.decode(payload)
+            val localAddress = manager?.localTransportAddress
+                ?.let { runCatching { InetAddress.getByName(it) as? Inet4Address }.getOrNull() }
+            if (localAddress != null) {
+                requireSameWifiDirectSubnet(localAddress, decoded.address)
+            }
+            peerEndpoint = decoded
+            AppLog.log("HamSedaFileTransfer", "peer endpoint accepted; mutual TLS identity pinned for this session")
+            refreshReadyState()
+        } catch (error: Exception) {
+            AppLog.log("HamSedaFileTransfer", "peer endpoint rejected: ${error.javaClass.simpleName}")
+            android.util.Log.w(TAG, "rejected file-transfer endpoint", error)
+            _state.update { it.copy(peerReady = false, message = "The peer sent an invalid file-transfer endpoint.") }
+        }
+    }
+
+    fun onSessionEnded() {
+        manager = null
+        peerEndpoint = null
+        localPort = 0
+        publishIncomingOffer(null)
+        stopServer()
+        _state.value = FileTransferUiState()
+    }
+
+    /** Publish startup failures to the Files UI and release any partial listener. */
+    fun onSessionStartFailed(error: Exception) {
+        stopServer()
+        localPort = 0
+        peerEndpoint = null
+        publishIncomingOffer(null)
+        val current = manager
+        val active = current?.phase?.value == SessionManager.Phase.IN_SESSION
+        val isWifiDirect = current?.transportType?.value == TransportType.WIFI_DIRECT
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: "Secure file service failed to start"
+        _state.value = FileTransferUiState(
+            sessionActive = active,
+            wifiDirect = isWifiDirect,
+            error = detail,
+            message = "Secure file service failed to start. Reconnect both phones and try again.",
+        )
+        AppLog.log(TAG, "secure file service startup failed: ${error.javaClass.simpleName}")
+        android.util.Log.w(TAG, "secure LocalSend startup failed", error)
+    }
+
+    suspend fun sendFiles(uris: List<Uri>) {
+        val session = manager
+        val endpoint = peerEndpoint
+        if (session == null || session.phase.value != SessionManager.Phase.IN_SESSION ||
+            endpoint == null || !_state.value.canSend
+        ) {
+            _state.update { it.copy(message = "Connect both phones over Wi-Fi Direct before sending files.") }
+            return
+        }
+        if (uris.isEmpty()) return
+        if (uris.size > 32) {
+            _state.update { it.copy(error = "A single file offer can contain at most 32 files.") }
+            return
+        }
+
+        _state.update { it.copy(sending = true, error = null, message = "Preparing the complete file offer…") }
+        android.util.Log.i(TAG, "document selection accepted: count=${uris.size}")
+        AppLog.log("HamSedaFileTransfer", "document selection accepted: count=${uris.size}")
+        val items = mutableListOf<LocalSendUploadItem>()
+
+        try {
+            // Inspect the entire selection first. One prepare-upload request then
+            // presents the receiver with the complete batch before any byte moves.
+            for (uri in uris) {
+                if (manager !== session || session.phase.value != SessionManager.Phase.IN_SESSION) {
+                    throw IOException("The secure session ended during file preparation")
+                }
+                val metadata = inspectUri(uri)
+                items += LocalSendUploadItem(metadata, uri)
+                upsertRecord(
+                    FileTransferRecord(
+                        id = metadata.id,
+                        name = metadata.fileName,
+                        mimeType = metadata.fileType,
+                        sizeBytes = metadata.size,
+                        direction = TransferDirection.SENT,
+                        status = TransferStatus.PREPARING,
+                    ),
+                )
+            }
+            if (items.isEmpty()) return
+
+            val client = LocalSendHttpClient(
+                context = appContext,
+                identity = identity,
+                endpoint = endpoint,
+                localPort = localPort,
+                alias = settings.profileNameFlow.first().ifBlank { "HamSeda" },
+            )
+            client.uploadBatch(
+                items = items,
+                onProgress = { id, sent, total ->
+                    updateRecord(id) {
+                        it.copy(
+                            status = TransferStatus.TRANSFERRING,
+                            progress = if (total == 0L) 1f
+                            else (sent.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f),
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    }
+                },
+                onFileComplete = { id ->
+                    updateRecord(id) {
+                        it.copy(status = TransferStatus.COMPLETE, progress = 1f, updatedAt = System.currentTimeMillis())
+                    }
+                    AppLog.log("HamSedaFileTransfer", "upload completed and receiver acknowledged file id=$id")
+                },
+                onFileRejected = { id ->
+                    updateRecord(id) {
+                        it.copy(
+                            status = TransferStatus.REJECTED,
+                            detail = "The receiver did not select this file",
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    }
+                },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            items.forEach { item ->
+                updateRecord(item.metadata.id) { current ->
+                    if (current.status == TransferStatus.COMPLETE || current.status == TransferStatus.REJECTED) current
+                    else current.copy(
+                        status = if (error.message?.contains("receiver rejected", ignoreCase = true) == true)
+                            TransferStatus.REJECTED else TransferStatus.FAILED,
+                        detail = error.message ?: "The receiver rejected or could not complete this offer",
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+            }
+            _state.update { it.copy(error = error.message ?: "File transfer failed") }
+            AppLog.log("HamSedaFileTransfer", "file offer failed: ${error.javaClass.simpleName}")
+            android.util.Log.w(TAG, "LocalSend batch upload failed", error)
+        } finally {
+            _state.update { it.copy(sending = false) }
+            refreshReadyState()
+        }
+    }
+
+    private suspend fun inspectUri(uri: Uri): LocalSendFileMetadata = withContext(Dispatchers.IO) {
+        var name = "shared-file"
+        var declaredSize: Long? = null
+        appContext.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    declaredSize = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+        val mime = appContext.contentResolver.getType(uri)
+            ?.takeIf { it.contains('/') }
+            ?: "application/octet-stream"
+        val digest = MessageDigest.getInstance("SHA-256")
+        var count = 0L
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: throw IOException("Could not open the selected file")
+        input.use { stream ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            try {
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    count = Math.addExact(count, read.toLong())
+                    digest.update(buffer, 0, read)
+                }
+            } finally {
+                buffer.fill(0)
+            }
+        }
+        if (declaredSize != null && declaredSize != count) {
+            throw IOException("The selected file changed while it was being inspected")
+        }
+        val safeName = name.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
+            .trim().take(180).ifBlank { "shared-file" }
+        LocalSendFileMetadata(
+            id = UUID.randomUUID().toString(),
+            fileName = safeName,
+            size = count,
+            fileType = mime.take(128),
+            sha256 = digest.digest().toHex(),
+        )
+    }
+
+    private fun onIncomingFilesApproved(files: List<LocalSendFileMetadata>) {
+        files.forEach { metadata ->
+            upsertRecord(
+                FileTransferRecord(
+                    id = metadata.id,
+                    name = metadata.fileName,
+                    mimeType = metadata.fileType,
+                    sizeBytes = metadata.size,
+                    direction = TransferDirection.RECEIVED,
+                    status = TransferStatus.PREPARING,
+                ),
+            )
+        }
+    }
+
+    private fun onIncomingTransferProgress(metadata: LocalSendFileMetadata, receivedBytes: Long) {
+        updateRecord(metadata.id) {
+            it.copy(
+                status = TransferStatus.TRANSFERRING,
+                progress = if (metadata.size == 0L) 1f
+                else (receivedBytes.toDouble() / metadata.size.toDouble()).toFloat().coerceIn(0f, 1f),
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun onIncomingTransferFailed(metadata: LocalSendFileMetadata, reason: String?) {
+        updateRecord(metadata.id) {
+            it.copy(
+                status = TransferStatus.FAILED,
+                detail = reason?.takeIf { value -> value.isNotBlank() } ?: "The incoming file could not be verified or saved",
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun onFileReceived(metadata: LocalSendFileMetadata, uri: Uri) {
+        upsertRecord(
+            FileTransferRecord(
+                id = metadata.id,
+                name = metadata.fileName,
+                mimeType = metadata.fileType,
+                sizeBytes = metadata.size,
+                direction = TransferDirection.RECEIVED,
+                status = TransferStatus.COMPLETE,
+                progress = 1f,
+                uri = uri.toString(),
+            ),
+        )
+    }
+
+    private fun upsertRecord(record: FileTransferRecord) {
+        _records.update { current ->
+            (listOf(record) + current.filterNot { it.id == record.id }).take(MAX_HISTORY)
+        }
+    }
+
+    private fun updateRecord(id: String, transform: (FileTransferRecord) -> FileTransferRecord) {
+        _records.update { current -> current.map { if (it.id == id) transform(it) else it } }
+    }
+
+    private fun refreshReadyState() {
+        val endpointReady = peerEndpoint != null
+        _state.update {
+            it.copy(
+                peerReady = endpointReady,
+                message = when {
+                    !it.sessionActive -> "Connect to a trusted peer over Wi-Fi Direct to transfer files."
+                    !it.wifiDirect -> "File transfer requires Wi-Fi Direct. Bluetooth remains available for voice and chat."
+                    !it.localServerReady -> "Starting the secure file service…"
+                    !endpointReady -> "Waiting for the paired phone's secure file service."
+                    else -> "End-to-end paired. Files are transferred over HTTPS and saved without at-rest encryption."
+                },
+            )
+        }
+    }
+
+    private fun stopServer() {
+        server?.close()
+        server = null
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { "%02x".format(it) }
+
+    private suspend fun Flow<String>.valueOrDefault(default: String): String =
+        first().ifBlank { default }
+
+    private companion object {
+        const val TAG = "LocalSendTransfer"
+        const val MAX_HISTORY = 100
+        const val COPY_BUFFER_BYTES = 64 * 1024
+    }
+}
+
+private data class LocalSendUploadItem(
+    val metadata: LocalSendFileMetadata,
+    val uri: Uri,
+)
+
+private data class HttpRequest(
+    val method: String,
+    val target: String,
+    val headers: Map<String, String>,
+)
+
+private data class HttpResponse(
+    val status: Int,
+    val body: ByteArray,
+    val headers: Map<String, String>,
+)
+
+private object LocalSendHttp {
+    const val MAX_HEADER_BYTES = 16 * 1024
+    const val MAX_JSON_BYTES = 512 * 1024
+
+    fun readRequest(input: java.io.InputStream): HttpRequest {
+        val requestLine = readLine(input) ?: throw IOException("missing HTTP request line")
+        val parts = requestLine.split(' ')
+        if (parts.size != 3 || parts[2] != "HTTP/1.1") {
+            throw IOException("unsupported HTTP request line")
+        }
+        val headers = readHeaders(input)
+        return HttpRequest(parts[0].uppercase(), parts[1], headers)
+    }
+
+    fun readResponse(input: java.io.InputStream): HttpResponse {
+        val statusLine = readLine(input) ?: throw IOException("missing HTTP response")
+        val parts = statusLine.split(' ')
+        if (parts.size < 2 || !parts[0].startsWith("HTTP/1.")) {
+            throw IOException("invalid HTTP response")
+        }
+        val status = parts[1].toIntOrNull() ?: throw IOException("invalid HTTP status")
+        val headers = readHeaders(input)
+        val length = headers["content-length"]?.toLongOrNull() ?: 0L
+        if (length !in 0..MAX_JSON_BYTES.toLong()) {
+            throw IOException("unexpected HTTP response body length")
+        }
+        val body = ByteArray(length.toInt())
+        readExactly(input, body)
+        return HttpResponse(status, body, headers)
+    }
+
+    fun contentLength(headers: Map<String, String>): Long =
+        headers["content-length"]?.toLongOrNull()
+            ?.takeIf { it >= 0L }
+            ?: throw IOException("Content-Length is required")
+
+    fun readBody(input: java.io.InputStream, length: Long, limit: Int = MAX_JSON_BYTES): ByteArray {
+        if (length !in 0..limit.toLong()) throw IOException("HTTP request body is too large")
+        return ByteArray(length.toInt()).also { readExactly(input, it) }
+    }
+
+    fun readExactly(input: java.io.InputStream, target: ByteArray) {
+        var offset = 0
+        while (offset < target.size) {
+            val count = input.read(target, offset, target.size - offset)
+            if (count < 0) throw IOException("truncated HTTP body")
+            if (count == 0) continue
+            offset += count
+        }
+    }
+
+    fun writeResponse(
+        output: java.io.OutputStream,
+        status: Int,
+        body: ByteArray = ByteArray(0),
+        contentType: String = "application/json; charset=utf-8",
+    ) {
+        val reason = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            400 -> "Bad Request"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            409 -> "Conflict"
+            411 -> "Length Required"
+            413 -> "Content Too Large"
+            415 -> "Unsupported Media Type"
+            422 -> "Unprocessable Content"
+            500 -> "Internal Server Error"
+            507 -> "Insufficient Storage"
+            else -> "Error"
+        }
+        val header = "HTTP/1.1 $status $reason\r\n" +
+            "Content-Type: $contentType\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        if (body.isNotEmpty()) output.write(body)
+        output.flush()
+    }
+
+    fun query(target: String): Pair<String, Map<String, String>> {
+        val uri = URI(target)
+        val query = mutableMapOf<String, String>()
+        uri.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }.forEach { pair ->
+            val index = pair.indexOf('=')
+            val key = URLDecoder.decode(if (index < 0) pair else pair.substring(0, index), "UTF-8")
+            val value = URLDecoder.decode(if (index < 0) "" else pair.substring(index + 1), "UTF-8")
+            query[key] = value
+        }
+        return uri.rawPath to query
+    }
+
+    fun encodeQuery(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun readHeaders(input: java.io.InputStream): Map<String, String> {
+        val headers = linkedMapOf<String, String>()
+        var consumed = 0
+        while (true) {
+            val line = readLine(input) ?: throw IOException("truncated HTTP headers")
+            consumed += line.length + 2
+            if (consumed > MAX_HEADER_BYTES) throw IOException("HTTP headers are too large")
+            if (line.isEmpty()) break
+            val separator = line.indexOf(':')
+            if (separator <= 0) throw IOException("malformed HTTP header")
+            val name = line.substring(0, separator).trim().lowercase()
+            val value = line.substring(separator + 1).trim()
+            if (name == "content-length" && headers.containsKey(name)) {
+                throw IOException("duplicate Content-Length")
+            }
+            headers[name] = value
+        }
+        if (headers.containsKey("transfer-encoding")) {
+            throw IOException("chunked HTTP requests are not supported")
+        }
+        return headers
+    }
+
+    private fun readLine(input: java.io.InputStream): String? {
+        val bytes = ByteArrayOutputStream()
+        while (bytes.size() <= 8 * 1024) {
+            val next = input.read()
+            if (next < 0) {
+                if (bytes.size() == 0) return null
+                throw IOException("truncated HTTP line")
+            }
+            if (next == '\n'.code) {
+                val value = bytes.toByteArray()
+                val length = if (value.isNotEmpty() && value.last() == '\r'.code.toByte()) value.size - 1 else value.size
+                return String(value, 0, length, StandardCharsets.ISO_8859_1)
+            }
+            bytes.write(next)
+        }
+        throw IOException("HTTP line is too long")
+    }
+}
+
+private class LocalSendHttpServer(
+    private val identity: LocalSendTlsIdentity,
+    private val storage: LocalSendStorage,
+    private val scope: CoroutineScope,
+    private val expectedPeerCertificate: () -> X509Certificate?,
+    private val expectedPeerAddress: () -> String?,
+    private val onReceived: (LocalSendFileMetadata, Uri) -> Unit,
+    private val onPendingOfferChanged: (IncomingFileOffer?) -> Unit,
+    private val onIncomingApproved: (List<LocalSendFileMetadata>) -> Unit,
+    private val onTransferProgress: (LocalSendFileMetadata, Long) -> Unit,
+    private val onTransferFailed: (LocalSendFileMetadata, String?) -> Unit,
+) {
+    private data class UploadTicket(
+        val metadata: LocalSendFileMetadata,
+        val token: String,
+        val claimed: AtomicBoolean = AtomicBoolean(false),
+    )
+    private data class UploadSession(
+        val createdAt: Long,
+        val files: ConcurrentHashMap<String, UploadTicket>,
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+    )
+    private sealed interface UploadOfferDecision {
+        data class Accepted(val sessionId: String, val tokens: Map<String, String>) : UploadOfferDecision
+        data object Rejected : UploadOfferDecision
+    }
+    private data class WaitingUploadOffer(
+        val offer: IncomingFileOffer,
+        val metadata: List<LocalSendFileMetadata>,
+        val decision: CompletableDeferred<UploadOfferDecision>,
+    )
+
+    private val pendingOfferLock = Any()
+    private var waitingOffer: WaitingUploadOffer? = null
+    private val sessions = ConcurrentHashMap<String, UploadSession>()
+    private val activeSockets = ConcurrentHashMap.newKeySet<SSLSocket>()
+    private val concurrentRequests = Semaphore(MAX_CONCURRENT_REQUESTS)
+    @Volatile private var listener: SSLServerSocket? = null
+    private var acceptJob: Job? = null
+
+    suspend fun start(bindAddress: Inet4Address): Int = withContext(Dispatchers.IO) {
+        val sslContext = identity.createContext(expectedPeerCertificate)
+        val serverSocket = sslContext.serverSocketFactory.createServerSocket(
+            0,
+            MAX_BACKLOG,
+            bindAddress,
+        ) as SSLServerSocket
+        serverSocket.needClientAuth = true
+        serverSocket.enabledProtocols = serverSocket.supportedProtocols.filter {
+            it == "TLSv1.2" || it == "TLSv1.3"
+        }.toTypedArray()
+        if (serverSocket.enabledProtocols.isEmpty()) {
+            serverSocket.close()
+            throw IOException("This Android device does not support TLS 1.2")
+        }
+        listener = serverSocket
+        acceptJob = scope.launch(Dispatchers.IO) {
+            while (true) {
+                val socket = try {
+                    serverSocket.accept() as SSLSocket
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (closed: Exception) {
+                    if (listener !== serverSocket) break
+                    android.util.Log.w(TAG, "LocalSend listener stopped", closed)
+                    break
+                }
+                activeSockets += socket
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        concurrentRequests.withPermit {
+                            handle(socket)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        // A failed TLS handshake or malformed/aborted HTTP request is
+                        // a per-connection failure, never an uncaught coroutine crash.
+                        android.util.Log.w(TAG, "LocalSend client connection failed", error)
+                    } finally {
+                        activeSockets -= socket
+                        runCatching { socket.close() }
+                    }
+                }
+            }
+        }
+        serverSocket.localPort
+    }
+
+    fun approveIncomingOffer(offerId: String, selectedFileIds: Set<String>): Boolean =
+        synchronized(pendingOfferLock) {
+            val pending = waitingOffer ?: return@synchronized false
+            if (pending.offer.id != offerId || pending.decision.isCompleted || sessions.isNotEmpty() ||
+                System.currentTimeMillis() - pending.offer.receivedAt >= OFFER_DECISION_TIMEOUT_MS
+            ) {
+                return@synchronized false
+            }
+            val selected = pending.metadata.filter { it.id in selectedFileIds }
+            if (selected.isEmpty() || selected.size != selectedFileIds.size) return@synchronized false
+
+            val tickets = ConcurrentHashMap<String, UploadTicket>()
+            val tokens = linkedMapOf<String, String>()
+            selected.forEach { metadata ->
+                val token = randomToken()
+                tickets[metadata.id] = UploadTicket(metadata, token)
+                tokens[metadata.id] = token
+            }
+            val sessionId = UUID.randomUUID().toString()
+            val uploadSession = UploadSession(System.currentTimeMillis(), tickets)
+            sessions[sessionId] = uploadSession
+            onIncomingApproved(selected)
+            if (!pending.decision.complete(UploadOfferDecision.Accepted(sessionId, tokens))) {
+                sessions.remove(sessionId, uploadSession)
+                selected.forEach { metadata ->
+                    onTransferFailed(metadata, "The file offer expired before approval could be completed")
+                }
+                return@synchronized false
+            }
+            true
+        }
+
+    fun rejectIncomingOffer(offerId: String): Boolean = synchronized(pendingOfferLock) {
+        val pending = waitingOffer ?: return@synchronized false
+        if (pending.offer.id != offerId || pending.decision.isCompleted) return@synchronized false
+        pending.decision.complete(UploadOfferDecision.Rejected)
+    }
+
+    fun close() {
+        synchronized(pendingOfferLock) {
+            waitingOffer?.decision?.complete(UploadOfferDecision.Rejected)
+            waitingOffer = null
+            onPendingOfferChanged(null)
+        }
+        val current = listener
+        listener = null
+        acceptJob?.cancel()
+        acceptJob = null
+        runCatching { current?.close() }
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
+        sessions.values.forEach { transfer ->
+            transfer.cancelled.set(true)
+            transfer.files.values.forEach { ticket ->
+                onTransferFailed(ticket.metadata, "The secure connection ended before this file was received")
+            }
+        }
+        sessions.clear()
+    }
+
+    private suspend fun handle(socket: SSLSocket) {
+        try {
+            socket.soTimeout = SOCKET_TIMEOUT_MS
+            socket.startHandshake()
+            val expectedAddress = expectedPeerAddress()
+            if (expectedAddress != null && socket.inetAddress.hostAddress != expectedAddress) {
+                throw IOException("TLS peer IP does not match the paired Wi-Fi Direct endpoint")
+            }
+            val peerCert = socket.session.peerCertificates.firstOrNull() as? X509Certificate
+                ?: throw IOException("TLS client certificate is missing")
+            val pinned = expectedPeerCertificate()
+                ?: throw IOException("No paired TLS identity has been received")
+            if (!MessageDigest.isEqual(peerCert.encoded, pinned.encoded)) {
+                throw IOException("TLS client certificate does not match the paired device")
+            }
+
+            val input = socket.inputStream
+            val output = socket.outputStream
+            val request = LocalSendHttp.readRequest(input)
+            val (path, query) = LocalSendHttp.query(request.target)
+            AppLog.log(TAG, "authenticated TLS request received: ${request.method} $path")
+            when {
+                request.method == "GET" && path == INFO_PATH -> {
+                    LocalSendHttp.writeResponse(output, 200, infoJson().toByteArray(StandardCharsets.UTF_8))
+                }
+                request.method == "POST" && path == REGISTER_PATH -> {
+                    val length = LocalSendHttp.contentLength(request.headers)
+                    LocalSendHttp.readBody(input, length)
+                    LocalSendHttp.writeResponse(output, 200, infoJson().toByteArray(StandardCharsets.UTF_8))
+                }
+                request.method == "POST" && path == PREPARE_UPLOAD_PATH -> {
+                    val length = LocalSendHttp.contentLength(request.headers)
+                    val body = LocalSendHttp.readBody(input, length)
+                    val result = prepareUpload(body, peerCert)
+                    LocalSendHttp.writeResponse(output, 200, result.toByteArray(StandardCharsets.UTF_8))
+                }
+                request.method == "POST" && path == UPLOAD_PATH -> {
+                    handleUpload(query, request.headers, input, output)
+                }
+                request.method == "POST" && path == CANCEL_PATH -> {
+                    val sessionId = query["sessionId"] ?: throw HttpStatusException(400)
+                    val cancelledTransfer = sessions.remove(sessionId)
+                    if (cancelledTransfer != null) {
+                        cancelledTransfer.cancelled.set(true)
+                        cancelledTransfer.files.values.forEach { ticket ->
+                            onTransferFailed(ticket.metadata, "The sender cancelled the file batch")
+                        }
+                    }
+                    LocalSendHttp.writeResponse(output, 200)
+                }
+                else -> LocalSendHttp.writeResponse(output, 404)
+            }
+        } catch (failure: HttpStatusException) {
+            runCatching {
+                if (socket.isConnected && !socket.isClosed) {
+                    LocalSendHttp.writeResponse(socket.outputStream, failure.status)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // TLS handshake and request parsing used to happen before the
+            // HTTP error boundary. On Android this could escape the IO launch
+            // when the other phone closed a socket or rejected mutual TLS.
+            AppLog.log(TAG, "TLS/HTTP request failed: ${error.javaClass.simpleName}")
+            android.util.Log.w(TAG, "LocalSend TLS/HTTP connection rejected", error)
+            runCatching {
+                if (socket.isConnected && !socket.isClosed) {
+                    LocalSendHttp.writeResponse(socket.outputStream, 500)
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareUpload(body: ByteArray, peerCertificate: X509Certificate): String {
+        pruneSessions()
+        val root = JSONObject(String(body, StandardCharsets.UTF_8))
+        val info = root.getJSONObject("info")
+        if (info.optString("protocol") != "https" ||
+            !info.optString("version").startsWith("2.")
+        ) throw HttpStatusException(415)
+        val filesJson = root.getJSONObject("files")
+        if (filesJson.length() !in 1..MAX_FILES_PER_SESSION) throw HttpStatusException(400)
+
+        val metadata = mutableListOf<LocalSendFileMetadata>()
+        val offerFiles = mutableListOf<IncomingFileOfferItem>()
+        var totalSize = 0L
+        val keys = filesJson.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val dto = filesJson.getJSONObject(key)
+            val id = dto.getString("id")
+            if (id != key || id.isBlank() || id.length > 128) throw HttpStatusException(400)
+            val size = dto.getLong("size")
+            if (size < 0L) throw HttpStatusException(400)
+            totalSize = try {
+                Math.addExact(totalSize, size)
+            } catch (_: ArithmeticException) {
+                throw HttpStatusException(400)
+            }
+            val rawName = dto.getString("fileName")
+            if (rawName.isBlank() || rawName.length > 255) throw HttpStatusException(400)
+            val name = rawName.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
+                .trim().take(180).ifBlank { "received-file" }
+            val mime = dto.optString("fileType", "application/octet-stream")
+                .takeIf { it.length in 3..128 && it.contains('/') && it.none { ch -> ch.isWhitespace() } }
+                ?: "application/octet-stream"
+            val hash = dto.optString("sha256").takeIf { it.isNotBlank() }
+            if (hash != null && !hash.matches(Regex("[0-9a-fA-F]{64}"))) {
+                throw HttpStatusException(400)
+            }
+            val safeHash = hash?.lowercase()
+            metadata += LocalSendFileMetadata(id, name, size, mime, safeHash)
+            offerFiles += IncomingFileOfferItem(id, name, size, mime, safeHash)
+        }
+
+        val senderAlias = info.optString("alias", "Nearby device")
+            .replace(Regex("[\\u0000-\\u001F]"), " ")
+            .trim().take(64).ifBlank { "Nearby device" }
+        val deviceModel = info.optString("deviceModel")
+            .replace(Regex("[\\u0000-\\u001F]"), " ")
+            .trim()
+            .takeIf { it.isNotBlank() }?.take(128)
+        val deviceType = info.optString("deviceType")
+            .takeIf { it in setOf("mobile", "desktop", "web", "headless", "server") }
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+            .digest(peerCertificate.encoded)
+            .toHex()
+        val offer = IncomingFileOffer(
+            id = UUID.randomUUID().toString(),
+            senderAlias = senderAlias,
+            deviceModel = deviceModel,
+            deviceType = deviceType,
+            certificateFingerprint = fingerprint,
+            files = offerFiles,
+            totalSizeBytes = totalSize,
+        )
+        val pending = WaitingUploadOffer(offer, metadata, CompletableDeferred())
+
+        synchronized(pendingOfferLock) {
+            if (listener == null || waitingOffer != null || sessions.isNotEmpty()) {
+                throw HttpStatusException(409)
+            }
+            waitingOffer = pending
+            onPendingOfferChanged(offer)
+        }
+
+        try {
+            // LocalSend's prepare-upload response is deliberately withheld until
+            // the human receiver approves. No session or per-file token exists
+            // before this decision; a rejected or expired offer receives 403.
+            val decision = withTimeoutOrNull(OFFER_DECISION_TIMEOUT_MS) {
+                pending.decision.await()
+            } ?: throw HttpStatusException(403)
+
+            return when (decision) {
+                is UploadOfferDecision.Accepted -> JSONObject()
+                    .put("sessionId", decision.sessionId)
+                    .put("files", JSONObject().apply {
+                        decision.tokens.forEach { (id, token) -> put(id, token) }
+                    })
+                    .toString()
+                UploadOfferDecision.Rejected -> throw HttpStatusException(403)
+            }
+        } finally {
+            synchronized(pendingOfferLock) {
+                if (waitingOffer === pending) {
+                    waitingOffer = null
+                    onPendingOfferChanged(null)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleUpload(
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+    ) {
+        val sessionId = query["sessionId"] ?: throw HttpStatusException(400)
+        val fileId = query["fileId"] ?: throw HttpStatusException(400)
+        val token = query["token"] ?: throw HttpStatusException(400)
+        val transfer = sessions[sessionId] ?: throw HttpStatusException(403)
+        val ticket = transfer.files[fileId] ?: throw HttpStatusException(403)
+        if (!constantTimeEquals(ticket.token, token)) throw HttpStatusException(403)
+        if (!ticket.claimed.compareAndSet(false, true)) throw HttpStatusException(409)
+
+        val contentLength = try {
+            LocalSendHttp.contentLength(headers)
+        } catch (error: Exception) {
+            ticket.claimed.set(false)
+            onTransferFailed(ticket.metadata, "The upload did not include a valid Content-Length")
+            throw error
+        }
+        if (contentLength != ticket.metadata.size) {
+            ticket.claimed.set(false)
+            onTransferFailed(ticket.metadata, "The announced file size does not match the upload")
+            throw HttpStatusException(400)
+        }
+
+        var pending: PendingDownload? = null
+        var committed = false
+        var receivedBytes = 0L
+        try {
+            pending = try {
+                storage.createPending(ticket.metadata)
+            } catch (cancelled: CancellationException) {
+                ticket.claimed.set(false)
+                throw cancelled
+            } catch (error: Exception) {
+                ticket.claimed.set(false)
+                throw HttpStatusException(507)
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            var remaining = contentLength
+            try {
+                while (remaining > 0L) {
+                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (read < 0) throw IOException("truncated LocalSend upload")
+                    if (read == 0) continue
+                    pending.output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    receivedBytes += read
+                    remaining -= read
+                    onTransferProgress(ticket.metadata, receivedBytes)
+                }
+            } finally {
+                buffer.fill(0)
+            }
+            if (transfer.cancelled.get() || sessions[sessionId] !== transfer) {
+                throw HttpStatusException(403)
+            }
+            val actualHash = digest.digest().toHex()
+            val expectedHash = ticket.metadata.sha256
+            if (expectedHash != null && !constantTimeEquals(expectedHash, actualHash)) {
+                throw HttpStatusException(422)
+            }
+            val publishedUri = pending.commit()
+            committed = true
+            transfer.files.remove(fileId)
+            if (transfer.files.isEmpty()) sessions.remove(sessionId, transfer)
+            onReceived(ticket.metadata.copy(sha256 = actualHash), publishedUri)
+            LocalSendHttp.writeResponse(output, 200)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: HttpStatusException) {
+            onTransferFailed(ticket.metadata, "The incoming file was rejected or failed verification")
+            throw failure
+        } catch (error: Exception) {
+            onTransferFailed(ticket.metadata, error.message)
+            throw error
+        } finally {
+            if (!committed) {
+                pending?.abort()
+                ticket.claimed.set(false)
+            }
+        }
+    }
+
+    private fun infoJson(): String = JSONObject()
+        .put("alias", "HamSeda")
+        .put("version", "2.2")
+        .put("deviceModel", Build.MANUFACTURER + " " + Build.MODEL)
+        .put("deviceType", "mobile")
+        .put("fingerprint", identity.fingerprintHex)
+        .put("port", listener?.localPort ?: 0)
+        .put("protocol", "https")
+        .put("download", false)
+        .toString()
+
+    private fun pruneSessions() {
+        val cutoff = System.currentTimeMillis() - SESSION_TTL_MS
+        sessions.entries.removeIf { it.value.createdAt < cutoff }
+    }
+
+    private fun randomToken(): String {
+        val bytes = ByteArray(TOKEN_BYTES)
+        SecureRandom().nextBytes(bytes)
+        return android.util.Base64.encodeToString(
+            bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+        ).also { bytes.fill(0) }
+    }
+
+    private fun constantTimeEquals(left: String, right: String): Boolean =
+        MessageDigest.isEqual(
+            left.toByteArray(StandardCharsets.UTF_8),
+            right.toByteArray(StandardCharsets.UTF_8),
+        )
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    private class HttpStatusException(val status: Int) : Exception()
+
+    private companion object {
+        const val TAG = "LocalSendHttpServer"
+        const val SOCKET_TIMEOUT_MS = 180_000
+        const val MAX_BACKLOG = 4
+        const val MAX_CONCURRENT_REQUESTS = 2
+        const val MAX_FILES_PER_SESSION = 32
+        const val TOKEN_BYTES = 32
+        const val OFFER_DECISION_TIMEOUT_MS = 120_000L
+        const val SESSION_TTL_MS = 60 * 60 * 1000L
+        const val COPY_BUFFER_BYTES = 64 * 1024
+        const val INFO_PATH = "/api/localsend/v2/info"
+        const val REGISTER_PATH = "/api/localsend/v2/register"
+        const val PREPARE_UPLOAD_PATH = "/api/localsend/v2/prepare-upload"
+        const val UPLOAD_PATH = "/api/localsend/v2/upload"
+        const val CANCEL_PATH = "/api/localsend/v2/cancel"
+    }
+}
+
+private class LocalSendHttpClient(
+    private val context: Context,
+    private val identity: LocalSendTlsIdentity,
+    private val endpoint: LocalSendEndpoint,
+    private val localPort: Int,
+    private val alias: String,
+) {
+    suspend fun uploadBatch(
+        items: List<LocalSendUploadItem>,
+        onProgress: (String, Long, Long) -> Unit,
+        onFileComplete: (String) -> Unit,
+        onFileRejected: (String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        require(items.isNotEmpty()) { "at least one file is required" }
+        require(items.size <= 32) { "a single offer may contain at most 32 files" }
+
+        val info = JSONObject()
+            .put("alias", alias.ifBlank { "HamSeda" })
+            .put("version", "2.2")
+            .put("deviceModel", Build.MANUFACTURER + " " + Build.MODEL)
+            .put("deviceType", "mobile")
+            .put("fingerprint", identity.fingerprintHex)
+            .put("port", localPort)
+            .put("protocol", "https")
+            .put("download", false)
+        val files = JSONObject()
+        items.forEach { item ->
+            val metadata = item.metadata
+            files.put(
+                metadata.id,
+                JSONObject()
+                    .put("id", metadata.id)
+                    .put("fileName", metadata.fileName)
+                    .put("size", metadata.size)
+                    .put("fileType", metadata.fileType)
+                    .put("sha256", metadata.sha256),
+            )
+        }
+        val request = JSONObject()
+            .put("info", info)
+            .put("files", files)
+            .toString()
+            .toByteArray(StandardCharsets.UTF_8)
+
+        AppLog.log(TAG, "sending one prepare-upload offer for ${items.size} file(s)")
+        val prepare = execute("POST", "/api/localsend/v2/prepare-upload", request)
+        if (prepare.status != 200) {
+            val detail = when (prepare.status) {
+                403 -> "The receiver rejected the file offer or did not respond in time"
+                409 -> "The receiver is handling another file-transfer request"
+                else -> "LocalSend prepare-upload returned HTTP ${prepare.status}"
+            }
+            throw IOException(detail)
+        }
+        val prepared = JSONObject(String(prepare.body, StandardCharsets.UTF_8))
+        val sessionId = prepared.getString("sessionId")
+        val tokens = prepared.getJSONObject("files")
+
+        try {
+            // The sender cannot start the first upload until the receiver has
+            // accepted the entire manifest and returned all file-specific tokens.
+            items.forEach { item ->
+                val metadata = item.metadata
+                val token = tokens.optString(metadata.id).takeIf { it.isNotBlank() }
+                if (token == null) {
+                    onFileRejected(metadata.id)
+                } else {
+                    uploadBody(metadata, item.uri, sessionId, token) { sent ->
+                        onProgress(metadata.id, sent, metadata.size)
+                    }
+                    onFileComplete(metadata.id)
+                }
+            }
+        } catch (error: Exception) {
+            runCatching {
+                val cancel = "/api/localsend/v2/cancel?sessionId=${LocalSendHttp.encodeQuery(sessionId)}"
+                execute("POST", cancel, ByteArray(0))
+            }
+            throw error
+        }
+    }
+
+    private fun uploadBody(
+        metadata: LocalSendFileMetadata,
+        uri: Uri,
+        sessionId: String,
+        token: String,
+        onProgress: (Long) -> Unit,
+    ) {
+        val path = "/api/localsend/v2/upload" +
+            "?sessionId=${LocalSendHttp.encodeQuery(sessionId)}" +
+            "&fileId=${LocalSendHttp.encodeQuery(metadata.id)}" +
+            "&token=${LocalSendHttp.encodeQuery(token)}"
+        val socket = openSocket()
+        socket.use {
+            val output = socket.outputStream
+            val header = "POST $path HTTP/1.1\r\n" +
+                "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "Content-Length: ${metadata.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            val source = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Could not reopen the selected file")
+            source.use { input ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                var sent = 0L
+                try {
+                    while (sent < metadata.size) {
+                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), metadata.size - sent).toInt())
+                        if (read < 0) throw IOException("The selected file ended before its announced size")
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                        sent += read
+                        onProgress(sent)
+                    }
+                    if (input.read() != -1) throw IOException("The selected file changed during transfer")
+                    output.flush()
+                } finally {
+                    buffer.fill(0)
+                }
+            }
+            val response = LocalSendHttp.readResponse(socket.inputStream)
+            if (response.status != 200) {
+                throw IOException("LocalSend upload returned HTTP ${response.status}")
+            }
+        }
+    }
+
+    private fun execute(method: String, path: String, body: ByteArray): HttpResponse {
+        val socket = openSocket()
+        socket.use {
+            val output = socket.outputStream
+            val header = "$method $path HTTP/1.1\r\n" +
+                "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${body.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            if (body.isNotEmpty()) output.write(body)
+            output.flush()
+            return LocalSendHttp.readResponse(socket.inputStream)
+        }
+    }
+
+    private fun openSocket(): SSLSocket {
+        val sslContext = identity.createContext { endpoint.certificate }
+        val socket = sslContext.socketFactory.createSocket() as SSLSocket
+        try {
+            socket.connect(
+                java.net.InetSocketAddress(endpoint.address, endpoint.port),
+                CONNECT_TIMEOUT_MS,
+            )
+            socket.soTimeout = SOCKET_TIMEOUT_MS
+            socket.enabledProtocols = socket.supportedProtocols.filter {
+                it == "TLSv1.2" || it == "TLSv1.3"
+            }.toTypedArray()
+            socket.startHandshake()
+            return socket
+        } catch (error: Exception) {
+            AppLog.log("HamSedaFileTransfer", "client TLS connection failed: ${error.javaClass.simpleName}")
+            runCatching { socket.close() }
+            throw error
+        }
+    }
+
+    private companion object {
+        const val TAG = "HamSedaFileTransfer"
+        const val COPY_BUFFER_BYTES = 64 * 1024
+        const val CONNECT_TIMEOUT_MS = 12_000
+        const val SOCKET_TIMEOUT_MS = 180_000
+    }
+}
