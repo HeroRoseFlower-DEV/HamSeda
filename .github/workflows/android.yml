@@ -37,7 +37,8 @@ jobs:
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       # Install compiler-side Android packages on PR/push checks.
-      # The API 35 emulator is also installed on PR checks so Room/startup instrumentation runs before review.
+      # API 35 instrumentation runs on PRs; the API 26 minimum-SDK emulator is
+      # installed and executed only on manual dispatch to keep routine PR CI fast.
       - name: Set up Android SDK packages
         run: |
           set -e
@@ -65,7 +66,31 @@ jobs:
             CT="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/ | sort -V | tail -n1)"
           fi
           export PATH="$CT/bin:$PATH"
-          sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          sdkmanager "platform-tools" "emulator"
+
+          # System-image downloads occasionally arrive as truncated archives.
+          # Retry from a clean package/cache directory instead of failing the
+          # whole CI run on a transient SDK mirror/CDN response.
+          install_system_image() {
+            local package="$1"
+            local relative_path="$2"
+            local attempt
+            for attempt in 1 2 3; do
+              if sdkmanager "$package"; then
+                return 0
+              fi
+              echo "::warning::SDK image install failed (attempt $attempt/3): $package"
+              rm -rf "$ANDROID_HOME/$relative_path" "$ANDROID_HOME/.temp"
+              if [ "$attempt" -lt 3 ]; then sleep $((attempt * 8)); fi
+            done
+            echo "::error::Could not install SDK image after three clean attempts: $package"
+            return 1
+          }
+
+          install_system_image "system-images;android-35;google_apis;x86_64" "system-images/android-35/google_apis/x86_64"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            install_system_image "system-images;android-26;google_apis;x86_64" "system-images/android-26/google_apis/x86_64"
+          fi
 
       - name: Verify Gradle wrapper
         # The checked-in wrapper JAR is pinned to Gradle's published official 9.9.2 checksum.
@@ -223,6 +248,108 @@ jobs:
           if [ -f "$RUNNER_TEMP/hamseda-emulator.pid" ]; then
             kill "$(cat "$RUNNER_TEMP/hamseda-emulator.pid")" 2>/dev/null || true
           fi
+      # Minimum-SDK instrumentation is manual-only: it validates the legacy
+      # permission path without adding another emulator boot to every PR.
+      - name: Start Android 8 Emulator (API 26, x86_64)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/hamseda-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          if [ -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
+            CT="$ANDROID_HOME/cmdline-tools/latest"
+          else
+            CT="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/ | sort -V | tail -n1)"
+          fi
+          echo "no" | "$CT/bin/avdmanager" create avd \
+            --name hamseda-api26 \
+            --package "system-images;android-26;google_apis;x86_64" \
+            --device pixel_2 --force
+          if ! "$ANDROID_HOME/emulator/emulator" -list-avds 2>/dev/null | grep -qx "hamseda-api26"; then
+            echo "::error::AVD hamseda-api26 was not created"
+            "$ANDROID_HOME/emulator/emulator" -list-avds || true
+            exit 1
+          fi
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm 2>/dev/null || sudo gpasswd -a "$USER" kvm 2>/dev/null || true
+          fi
+          "$ANDROID_HOME/emulator/emulator" \
+            -avd hamseda-api26 -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -accel on -wipe-data \
+            > "$RUNNER_TEMP/hamseda-api26-emulator.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/hamseda-api26-emulator.pid"
+          adb start-server
+          if ! timeout 120s adb wait-for-device; then
+            echo "::error::ADB did not detect the Android 8 emulator within 120 seconds"
+            adb devices -l || true
+            cat "$RUNNER_TEMP/hamseda-api26-emulator.log" || true
+            exit 1
+          fi
+          booted=""
+          for attempt in $(seq 1 180); do
+            if ! kill -0 "$(cat "$RUNNER_TEMP/hamseda-api26-emulator.pid")" 2>/dev/null; then
+              cat "$RUNNER_TEMP/hamseda-api26-emulator.log"
+              echo "::error::Android 8 emulator exited before boot completed"
+              exit 1
+            fi
+            booted="$(timeout 10s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "$booted" = "1" ]; then break; fi
+            sleep 5
+          done
+          if [ "$booted" != "1" ]; then
+            cat "$RUNNER_TEMP/hamseda-api26-emulator.log"
+            echo "::error::Android 8 emulator did not finish booting within 15 minutes"
+            exit 1
+          fi
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb devices -l
+
+      - name: Execute instrumentation tests on Android 8 (API 26)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 20
+        run: ./gradlew :app:connectedDebugAndroidTest --stacktrace
+
+      - name: Capture Android 8 emulator diagnostics
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        run: |
+          set +e
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 15s adb logcat -d -t 12000 > "$RUNNER_TEMP/hamseda-api26-emulator-logcat.txt" 2>&1 || true
+          if [ -f "$RUNNER_TEMP/hamseda-api26-emulator.log" ]; then
+            cp "$RUNNER_TEMP/hamseda-api26-emulator.log" "$RUNNER_TEMP/hamseda-api26-emulator-console.log"
+          fi
+
+      - name: Upload Android 8 instrumentation results
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HamSeda-android-8-api26-results
+          path: |
+            app/build/outputs/androidTest-results/connected/**
+            app/build/reports/androidTests/connected/**
+            ${{ runner.temp }}/hamseda-api26-emulator-*.txt
+            ${{ runner.temp }}/hamseda-api26-emulator-console.log
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Stop Android 8 Emulator
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        run: |
+          set +e
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 10s adb emu kill 2>/dev/null || true
+          if [ -f "$RUNNER_TEMP/hamseda-api26-emulator.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/hamseda-api26-emulator.pid")" 2>/dev/null || true
+          fi
+
       - name: Verify APK native ABIs and compute SHA-256
         id: apk
         run: |

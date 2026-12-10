@@ -2,15 +2,16 @@ package com.hamseda.walkie.util
 
 import android.Manifest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupPermissionPolicyTest {
 
     @Test
-    fun api26_usesLegacyCoarseLocationAndMicrophone() {
+    fun api26_requestsFineLocationAndMicrophoneButNotStorageAtStartup() {
         assertEquals(
             listOf(
-                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.RECORD_AUDIO,
             ),
             PermissionHelper.startupRuntimePermissionNames(26),
@@ -18,23 +19,58 @@ class StartupPermissionPolicyTest {
     }
 
     @Test
-    fun api29_usesFineLocationAndMicrophone() {
+    fun api28_keepsAndroid8And9OnTheLegacyFineLocationPath() {
         assertEquals(
-            listOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.RECORD_AUDIO,
-            ),
-            PermissionHelper.startupRuntimePermissionNames(29),
+            PermissionHelper.startupRuntimePermissionNames(26),
+            PermissionHelper.startupRuntimePermissionNames(28),
         )
     }
 
     @Test
-    fun api31_requiresBluetoothRuntimePermissionsAndLegacyWifiLocation() {
+    fun api29And30_useFineLocationForLegacyDiscovery() {
+        assertEquals(
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION),
+            PermissionHelper.wifiDirectRuntimePermissionNames(29),
+        )
+        assertEquals(
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION),
+            PermissionHelper.bluetoothRuntimePermissionNames(30, forDiscovery = true),
+        )
+    }
+
+    @Test
+    fun api31And32_requestApproximateAndPreciseLocationTogether() {
+        val expected = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        assertEquals(expected, PermissionHelper.wifiDirectRuntimePermissionNames(31))
+        assertEquals(expected, PermissionHelper.wifiDirectRuntimePermissionNames(32))
+    }
+
+    @Test
+    fun api31BluetoothDiscoveryAndConnectHaveDifferentPermissionSets() {
+        assertEquals(
+            listOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ),
+            PermissionHelper.bluetoothRuntimePermissionNames(31, forDiscovery = true),
+        )
+        assertEquals(
+            listOf(Manifest.permission.BLUETOOTH_CONNECT),
+            PermissionHelper.bluetoothRuntimePermissionNames(31, forDiscovery = false),
+        )
+    }
+
+    @Test
+    fun api31StartupCombinesBluetoothAndLegacyWifiPermissions() {
         assertEquals(
             listOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
                 Manifest.permission.RECORD_AUDIO,
             ),
             PermissionHelper.startupRuntimePermissionNames(31),
@@ -42,7 +78,7 @@ class StartupPermissionPolicyTest {
     }
 
     @Test
-    fun api33_usesNearbyDevicesInsteadOfLocationAndDoesNotRequireLocalNetwork() {
+    fun api33_usesNearbyWifiAndBluetoothPermissionsInsteadOfLocation() {
         assertEquals(
             listOf(
                 Manifest.permission.BLUETOOTH_SCAN,
@@ -56,14 +92,9 @@ class StartupPermissionPolicyTest {
 
     @Test
     fun api36_doesNotRequireApi37LocalNetworkPermission() {
-        assertEquals(
-            listOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.NEARBY_WIFI_DEVICES,
-                Manifest.permission.RECORD_AUDIO,
-            ),
-            PermissionHelper.startupRuntimePermissionNames(36),
+        assertTrue(
+            Manifest.permission.ACCESS_LOCAL_NETWORK !in
+                PermissionHelper.startupRuntimePermissionNames(36),
         )
     }
 

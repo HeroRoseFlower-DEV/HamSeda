@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +52,7 @@ import com.hamseda.walkie.service.VoiceService
 import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.ui.screens.ChatScreen
 import com.hamseda.walkie.ui.screens.DiagnosticsScreen
+import com.hamseda.walkie.ui.screens.FileTransferScreen
 import com.hamseda.walkie.ui.screens.DiscoveryScreen
 import com.hamseda.walkie.ui.screens.HomeScreen
 import com.hamseda.walkie.ui.screens.MessagesScreen
@@ -71,6 +73,7 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as HamSedaApp
     private val managerState = mutableStateOf<SessionManager?>(null)
     private val messagingState = mutableStateOf<MessagingEngine?>(null)
+    private val openFileRequests = mutableStateOf(false)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -135,6 +138,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
+        if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
         enableEdgeToEdge()
         bindService(
             Intent(this, VoiceService::class.java),
@@ -175,12 +180,25 @@ class MainActivity : ComponentActivity() {
                                     messaging = messaging,
                                 )
                             }
-                            HamSedaRoot(deps = deps, darkTheme = darkTheme, onLanguageChanged = { recreate() })
+                            HamSedaRoot(
+                                deps = deps,
+                                darkTheme = darkTheme,
+                                onLanguageChanged = { recreate() },
+                                openFileRequests = openFileRequests.value,
+                                onOpenFileRequestsHandled = { openFileRequests.value = false },
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
+        if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
     }
 
     override fun onDestroy() {
@@ -189,15 +207,25 @@ class MainActivity : ComponentActivity() {
         } catch (_: IllegalArgumentException) {}
         super.onDestroy()
     }
+
+    companion object {
+        const val EXTRA_OPEN_FILE_REQUESTS = "com.hamseda.walkie.OPEN_FILE_REQUESTS"
+    }
 }
 
 private enum class Screen {
     LOADING, PROFILE_SETUP, HOME, DISCOVERY, PAIRING, SETTINGS, PRIVACY, DIAGNOSTICS,
-    MESSAGES, CHAT, PROFILE,
+    MESSAGES, CHAT, FILES, PROFILE,
 }
 
 @Composable
-private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () -> Unit) {
+private fun HamSedaRoot(
+    deps: VmDeps,
+    darkTheme: Boolean,
+    onLanguageChanged: () -> Unit,
+    openFileRequests: Boolean,
+    onOpenFileRequestsHandled: () -> Unit,
+) {
     // Saveable: rotating the phone on the Settings screen must not kick the
     // user back to Home.
     var screen by rememberSaveable { mutableStateOf(Screen.LOADING) }
@@ -213,12 +241,31 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
     val sasCode by deps.manager.sasCode.collectAsStateWithLifecycle()
     val peerIdentityTrusted by deps.manager.peerIdentityTrusted.collectAsStateWithLifecycle()
     val unreadTotal by deps.messaging.unreadTotal.collectAsStateWithLifecycle()
+    val pendingFileOffer by deps.messaging.fileTransfers.pendingOffer.collectAsStateWithLifecycle()
+
+    // Incoming file offers interrupt the current content screen so the
+    // receiver sees the sender and full manifest before any bytes are sent.
+    LaunchedEffect(pendingFileOffer?.id, screen) {
+        if (pendingFileOffer != null &&
+            screen != Screen.LOADING &&
+            screen != Screen.PROFILE_SETUP &&
+            screen != Screen.FILES
+        ) {
+            screen = Screen.FILES
+        }
+    }
+    LaunchedEffect(openFileRequests) {
+        if (openFileRequests) {
+            screen = Screen.FILES
+            onOpenFileRequestsHandled()
+        }
+    }
 
     // Consume system Back for Compose's state-driven navigation so a secondary
     // screen does not finish the Activity. Keep SAS confirmation visible.
     BackHandler(enabled = screen != Screen.HOME) {
         when (screen) {
-            Screen.DISCOVERY, Screen.SETTINGS, Screen.MESSAGES -> screen = Screen.HOME
+            Screen.DISCOVERY, Screen.SETTINGS, Screen.MESSAGES, Screen.FILES -> screen = Screen.HOME
             Screen.PRIVACY, Screen.DIAGNOSTICS, Screen.PROFILE -> screen = Screen.SETTINGS
             Screen.CHAT -> screen = Screen.MESSAGES
             Screen.PAIRING, Screen.PROFILE_SETUP, Screen.LOADING -> Unit
@@ -238,7 +285,7 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
     // the boolean (rather than screen) avoids re-firing on every unrelated
     // navigation, e.g. opening Settings during IN_SESSION must not bounce
     // back to HOME.
-    val inChat = screen == Screen.MESSAGES || screen == Screen.CHAT
+    val inChat = screen == Screen.MESSAGES || screen == Screen.CHAT || screen == Screen.FILES
     val isProfileGate = screen == Screen.LOADING || screen == Screen.PROFILE_SETUP
     LaunchedEffect(phase, sasCode, peerIdentityTrusted, inChat, isProfileGate) {
         if (isProfileGate) return@LaunchedEffect
@@ -257,7 +304,7 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
 
     Scaffold(
         bottomBar = {
-            if (screen == Screen.HOME || screen == Screen.MESSAGES) {
+            if (screen == Screen.HOME || screen == Screen.MESSAGES || screen == Screen.FILES) {
                 MainBottomBar(
                     screen = screen,
                     unreadTotal = unreadTotal,
@@ -327,6 +374,7 @@ private fun HamSedaRoot(deps: VmDeps, darkTheme: Boolean, onLanguageChanged: () 
                 }
                 Screen.PRIVACY -> PrivacyScreen(onBack = { screen = Screen.SETTINGS })
                 Screen.DIAGNOSTICS -> DiagnosticsScreen(onBack = { screen = Screen.SETTINGS })
+                Screen.FILES -> FileTransferScreen(deps = deps)
                 Screen.MESSAGES -> MessagesScreen(
                     deps = deps,
                     dark = darkTheme,
@@ -405,6 +453,14 @@ private fun MainBottomBar(
                 }
             },
             label = { Text(stringResource(R.string.tab_messages)) },
+        )
+        NavigationBarItem(
+            selected = screen == Screen.FILES,
+            onClick = { onSelect(Screen.FILES) },
+            icon = {
+                Icon(Icons.Filled.FolderOpen, contentDescription = null)
+            },
+            label = { Text(stringResource(R.string.tab_files)) },
         )
     }
 }

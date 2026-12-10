@@ -1,6 +1,7 @@
 package com.hamseda.walkie.audio
 
 import android.os.Build
+import android.os.Debug
 import com.hamseda.walkie.proto.CodecId
 import java.io.Closeable
 
@@ -13,8 +14,11 @@ import java.io.Closeable
  * during silence; FEC is only used when the jitter buffer sees one missing frame
  * and the following packet actually contains LBRR redundancy. This also covers
  * deliberate application-level freshness drops on otherwise reliable transports.
- * Android 8/9 use complexity 4 to leave more CPU headroom on older
- * hardware; API 29+ use complexity 8 for higher encoder analysis quality.
+ * Complexity starts at libopus's recommended default of 10 on every supported
+ * Android release. During a session, measured encoder CPU/wall time lowers
+ * complexity under pressure and raises it slowly when the actual device has
+ * sustained headroom. Android version is not used as a CPU-speed proxy; the
+ * encoder is adjusted from the current phone's measurements and is never reset.
  * The upstream source archive is hash-pinned in CMake;
  * the codec is packaged in the APK and does not download anything at runtime.
  *
@@ -35,10 +39,18 @@ class OpusCodec(
     private var decoderHandle: Long = 0L
     private val encodeBuf = ByteArray(MAX_PACKET_BYTES)
     private val lock = Any()
-    private val selectedEncoderComplexity = recommendedEncoderComplexity(Build.VERSION.SDK_INT)
+    private val initialEncoderComplexity = recommendedEncoderComplexity(Build.VERSION.SDK_INT)
+    private val complexityController = OpusComplexityController(initialEncoderComplexity)
 
-    /** Actual encoder complexity selected for this Android API level (4 on API 26–28, 8 otherwise). */
-    val encoderComplexityInUse: Int get() = selectedEncoderComplexity
+    @Volatile
+    private var currentEncoderComplexity = initialEncoderComplexity
+
+    @Volatile
+    internal var latestComplexityWindow: OpusComplexityWindow? = null
+        private set
+
+    /** Current live complexity after adaptive control (range 4..10). */
+    val encoderComplexityInUse: Int get() = currentEncoderComplexity
 
     /** Reports the actual version string returned by the linked native library. */
     val implementationVersion: String
@@ -57,9 +69,46 @@ class OpusCodec(
             check(enc != 0L) {
                 "Native libopus is unavailable in this runtime; run codec I/O tests on Android."
             }
+            val wallStartedAt = System.nanoTime()
+            val cpuStartedAt = Debug.threadCpuTimeNanos()
             val n = native.encode(enc, pcm, frameSamples, encodeBuf)
+            val wallElapsedNanos = (System.nanoTime() - wallStartedAt).coerceAtLeast(0L)
+            val cpuEndedAt = Debug.threadCpuTimeNanos()
+            val cpuClockReliable = cpuStartedAt >= 0L && cpuEndedAt > cpuStartedAt
+            val cpuElapsedNanos = if (cpuClockReliable) {
+                cpuEndedAt - cpuStartedAt
+            } else {
+                // Some kernels do not expose per-thread CPU counters. Wall time
+                // remains a fallback on those devices; when CPU time is available,
+                // scheduler pre-emption is excluded from complexity decisions.
+                wallElapsedNanos
+            }
             try {
                 require(n in 1..encodeBuf.size) { "opus encode failed (native result=$n)" }
+
+                var peak = 0
+                for (i in 0 until frameSamples) {
+                    peak = maxOf(peak, kotlin.math.abs(pcm[i].toInt()))
+                }
+                val window = complexityController.observeFrame(
+                    cpuTimeNanos = cpuElapsedNanos,
+                    wallTimeNanos = wallElapsedNanos,
+                    hasVoiceActivity = peak >= VOICE_ACTIVITY_PEAK_THRESHOLD,
+                    cpuClockReliable = cpuClockReliable,
+                )
+                if (window != null) {
+                    val target = window.recommendedComplexity
+                    if (target != currentEncoderComplexity) {
+                        val ctlResult = native.setEncoderComplexity(enc, target)
+                        check(ctlResult == NativeOpusCodec.OPUS_OK) {
+                            "libopus rejected runtime complexity $target (result=$ctlResult)"
+                        }
+                        currentEncoderComplexity = target
+                        complexityController.confirmAppliedComplexity(target)
+                    }
+                    latestComplexityWindow = window
+                }
+
                 // Allocation is intentional: ownership of the returned array
                 // transfers to the caller (capture worker -> outbound queue),
                 // so the scratch buffer cannot be reused here.
@@ -126,6 +175,9 @@ class OpusCodec(
         synchronized(lock) {
             encodeBuf.fill(0)
             releaseHandlesLocked()
+            complexityController.resetWindow()
+            latestComplexityWindow = null
+            currentEncoderComplexity = complexityController.currentComplexity
 
             // Plain JVM tests have no Android ABI-specific .so. They can wire
             // the AudioCodec factory without exercising native audio processing.
@@ -135,7 +187,7 @@ class OpusCodec(
                 sampleRate = sampleRate,
                 channels = channels,
                 bitrateBps = bitrateBps,
-                complexity = selectedEncoderComplexity,
+                complexity = currentEncoderComplexity,
             )
             check(newEncoder != 0L) { "libopus could not create an encoder" }
 
@@ -172,12 +224,17 @@ class OpusCodec(
     companion object {
         const val LIBOPUS_VERSION = "1.6.1"
         const val DEFAULT_BITRATE_BPS = 32_000
-        const val ENCODER_COMPLEXITY = 8
-        const val LEGACY_ANDROID_ENCODER_COMPLEXITY = 4
+        const val ENCODER_COMPLEXITY = OpusComplexityController.MAX_COMPLEXITY
+        const val MIN_ENCODER_COMPLEXITY = OpusComplexityController.MIN_COMPLEXITY
         const val MAX_PACKET_BYTES = 1275
+        private const val VOICE_ACTIVITY_PEAK_THRESHOLD = 256
 
-        /** Pure selector for the conservative CPU profile used on Oreo/Pie-era devices. */
-        fun recommendedEncoderComplexity(apiLevel: Int): Int =
-            if (apiLevel in 26..28) LEGACY_ANDROID_ENCODER_COMPLEXITY else ENCODER_COMPLEXITY
+        /**
+         * Use libopus's default maximum-complexity starting point on every
+         * supported API. API level is not a reliable processor benchmark;
+         * the runtime governor adapts to measured CPU/wall time on this phone.
+         */
+        @Suppress("UNUSED_PARAMETER")
+        fun recommendedEncoderComplexity(apiLevel: Int): Int = ENCODER_COMPLEXITY
     }
 }

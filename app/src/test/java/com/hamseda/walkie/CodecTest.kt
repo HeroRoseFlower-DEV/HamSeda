@@ -33,17 +33,18 @@ class CodecTest {
     }
 
     @Test
-    fun `encoder complexity uses 4 on Android 8 and 9 and 8 on newer versions`() {
-        assertEquals(4, OpusCodec.recommendedEncoderComplexity(26))
-        assertEquals(4, OpusCodec.recommendedEncoderComplexity(27))
-        assertEquals(4, OpusCodec.recommendedEncoderComplexity(28))
-        assertEquals(8, OpusCodec.recommendedEncoderComplexity(29))
-        assertEquals(8, OpusCodec.recommendedEncoderComplexity(36))
-        assertEquals(8, OpusCodec.ENCODER_COMPLEXITY)
-        assertEquals(4, OpusCodec.LEGACY_ANDROID_ENCODER_COMPLEXITY)
+    fun `all supported Android versions start at libopus maximum complexity`() {
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(26))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(28))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(29))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(32))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(33))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(36))
+        assertEquals(10, OpusCodec.recommendedEncoderComplexity(37))
+        assertEquals(10, OpusCodec.ENCODER_COMPLEXITY)
+        assertEquals(4, OpusCodec.MIN_ENCODER_COMPLEXITY)
         assertEquals(32_000, OpusCodec.DEFAULT_BITRATE_BPS)
     }
-
     @Test
     fun `pcm roundtrip is bit-exact`() {
         val codec = PcmCodec()
@@ -67,7 +68,7 @@ class CodecTest {
             assertEquals(1, codec.channels)
             assertEquals(960, codec.frameSamples)
             assertEquals(32_000, OpusCodec.DEFAULT_BITRATE_BPS)
-            assertEquals(8, OpusCodec.ENCODER_COMPLEXITY)
+            assertEquals(10, OpusCodec.ENCODER_COMPLEXITY)
             // The loaded native-library version is checked by the Android instrumentation test.
         }
     }

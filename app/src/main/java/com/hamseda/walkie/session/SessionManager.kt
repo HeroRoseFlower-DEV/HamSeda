@@ -186,6 +186,10 @@ class SessionManager(
     // ------------------------------------------------------- session fields
 
     private var transport: Transport? = null
+
+    /** Local IP bound to the active transport; non-IP transports return null. */
+    val localTransportAddress: String?
+        get() = transport?.localAddress
     private var collectJob: Job? = null
     private var transportWatchJob: Job? = null
     private var livenessJob: Job? = null
@@ -2183,7 +2187,7 @@ class SessionManager(
                 MessageType.TYPING, MessageType.CHUNK, MessageType.MSG_HELLO,
                 MessageType.PROFILE, MessageType.PROFILE_PHOTO, MessageType.REACTION,
                 MessageType.ATTACHMENT_START, MessageType.ATTACHMENT_CHUNK,
-                MessageType.ATTACHMENT_END ->
+                MessageType.ATTACHMENT_END, MessageType.FILE_TRANSFER_ENDPOINT ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
                     endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)
@@ -2303,6 +2307,9 @@ class SessionManager(
             MessageType.ATTACHMENT_END ->
                 if (plaintext.size == Protocol.ATTACHMENT_END_BYTES) null
                 else "invalid ATTACHMENT_END payload length"
+            MessageType.FILE_TRANSFER_ENDPOINT ->
+                if (plaintext.size in 10..2057) null
+                else "invalid FILE_TRANSFER_ENDPOINT payload length"
             MessageType.KEY_CONFIRM ->
                 if (plaintext.size == 33) null else "invalid KEY_CONFIRM payload length"
             MessageType.DISCONNECT -> {

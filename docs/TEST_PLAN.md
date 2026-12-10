@@ -40,7 +40,7 @@ Run at least ten PTT bursts after a 60-second session. Listen for clipping, nois
 | Full session | `SessionHandshakeTest` | v7 HELLO→KEY_COMMIT→KEY_EXCHANGE ordering; handshake→SAS→IN_SESSION; PTT→grant→audio→release; SAS mismatch and post-commitment MITM tamper → AUTH_MISMATCH before SAS; abrupt transport loss → clean teardown |
 | Security (HS-01/02/05/07) | `SessionSecurityTest` | **bad-tag + huge seq does not poison replay window**; wrong session id dropped; duplicate rejected; concurrent malicious inputs don't race; **concurrent audio has unique monotonic wire seqs**; queue stays bounded; **playback failure → clean rollback (no fake IN_SESSION)**; **handshake/SAS timeouts fire (virtual time)** |
 
-`./gradlew :app:lintDebug` must be clean. For `pull_request` events, GitHub Actions runs unit tests, lint, debug APK assembly, and the Android instrumentation suite (`:app:assembleAndroidTest` plus `:app:connectedDebugAndroidTest`) on a clean API 35 Google APIs x86_64 emulator. `workflow_dispatch` runs the instrumentation suite as well and additionally builds release and minified-release APKs. AndroidX `GrantPermissionRule` grants the runtime permissions needed by tests without changing the app's permission policy. The emulator suite verifies actual JNI loading,
+`./gradlew :app:lintDebug` must be clean. For `pull_request` events, GitHub Actions runs unit tests, lint, debug APK assembly, and the Android instrumentation suite (`:app:assembleAndroidTest` plus `:app:connectedDebugAndroidTest`) on a clean API 35 Google APIs x86_64 emulator. The API 26 minimum-SDK emulator is an additional compatibility run on manual workflow dispatch. `workflow_dispatch` also builds release and minified-release APKs. AndroidX `GrantPermissionRule` grants the runtime permissions needed by tests without changing the app's permission policy. The emulator suite verifies actual JNI loading,
 packaged libopus encode/decode behavior, platform ECDH/AES-GCM behavior, declared core
 runtime permissions, and `MainActivity` recreation. Reports and emulator logs are uploaded
 as a workflow artifact even when the test step fails. Host-JVM tests intentionally do not
@@ -201,17 +201,35 @@ not validate vendor audio HAL behavior.
 - Turn Location Mode off/on while testing Wi-Fi Direct discovery. The app
   should clearly report a platform blocker, not claim peers are being scanned.
 - Test Bluetooth Classic discovery and incoming RFCOMM listening on a fresh
-  install and with an already-bonded peer. API 26–28 should request the legacy
-  location permission for discovery, not Android 12+ Nearby-device permissions.
+  install and with an already-bonded peer. API 26–30 must request
+  `ACCESS_FINE_LOCATION` for radio discovery, not `ACCESS_COARSE_LOCATION`
+  or Android 12+ Nearby-device permissions. API 31–32 must request coarse and
+  fine location together with the Bluetooth runtime permissions.
+- Verify the Wi-Fi Direct band limitation is reported accurately: API 29+
+  requests the public 2.4 GHz group band and checks the negotiated frequency.
+  Android 8/9 expose neither the public band selector nor the public group
+  frequency getter, so the OS-selected band cannot be guaranteed or verified.
+  Record API 26–28 Wi-Fi Direct as best-effort, not as a strict 2.4 GHz pass.
+  If strict 2.4 GHz is mandatory on those devices, use Bluetooth Classic instead.
+- Confirm BLE Coded-PHY long-range mode is not offered below API 29; Android
+  8/9 use the Classic RFCOMM fallback where available.
+- Confirm first launch does not request `WRITE_EXTERNAL_STORAGE`. With the
+  default Downloads destination, the permission should be requested only after
+  the receiver accepts an incoming offer. If denied, no upload token or file is
+  created; choosing a custom SAF folder should allow receipt without this grant.
 - Test 10-second PTT in each direction over each available transport. Record
-  the capture initialization log and confirm the source is VOICE_COMMUNICATION;
-  if the OEM rejects it during build/initialization, MIC_FALLBACK should be
-  reported and capture should still work. Confirm audible AEC/noise behavior
-  because MIC fallback may sound different.
-- Confirm the selected Opus complexity is 4 on API 26–28 and 8 on API 29+,
-  with a 32 kbps target and constrained VBR. Compare CPU usage, encode timing,
-  intelligibility, clipping, and gaps against the earlier build. This is a
-  lower-load real-time profile, not an assumed quality improvement.
+  the capture initialization log and confirm the selected source is
+  `UNPROCESSED` only when the device advertises support; otherwise
+  `MIC_FALLBACK` must initialize. Confirm audible OEM AEC/noise behavior
+  because the fallback microphone path may sound different.
+- Run `benchmarksEncoderComplexitiesFourThroughTenOnThisDevice` on API
+  26/28, 29/31 and a recent API device. Record the per-level CPU and wall P50/P95,
+  average packet bytes, device model, SoC, thermal state, battery state and API.
+  Every release starts at complexity 10; runtime adaptation may move it between
+  4 and 10 according to measured headroom. Compare speech intelligibility and
+  encode P95 against the previous fixed 4/8 profile. A higher complexity is
+  more compute, not a promise of a fixed audible gain. Do not treat API 35
+  emulator timing as physical-device performance evidence.
 - The sender drops audio older than 120 ms before serialization and counts
   it in `droppedAudioTotal`; stale audio must not be replayed after a blocked send.
 - Inbound transport flows have no application-side frame backlog: when the
@@ -276,17 +294,42 @@ Physical-device acceptance (NOT RUN until evidence is recorded):
 
 ## Phase 5 — Startup permission policy / Android 17 local network
 
-Automated JVM regression coverage verifies the startup runtime-permission policy at API 26, 29, 31, 33, 36, and 37 boundaries. API 37+ must include `ACCESS_LOCAL_NETWORK` before the startup gate can expose the main UI; API 26–36 must not request this newer permission. The policy test is intentionally pure so it can run on API 35 CI without pretending that API 35 enforces Android 17 behavior.
+Automated JVM regression coverage verifies the startup runtime-permission policy at API 26, 28, 29, 30, 31, 32, 33, 36, and 37 boundaries. API 26–30 request `ACCESS_FINE_LOCATION`; API 31–32 request coarse and fine location together; API 33+ use `NEARBY_WIFI_DEVICES` instead of location. API 37+ must include `ACCESS_LOCAL_NETWORK` before the main UI is exposed; API 26–36 must not request this newer permission. The policy test is pure so it can run on API 35 CI without pretending that API 35 enforces Android 17 behavior. Android 8/9 no longer request `WRITE_EXTERNAL_STORAGE` during startup: the permission is requested only when accepting a file to the default public Downloads folder. A selected SAF folder does not require it.
 
 The Android instrumentation suite also asserts that `ACCESS_LOCAL_NETWORK` is present in the merged app manifest. This declaration assertion does **not** prove Android 17's system prompt, denial handling, grant persistence, or TCP enforcement.
 
 Physical/API 37 acceptance remains **NOT RUN** until verified on an API 37 emulator or real phone:
-- [ ] Fresh install: nearby-device permissions are requested, then local-network permission, then microphone; main UI stays gated until all required permissions are granted.
+- [ ] Fresh install: radio-discovery permissions are requested, then local-network permission (API 37+), then microphone; main UI stays gated until all required permissions are granted. On API 31–32, coarse and fine location are requested together.
 - [ ] Deny local-network permission: no Wi-Fi Direct TCP connection is attempted and the user sees a clear recovery path without a repeated prompt loop.
 - [ ] Retry and grant from the system prompt; confirm the gate advances and Wi-Fi Direct can open the local socket.
 - [ ] Revoke local-network permission in system Settings during/after a session; verify connection failure and cleanup are bounded and no stale session is resurrected.
 - [ ] Confirm Bluetooth Classic permission/discoverability behavior remains independent of local-network permission.
 
+
+
+
+## Stage 3 — LocalSend v2.2 file transfer and receiver consent
+
+Automated CI verifies compilation and the existing LocalSend TLS identity tests. These do not prove receiver consent, mutual TLS interoperability, Android storage-provider behavior, or physical Wi-Fi Direct operation. Do not mark the two-device cases as passed until exercised on real phones.
+
+Physical two-device acceptance:
+- [ ] Connect two trusted phones over Wi-Fi Direct and open the Files screen on the receiver.
+- [ ] Select one file on the sender. Before the receiver approves, confirm the sender remains waiting, the receiver sees the sender alias, model/type, request time, certificate fingerprint, exact filename, MIME type, size, and SHA-256, and no bytes or destination file have been created.
+- [ ] Reject the offer. Confirm the sender receives an explicit rejection, the receiver creates no file or partial download, and the offer disappears.
+- [ ] Repeat with several files. Confirm the receiver sees every file and the batch count/total size in one request. Deselect some files and accept; verify only selected files arrive, declined files have no receiver-side record or storage entry, and the sender marks them as not accepted. Then accept all files in a separate run and verify original names/content and matching SHA-256.
+- [ ] Leave the request unanswered for 120 seconds. Confirm it expires, the sender receives a rejection/timeout, and no upload token or file is created.
+- [ ] Submit a second offer while one is awaiting a decision or a transfer is active. Confirm the receiver does not replace the first request and the second sender gets HTTP 409.
+- [ ] Start an accepted batch, then cancel from the sender or terminate the session during an upload. Confirm partial files are removed, remaining files are marked failed, and no incomplete file is published.
+- [ ] Background or lock the receiver while a new offer arrives. With POST_NOTIFICATIONS granted, confirm the incoming-request notification identifies the sender and opens the review screen; with permission denied, confirm the in-app prompt still appears whenever HamSeda is open.
+- [ ] Verify file names containing path separators/control characters are displayed/saved safely and duplicate names never overwrite an existing Downloads file.
+- [ ] Repeat on Android 8/9, Android 10+, and the latest supported Android version. Verify Downloads and user-selected SAF destinations separately.
+- [ ] Verify Bluetooth-only sessions clearly report that general-purpose LocalSend transfer requires Wi-Fi Direct; voice/chat over Bluetooth remain unaffected.
+
+Security checks:
+- [ ] Ensure `prepare-upload` contains metadata only. Before explicit receiver approval there must be no upload session ID, per-file token, file bytes, or destination file.
+- [ ] Verify only the certificate pinned during the authenticated HamSeda session can submit offers or upload bytes; an unpinned TLS certificate and a mismatched peer IP are rejected.
+- [ ] Tamper with the declared length or SHA-256. The receiver must abort the pending file, never publish it, and mark the transfer failed.
+- [ ] Close/reconnect during a pending offer. The old offer must be cleared and cannot be accepted in the next session.
 
 ## Official release and compatibility evidence
 
@@ -294,7 +337,7 @@ A successful build is recorded as build-only evidence unless the relevant runtim
 
 | Android API range | Automated coverage currently intended | Physical-device status |
 |---|---|---|
-| 26–28 | JVM policy boundaries and build coverage | Not verified in this phase |
+| 26–28 | JVM policy boundaries; API 26 emulator instrumentation on manual dispatch | Physical radio/audio behavior not verified |
 | 29–30 | JVM policy boundaries and build coverage | Not verified in this phase |
 | 31–32 | JVM policy boundaries and build coverage | Not verified in this phase |
 | 33–35 | API 35 emulator instrumentation; runtime permission grants in test fixtures | Physical radio/audio behavior not verified |

@@ -11,14 +11,14 @@ import androidx.core.content.ContextCompat
  *
  * Wi-Fi Direct discovery/connect:
  * - API 33+: NEARBY_WIFI_DEVICES (declared neverForLocation — no location use)
- * - API 29–32: ACCESS_FINE_LOCATION
- * - API 26–28: ACCESS_COARSE_LOCATION
+ * - API 26–32: ACCESS_FINE_LOCATION. On API 31–32, request COARSE and FINE
+ *   together because Android 12+ treats them as one location request.
  *
  * Bluetooth Classic:
  * - API 31+: BLUETOOTH_SCAN (discovery), BLUETOOTH_CONNECT (connect + device
  *   info), BLUETOOTH_ADVERTISE only when this phone is made discoverable.
- * - API ≤30: BLUETOOTH + BLUETOOTH_ADMIN (install-time) and location only
- *   where the platform required it for discovery (API 23–30)
+ * - API 26–30: BLUETOOTH + BLUETOOTH_ADMIN (install-time) and
+ *   ACCESS_FINE_LOCATION for discovery.
  *
  * Microphone: RECORD_AUDIO, requested during first-run setup before entering
  * the app. Audio capture itself still starts only during push-to-talk.
@@ -43,37 +43,44 @@ object PermissionHelper {
      * must have before showing the main UI. Keep this in sync with the
      * individual discovery/connect helpers below.
      */
-    internal fun startupRuntimePermissionNames(sdkInt: Int): List<String> {
-        val needed = mutableListOf<String>()
-
-        if (sdkInt >= 31) {
-            needed += Manifest.permission.BLUETOOTH_SCAN
-            needed += Manifest.permission.BLUETOOTH_CONNECT
-        } else if (sdkInt >= 23) {
-            needed += if (sdkInt >= 29) {
-                Manifest.permission.ACCESS_FINE_LOCATION
-            } else {
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }
-        }
-
-        if (sdkInt >= 33) {
-            needed += Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            needed += if (sdkInt >= 29) {
-                Manifest.permission.ACCESS_FINE_LOCATION
-            } else {
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }
-        }
-
-        if (sdkInt >= LOCAL_NETWORK_SDK) {
-            needed += Manifest.permission.ACCESS_LOCAL_NETWORK
-        }
-
-        needed += Manifest.permission.RECORD_AUDIO
-        return needed.distinct()
+    internal fun wifiDirectRuntimePermissionNames(sdkInt: Int): List<String> = when {
+        sdkInt >= 33 -> listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        sdkInt >= 31 -> listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        else -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
+
+    internal fun bluetoothRuntimePermissionNames(
+        sdkInt: Int,
+        forDiscovery: Boolean,
+    ): List<String> = when {
+        sdkInt >= 31 -> buildList {
+            if (forDiscovery) add(Manifest.permission.BLUETOOTH_SCAN)
+            // CONNECT is needed for RFCOMM operations and device metadata.
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        forDiscovery && sdkInt >= 23 -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        else -> emptyList()
+    }
+
+    /**
+     * Pure startup policy composed from the same per-transport mappings used
+     * by the live preflight checks. Tests therefore exercise the exact policy
+     * consumed by discovery/connect, not a parallel copy of it.
+     */
+    internal fun startupRuntimePermissionNames(sdkInt: Int): List<String> = buildList {
+        addAll(bluetoothRuntimePermissionNames(sdkInt, forDiscovery = true))
+        addAll(wifiDirectRuntimePermissionNames(sdkInt))
+        if (sdkInt >= LOCAL_NETWORK_SDK) {
+            add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+        add(Manifest.permission.RECORD_AUDIO)
+        // WRITE_EXTERNAL_STORAGE is intentionally not a startup permission.
+        // It is requested only when a user accepts a file offer using the
+        // default public Downloads destination on Android 8/9.
+    }.distinct()
 
     /**
      * Core runtime permissions used by the first-run gate. The separate
@@ -91,35 +98,13 @@ object PermissionHelper {
         startupRuntimePermissionNames(Build.VERSION.SDK_INT)
             .filter { !isGranted(context, it) }
 
-    fun missingWifiDirectPermissions(context: Context): List<String> {
-        val needed = when {
-            Build.VERSION.SDK_INT >= 33 -> listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-            Build.VERSION.SDK_INT >= 29 -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
-            else -> listOf(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-        return needed.filter { !isGranted(context, it) }
-    }
+    fun missingWifiDirectPermissions(context: Context): List<String> =
+        wifiDirectRuntimePermissionNames(Build.VERSION.SDK_INT)
+            .filter { !isGranted(context, it) }
 
-    fun missingBluetoothPermissions(context: Context, forDiscovery: Boolean): List<String> {
-        val needed = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (forDiscovery) needed += Manifest.permission.BLUETOOTH_SCAN
-            // Connecting to/listening for RFCOMM peers and reading their
-            // device metadata needs CONNECT. ADVERTISE is separate and is
-            // requested only immediately before this phone is made visible.
-            needed += Manifest.permission.BLUETOOTH_CONNECT
-        } else if (forDiscovery && Build.VERSION.SDK_INT >= 23) {
-            // Apps targeting API 29+ must hold FINE location to call
-            // BluetoothAdapter.startDiscovery() on Android 10/11 (API 29–30).
-            // COARSE remains sufficient only for the legacy API 23–28 path.
-            needed += if (Build.VERSION.SDK_INT >= 29) {
-                Manifest.permission.ACCESS_FINE_LOCATION
-            } else {
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }
-        }
-        return needed.filter { !isGranted(context, it) }
-    }
+    fun missingBluetoothPermissions(context: Context, forDiscovery: Boolean): List<String> =
+        bluetoothRuntimePermissionNames(Build.VERSION.SDK_INT, forDiscovery)
+            .filter { !isGranted(context, it) }
 
     /** Runtime permission needed only when asking Android to make this phone discoverable. */
     fun missingBluetoothAdvertisePermission(context: Context): List<String> =
@@ -129,6 +114,12 @@ object PermissionHelper {
 
     fun missingMicrophonePermission(context: Context): List<String> =
         listOf(Manifest.permission.RECORD_AUDIO).filter { !isGranted(context, it) }
+
+    /** Public Downloads needs this runtime grant only on Android 8 and 9. */
+    fun missingLegacyDownloadsPermission(context: Context): List<String> =
+        if (Build.VERSION.SDK_INT in 26..28) {
+            listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE).filter { !isGranted(context, it) }
+        } else emptyList()
 
     /**
      * Local-network access (API 37+ only). Required before opening any
@@ -149,10 +140,8 @@ object PermissionHelper {
         (missingWifiDirectPermissions(context) + missingLocalNetworkPermission(context))
             .distinct()
 
+    /** Optional permission for incoming file-offer notifications. */
     fun missingNotificationPermission(context: Context): List<String> =
-        // L8: kept for API completeness; currently unused because the app
-        // only posts its foreground-service notification (exempt from
-        // POST_NOTIFICATIONS on API 33+).
         if (Build.VERSION.SDK_INT >= 33) {
             listOf(Manifest.permission.POST_NOTIFICATIONS).filter { !isGranted(context, it) }
         } else emptyList()

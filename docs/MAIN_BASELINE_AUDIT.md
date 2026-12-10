@@ -224,22 +224,29 @@ The absence of the APK identity means these results cannot yet be attributed con
 2. **P2P listener rebinding:** use `SO_REUSEADDR` while remaining bound to the specific P2P group-owner address, check the operation generation around bind, publish the server socket before the blocking bind so teardown can close it, and retry transient `EADDRINUSE` for at most 2.5 seconds.
 3. **Verification pending:** run the latest main-branch CI and repeat the same two-device reconnect scenario. These code changes have not yet been proven to fix the physical-device symptom until the rebuilt APK is tested on the same devices.
 
+
+### Runtime-permission correction (2026-12-09)
+
+The follow-up Android 8+ review corrected the legacy discovery policy: API 26–30 request `ACCESS_FINE_LOCATION` for Wi-Fi Direct and Bluetooth discovery; API 31–32 request `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` together with the Bluetooth runtime permissions. Android 8/9 no longer request `WRITE_EXTERNAL_STORAGE` at app startup; it is requested only if the receiver accepts a file and keeps the default public Downloads destination. These are source-level corrections; physical API 26–28 discovery and storage behavior still require device validation.
+
 ### Android 8/9 compatibility pass (source changes, device validation pending)
 
 - minSdk=26 continues to support Android 8.0 and later; no minSdk increase was made.
-- The follow-up real-time profile uses Opus complexity 4 on API 26–28 and
-  complexity 8 on API 29+, with a 32 kbps target and constrained VBR. Mono
-  48 kHz PCM, 20 ms frame duration, and wire protocol remain unchanged. This is
-  intended to reduce legacy encoder load and payload bursts; intelligibility and
-  performance still require validation on the target devices.
+- The former fixed 4/8 complexity split has been superseded: all supported
+  APIs start at libopus's default maximum 10, and runtime CPU/wall P95 feedback
+  adapts the live encoder between 4 and 10. Android API level is not used as a
+  CPU-speed proxy. The 32 kbps VOIP profile, mono 48 kHz PCM, 20 ms frames and
+  wire protocol are unchanged. See docs/OPUS_COMPLEXITY_POLICY.md; actual
+  CPU/quality trade-offs still require per-device benchmarks and speech tests.
 - If constructing or initializing an AudioRecord with VOICE_COMMUNICATION fails,
   the engine makes one bounded attempt with MIC. The primary source remains
   preferred. The fallback path has not been validated on a real OEM audio HAL
   and may have different AEC/noise behavior.
 - The API 26–28 test matrix is in docs/TEST_PLAN.md. Legacy Wi-Fi Direct
-  discovery still depends on Android's Location Mode and runtime coarse-location
-  permission; Bluetooth Classic discovery still uses the pre-Android-12
-  permission model.
+  discovery still depends on Android's Location Mode and runtime
+  `ACCESS_FINE_LOCATION` permission; Bluetooth Classic discovery also uses
+  `ACCESS_FINE_LOCATION` on API 26–30. This supersedes the earlier coarse-location
+  note in this audit.
 
 ### Remaining release gates
 

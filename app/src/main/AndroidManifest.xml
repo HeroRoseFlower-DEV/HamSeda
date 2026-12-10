@@ -10,10 +10,10 @@
   Location permissions are declared ONLY for the Android versions where the
   platform requires them for Wi-Fi Direct / Bluetooth discovery, and each is
   capped with android:maxSdkVersion so it is never requested on newer releases:
-    - API 26–28: ACCESS_COARSE_LOCATION (Wi-Fi Direct discovery)
-    - API 29–32: ACCESS_FINE_LOCATION  (Wi-Fi Direct discovery)
+    - API 26–30: ACCESS_FINE_LOCATION
+    - API 31–32: ACCESS_FINE_LOCATION + ACCESS_COARSE_LOCATION requested together
     - API 33+:   NEARBY_WIFI_DEVICES with neverForLocation (no location use)
-    - Bluetooth discovery on API <= 30 also used location; capped the same way.
+    - Bluetooth discovery on API <= 30 also uses ACCESS_FINE_LOCATION.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -65,6 +65,9 @@
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
+
+    <!-- Android 8/9 need legacy write access for automatic public Downloads delivery. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Microphone runtime permission is explained and requested in the first-run gate -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

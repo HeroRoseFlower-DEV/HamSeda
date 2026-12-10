@@ -81,6 +81,9 @@ interface Transport {
     val error: StateFlow<TransportError?>
     val peers: StateFlow<List<PeerDevice>>
 
+    /** Local IP of the connected peer-to-peer link, when the transport is IP-based. */
+    val localAddress: String? get() = null
+
     /**
      * True when this device can currently be *found* by a peer's scan.
      * Bluetooth Classic requires explicit discoverability

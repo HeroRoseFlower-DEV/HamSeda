@@ -374,11 +374,8 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         val scanPermissionGranted = if (Build.VERSION.SDK_INT >= 31) {
             PermissionHelper.isGranted(context, android.Manifest.permission.BLUETOOTH_SCAN)
         } else null
-        val fineLocationGranted = if (Build.VERSION.SDK_INT in 29..30) {
+        val fineLocationGranted = if (Build.VERSION.SDK_INT in 26..30) {
             PermissionHelper.isGranted(context, android.Manifest.permission.ACCESS_FINE_LOCATION)
-        } else null
-        val coarseLocationGranted = if (Build.VERSION.SDK_INT < 29) {
-            PermissionHelper.isGranted(context, android.Manifest.permission.ACCESS_COARSE_LOCATION)
         } else null
         val finalSnapshot = try {
             Triple(a.state, a.isDiscovering, runCatching { a.scanMode }.getOrNull())
@@ -391,7 +388,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             "discovery failed after bounded retries: startDiscovery() returned false " +
                 "(sdk=${Build.VERSION.SDK_INT}, adapterState=${finalSnapshot.first}, discovering=${finalSnapshot.second}, " +
                 "scanPermissionGranted=$scanPermissionGranted, fineLocationGranted=$fineLocationGranted, " +
-                "coarseLocationGranted=$coarseLocationGranted, scanMode=${finalSnapshot.third}, " +
+                "scanMode=${finalSnapshot.third}, " +
                 "bondedCandidates=${synchronized(peerLock) { bondedCache.size }})",
         )
         updateDiscoveryOutcome(

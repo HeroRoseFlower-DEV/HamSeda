@@ -125,6 +125,11 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     @Volatile private var serverSocket: ServerSocket? = null
     /** Socket currently inside the blocking client connect loop; closed by Stop/disconnect. */
     @Volatile private var inFlightClientSocket: Socket? = null
+    /** Connected TCP socket retained only to expose the Wi-Fi Direct interface address. */
+    @Volatile private var connectedSocket: Socket? = null
+
+    override val localAddress: String?
+        get() = connectedSocket?.localAddress?.hostAddress
     /**
      * Keeps the Wi-Fi radio at full performance during an active P2P session.
      * Without it, Doze can throttle the radio mid-call and stall voice.
@@ -246,7 +251,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             TAG,
             "p2p discovery preflight: sdk=${Build.VERSION.SDK_INT}, " +
                 "wifiEnabled=$wifiEnabled, locationServicesEnabled=$locationEnabled, " +
-                "nearbyWifiPermissionGranted=${PermissionHelper.missingWifiDirectPermissions(context).isEmpty()}",
+                "wifiDiscoveryPermissionGranted=${PermissionHelper.missingWifiDirectPermissions(context).isEmpty()}",
         )
         if (locationEnabled == false) {
             AppLog.log(TAG, "p2p discovery blocked: system Location services are disabled")
@@ -1396,6 +1401,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 }
             }
             framed = newFramed
+            connectedSocket = socket
             _state.value = TransportState.CONNECTED
             _error.value = null
             acquireWifiLock()
@@ -1502,6 +1508,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         socketJob?.cancel(); socketJob = null
         connectWatchdog?.cancel(); connectWatchdog = null
         framed?.close(); framed = null
+        connectedSocket = null
         try { inFlightClientSocket?.close() } catch (_: IOException) {}
         inFlightClientSocket = null
         try { serverSocket?.close() } catch (_: IOException) {}

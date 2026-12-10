@@ -16,6 +16,7 @@ import com.hamseda.walkie.data.msg.OutboxEntity
 import com.hamseda.walkie.data.msg.OutboxItem
 import com.hamseda.walkie.data.msg.PeerEntity
 import com.hamseda.walkie.proto.MessageType
+import com.hamseda.walkie.transfer.LocalSendTransferEngine
 import com.hamseda.walkie.proto.MessagingCodec
 import com.hamseda.walkie.proto.MsgCodecException
 import com.hamseda.walkie.proto.Protocol
@@ -75,6 +76,9 @@ class MessagingEngine(
     private val dao: MessageDao = MessageDatabase.get(appContext).messageDao()
     private val photoStore = ProfilePhotoStore(appContext)
     private val attachmentStore = AttachmentStore(appContext)
+
+    /** Independent LocalSend v2.2 file transfer over pinned HTTPS/Wi-Fi Direct. */
+    val fileTransfers = LocalSendTransferEngine(appContext, settings, scope)
 
     @Volatile private var manager: SessionManager? = null
     private val sendMutex = Mutex()
@@ -210,6 +214,14 @@ class MessagingEngine(
                 val up = phase == SessionManager.Phase.IN_SESSION
                 _online.value = up
                 if (up) {
+                    try {
+                        fileTransfers.onSessionStarted(manager)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        fileTransfers.onSessionStartFailed(error)
+                        Log.w(TAG, "secure LocalSend endpoint could not start", error)
+                    }
                     refreshPeerId()
                     // Fresh HELLO exchange on every session: forget this
                     // peer's old cursor until its HELLO re-advertises it.
@@ -219,6 +231,7 @@ class MessagingEngine(
                     drainOutbox()
                     sendLocalReactions(currentPeerId.value)
                 } else {
+                    fileTransfers.onSessionEnded()
                     currentPeerId.value = ""
                     _peerTyping.value = false
                     typingTimeoutJob?.cancel()
@@ -242,6 +255,7 @@ class MessagingEngine(
         attachJobs.forEach { it.cancel() }
         attachJobs.clear()
         manager?.messagingListener = null
+        fileTransfers.onSessionEnded()
         manager = null
         _online.value = false
         // Honor the livePeerId/livePeerName contract ("empty when offline"):
@@ -815,6 +829,7 @@ class MessagingEngine(
                 MessageType.ATTACHMENT_START -> onAttachmentStart(MessagingCodec.decodeAttachmentStart(plaintext), peerId)
                 MessageType.ATTACHMENT_CHUNK -> onAttachmentChunk(MessagingCodec.decodeAttachmentChunk(plaintext), peerId)
                 MessageType.ATTACHMENT_END -> onAttachmentEnd(MessagingCodec.decodeAttachmentEnd(plaintext), peerId)
+                MessageType.FILE_TRANSFER_ENDPOINT -> fileTransfers.onPeerEndpointFrame(plaintext)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {
