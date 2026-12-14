@@ -336,7 +336,6 @@ private fun HamSedaRoot(
                 MainBottomBar(
                     screen = screen,
                     unreadTotal = unreadTotal,
-                    dark = darkTheme,
                     onSelect = { screen = it },
                 )
             }
@@ -472,7 +471,6 @@ private fun HamSedaRoot(
 private fun MainBottomBar(
     screen: Screen,
     unreadTotal: Int,
-    dark: Boolean,
     onSelect: (Screen) -> Unit,
 ) {
     Surface(
