@@ -1,5 +1,13 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.hamseda.walkie.ui.theme.HamSedaColors
 package com.hamseda.walkie.ui.screens
 
 import android.Manifest
@@ -8,11 +16,8 @@ import android.os.Vibrator
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangementimport androidx.compose.foundation.backgroundimport androidx.compose.foundation.border
-
-
-import androidx.compose.foundation.layout.Columnimport androidx.compose.foundation.layout.Box
-
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,8 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShapeimport androidx.compose.foundation.shape.CircleShape
-
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
@@ -45,10 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignmentimport androidx.compose.ui.draw.clipimport androidx.compose.ui.graphics.Brushimport androidx.compose.ui.graphics.Color
-
-
-
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -61,8 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.session.FloorController
 import com.hamseda.walkie.session.SessionManager
-import com.hamseda.walkie.ui.components.ErrorBannerimport com.hamseda.walkie.ui.theme.HamSedaColors
-
+import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PttButton
 import com.hamseda.walkie.ui.components.responsiveContentPadding
@@ -250,8 +250,8 @@ fun HomeScreen(
 
 @Composable
 private fun HomeIntroCard() {
-    // A restrained teal gradient gives the home screen a clear visual anchor
-    // without bitmaps, shader effects, or continuous work on older devices.
+    // Restrained gradient and geometric accents: richer visual hierarchy
+    // without bitmaps, blur shaders, or continuous work on older devices.
     Box(
         modifier = Modifier
             .fillMaxWidth()

@@ -1,5 +1,9 @@
 package com.hamseda.walkie
 
+import androidx.compose.ui.draw.scale
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import com.hamseda.walkie.ui.components.SoftEnter
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,10 +12,7 @@ import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContentimport androidx.compose.ui.draw.scaleimport androidx.compose.animation.core.animateFloatAsStateimport androidx.compose.animation.core.tween
-
-
-
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -65,8 +66,7 @@ import com.hamseda.walkie.ui.screens.ProfileScreen
 import com.hamseda.walkie.ui.screens.SettingsScreen
 import com.hamseda.walkie.ui.theme.HamSedaTheme
 import com.hamseda.walkie.ui.theme.TelegramColors
-import com.hamseda.walkie.ui.screens.StartupPermissionGateimport com.hamseda.walkie.ui.components.SoftEnter
-
+import com.hamseda.walkie.ui.screens.StartupPermissionGate
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.toLocalizedDigits
 import kotlinx.coroutines.runBlocking

@@ -1,5 +1,6 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+import com.hamseda.walkie.ui.components.SoftEnter
 package com.hamseda.walkie.ui.screens
 
 import android.app.Activity
@@ -63,8 +64,7 @@ import com.hamseda.walkie.transport.TransportState
 import com.hamseda.walkie.transport.TransportType
 import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
-import com.hamseda.walkie.ui.components.PeerCardimport com.hamseda.walkie.ui.components.SoftEnter
-
+import com.hamseda.walkie.ui.components.PeerCard
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.DiscoveryViewModel
 import com.hamseda.walkie.ui.vm.VmDeps

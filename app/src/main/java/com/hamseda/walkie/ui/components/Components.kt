@@ -1,14 +1,15 @@
 package com.hamseda.walkie.ui.components
 
-import androidx.compose.animation.core.animateFloatimport androidx.compose.animation.core.infiniteRepeatableimport androidx.compose.animation.core.rememberInfiniteTransitionimport androidx.compose.animation.core.tween
-
-
-AsStateimport androidx.compose.animation.animateColorAsStateimport androidx.compose.animation.animateContentSizeimport androidx.compose.animation.core.animateDpAsStateimport androidx.compose.animation.core.FastOutSlowInEasingimport androidx.compose.animation.core.RepeatMode
-
-
-
-
-
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
