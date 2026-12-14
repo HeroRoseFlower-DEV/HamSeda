@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -25,18 +26,18 @@ fun SoftEnter(
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
-    val entrance = tween<Float>(
-        durationMillis = 220,
-        delayMillis = delayMillis,
-        easing = androidx.compose.animation.core.FastOutSlowInEasing,
-    )
+    val entrance = tween<Float>(durationMillis = 300, delayMillis = delayMillis)
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
         enter = fadeIn(animationSpec = entrance) +
             slideInVertically(
-                animationSpec = tween(durationMillis = 220, delayMillis = delayMillis, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 300, delayMillis = delayMillis),
                 initialOffsetY = { fullHeight -> fullHeight / 12 },
+            ) +
+            scaleIn(
+                initialScale = 0.97f,
+                animationSpec = entrance,
             ),
     ) {
         content()

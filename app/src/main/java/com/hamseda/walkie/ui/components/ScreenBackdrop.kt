@@ -46,8 +46,9 @@ fun ScreenBackdrop(
         Canvas(Modifier.fillMaxSize()) {
             drawRect(brush = backgroundBrush)
 
-            val outerCenterX = if (isRtl) 210.dp.toPx() else size.width + 84.dp.toPx()
-            val innerCenterX = if (isRtl) 135.dp.toPx() else size.width + 47.dp.toPx()
+            // Match the original Box align + offset geometry in both RTL and LTR.
+            val outerCenterX = if (isRtl) 42.dp.toPx() else size.width - 42.dp.toPx()
+            val innerCenterX = if (isRtl) 41.dp.toPx() else size.width - 41.dp.toPx()
             val lowerCenterX = if (isRtl) size.width - 17.dp.toPx() else 17.dp.toPx()
 
             drawCircle(
@@ -65,7 +66,7 @@ fun ScreenBackdrop(
             drawCircle(
                 color = lowerAccent,
                 radius = 109.dp.toPx(),
-                center = Offset(lowerCenterX, size.height + 191.dp.toPx()),
+                center = Offset(lowerCenterX, size.height - 27.dp.toPx()),
             )
         }
         content()
