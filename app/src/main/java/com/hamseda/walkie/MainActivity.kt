@@ -547,7 +547,7 @@ private fun BottomDockItem(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = badge.coerceAtMost(99).toLocalizedDigits(
+                        text = badge.coerceAtMost(99).toString().toLocalizedDigits(
                             androidx.compose.ui.text.intl.Locale.current.platformLocale,
                         ),
                         color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
