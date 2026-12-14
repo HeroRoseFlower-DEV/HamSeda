@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import android.content.ComponentName
+import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
@@ -41,6 +42,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -48,6 +50,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
@@ -61,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -168,6 +172,12 @@ class MainActivity : ComponentActivity() {
         openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
         if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
         enableEdgeToEdge()
+        // We draw the navigation-bar protection ourselves in MainBottomBar.
+        // Disabling Android's extra contrast scrim avoids a second translucent
+        // layer over the Samsung three-button navigation area (API 29+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         bindService(
             Intent(this, VoiceService::class.java),
             connection,
@@ -183,6 +193,14 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.foundation.isSystemInDarkTheme()
             }
             HamSedaTheme(darkTheme = darkTheme) {
+                // Keep system-button contrast in sync with the app's selected
+                // theme, not only the device's system theme.
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !darkTheme
+                        isAppearanceLightNavigationBars = !darkTheme
+                    }
+                }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -366,22 +384,16 @@ private fun HamSedaRoot(
                     val goingBack = isBackNavigation(initialState, targetState)
                     val forwardSign = if (isRtl) -1 else 1
                     val enterSign = if (goingBack) -forwardSign else forwardSign
+                    // Keep the visual direction cue but avoid scaling/compositing
+                    // the full screen on every route change.
                     val enter = slideInHorizontally(
-                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                    ) { width -> width * enterSign / 3 } +
-                        fadeIn(animationSpec = tween(durationMillis = 220)) +
-                        scaleIn(
-                            initialScale = 0.965f,
-                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                        )
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                    ) { width -> width * enterSign / 4 } +
+                        fadeIn(animationSpec = tween(durationMillis = 180))
                     val exit = slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                    ) { width -> -width * enterSign / 7 } +
-                        fadeOut(animationSpec = tween(durationMillis = 170)) +
-                        scaleOut(
-                            targetScale = 0.985f,
-                            animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
-                        )
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                    ) { width -> -width * enterSign / 8 } +
+                        fadeOut(animationSpec = tween(durationMillis = 150))
                     enter togetherWith exit
                 },
                 label = "hamseda-route-transition",
@@ -473,32 +485,44 @@ private fun MainBottomBar(
     unreadTotal: Int,
     onSelect: (Screen) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-        shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 7.dp,
-        shadowElevation = 3.dp,
+    // The full-width background deliberately extends behind the transparent
+    // system navigation bar. navigationBarsPadding reserves that real inset
+    // before positioning the floating dock, for both 3-button and gesture mode.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 5.dp,
+            shadowElevation = 2.dp,
         ) {
-            BottomDockItem(
-                selected = screen == Screen.HOME, icon = Icons.Filled.Mic,
-                label = stringResource(R.string.tab_walkie),
-                onClick = { onSelect(Screen.HOME) }, modifier = Modifier.weight(1f),
-            )
-            BottomDockItem(
-                selected = screen == Screen.MESSAGES, icon = Icons.AutoMirrored.Filled.Chat,
-                label = stringResource(R.string.tab_messages), badge = unreadTotal,
-                onClick = { onSelect(Screen.MESSAGES) }, modifier = Modifier.weight(1f),
-            )
-            BottomDockItem(
-                selected = screen == Screen.FILES, icon = Icons.Filled.FolderOpen,
-                label = stringResource(R.string.tab_files),
-                onClick = { onSelect(Screen.FILES) }, modifier = Modifier.weight(1f),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BottomDockItem(
+                    selected = screen == Screen.HOME, icon = Icons.Filled.Mic,
+                    label = stringResource(R.string.tab_walkie),
+                    onClick = { onSelect(Screen.HOME) }, modifier = Modifier.weight(1f),
+                )
+                BottomDockItem(
+                    selected = screen == Screen.MESSAGES, icon = Icons.AutoMirrored.Filled.Chat,
+                    label = stringResource(R.string.tab_messages), badge = unreadTotal,
+                    onClick = { onSelect(Screen.MESSAGES) }, modifier = Modifier.weight(1f),
+                )
+                BottomDockItem(
+                    selected = screen == Screen.FILES, icon = Icons.Filled.FolderOpen,
+                    label = stringResource(R.string.tab_files),
+                    onClick = { onSelect(Screen.FILES) }, modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
