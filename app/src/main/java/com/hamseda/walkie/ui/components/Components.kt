@@ -1,5 +1,9 @@
 package com.hamseda.walkie.ui.components
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
@@ -347,30 +351,34 @@ fun VoiceLevelBars(
     barCount: Int = 24,
     maxBarHeight: Dp = 44.dp,
 ) {
-    Row(
-        modifier = modifier.height(maxBarHeight),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // Smooth only the visual meter, not the audio pipeline. One animated
+    // value drives one Canvas instead of 24 independent layout nodes.
+    val safeLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+    val smoothLevel by animateFloatAsState(
+        targetValue = safeLevel,
+        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
+        label = "voice-meter-level",
+    )
+    val count = barCount.coerceIn(1, 40)
+    val activeColor = if (transmitting) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.outline
+    Canvas(
+        modifier = modifier.width((count * 5 + (count - 1) * 4).dp).height(maxBarHeight),
     ) {
-        for (i in 0 until barCount) {
-            // Deterministic pseudo-variation per bar so the meter looks alive
-            // while still being driven by the real measured level.
-            val variation = 0.55f + 0.45f * ((i * 37 % 11) / 10f)
-            val safeLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
-            val h = if (transmitting) {
-                (0.12f + safeLevel * variation).coerceIn(0.08f, 1f)
-            } else {
-                0.08f
-            }
-            Box(
-                modifier = Modifier
-                    .width(5.dp)
-                    .height(maxBarHeight * h)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(
-                        if (transmitting) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline,
-                    ),
+        val barWidth = 5.dp.toPx()
+        val gap = 4.dp.toPx()
+        val totalWidth = count * barWidth + (count - 1) * gap
+        val startX = (size.width - totalWidth).coerceAtLeast(0f) / 2f
+        for (index in 0 until count) {
+            val variation = 0.52f + 0.48f * ((index * 37 % 11) / 10f)
+            val fraction = if (transmitting) (0.10f + smoothLevel * variation).coerceIn(0.08f, 1f) else 0.08f
+            val heightPx = (size.height * fraction).coerceAtLeast(2.dp.toPx())
+            val x = startX + index * (barWidth + gap)
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(x, (size.height - heightPx) / 2f),
+                size = Size(barWidth, heightPx),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
             )
         }
     }

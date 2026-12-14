@@ -1,5 +1,6 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+import com.hamseda.walkie.ui.components.ScreenBackdrop
 package com.hamseda.walkie.ui.screens
 
 import androidx.compose.foundation.background
@@ -80,6 +81,7 @@ fun HomeScreen(
     onOpenDiscovery: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    screenActive: Boolean = true,
     vm: HomeViewModel = viewModel(factory = VmFactory(deps)),
 ) {
     val phase by vm.phase.collectAsStateWithLifecycle()
@@ -109,6 +111,12 @@ fun HomeScreen(
     // finger down and no future release event — the mic must never be open
     // outside a live press.
     var pttHeld by remember { mutableStateOf(false) }
+    LaunchedEffect(screenActive) {
+        if (!screenActive) {
+            pttHeld = false
+            vm.setPtt(false)
+        }
+    }
     // Backstop for the PTT latch (round-7 M7): PttButton already releases
     // in a finally, but if this whole screen is disposed mid-press the
     // press may be gone before that runs — never leave the microphone
@@ -134,6 +142,7 @@ fun HomeScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = Color.Transparent,
         topBar = {
             HamSedaTopBar(
                 title = stringResource(R.string.app_name),
@@ -145,6 +154,7 @@ fun HomeScreen(
             )
         },
     ) { padding ->
+        ScreenBackdrop(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -210,7 +220,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(20.dp))
                 PttButton(
                     transmitting = transmitting,
-                    enabled = true,
+                    enabled = screenActive,
                     level = level,
                     onPressDown = {
                         pttHeld = true
@@ -244,6 +254,7 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(24.dp))
+        }
         }
     }
 }
