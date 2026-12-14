@@ -1,7 +1,8 @@
 package com.hamseda.walkie
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -9,7 +10,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.using
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.scale
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import com.hamseda.walkie.ui.components.SoftEnter
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -383,7 +382,7 @@ private fun HamSedaRoot(
                             targetScale = 0.985f,
                             animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
                         )
-                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                    enter togetherWith exit
                 },
                 label = "hamseda-route-transition",
             ) { targetScreen ->
@@ -465,6 +464,7 @@ private fun HamSedaRoot(
             }
         }
     }
+}
 }
 
 @Composable
