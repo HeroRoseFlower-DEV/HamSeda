@@ -8,7 +8,10 @@ import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
+import androidx.activity.compose.setContentimport androidx.compose.ui.draw.scaleimport androidx.compose.animation.core.animateFloatAsStateimport androidx.compose.animation.core.tween
+
+
+
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -62,7 +65,8 @@ import com.hamseda.walkie.ui.screens.ProfileScreen
 import com.hamseda.walkie.ui.screens.SettingsScreen
 import com.hamseda.walkie.ui.theme.HamSedaTheme
 import com.hamseda.walkie.ui.theme.TelegramColors
-import com.hamseda.walkie.ui.screens.StartupPermissionGate
+import com.hamseda.walkie.ui.screens.StartupPermissionGateimport com.hamseda.walkie.ui.components.SoftEnter
+
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.toLocalizedDigits
 import kotlinx.coroutines.runBlocking
@@ -332,7 +336,9 @@ private fun HamSedaRoot(
                 .padding(appliedPadding)
                 .consumeWindowInsets(appliedPadding),
         ) {
-            when (screen) {
+            key(screen) {
+                SoftEnter {
+                    when (screen) {
                 Screen.LOADING -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -404,6 +410,8 @@ private fun HamSedaRoot(
                         LaunchedEffect(Unit) { screen = Screen.MESSAGES }
                     }
                 }
+                    }
+                }
             }
         }
     }
@@ -416,6 +424,21 @@ private fun MainBottomBar(
     dark: Boolean,
     onSelect: (Screen) -> Unit,
 ) {
+    val homeScale by animateFloatAsState(
+        targetValue = if (screen == Screen.HOME) 1.10f else 1f,
+        animationSpec = tween(durationMillis = 160),
+        label = "nav-home-scale",
+    )
+    val messagesScale by animateFloatAsState(
+        targetValue = if (screen == Screen.MESSAGES) 1.10f else 1f,
+        animationSpec = tween(durationMillis = 160),
+        label = "nav-messages-scale",
+    )
+    val filesScale by animateFloatAsState(
+        targetValue = if (screen == Screen.FILES) 1.10f else 1f,
+        animationSpec = tween(durationMillis = 160),
+        label = "nav-files-scale",
+    )
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -425,7 +448,11 @@ private fun MainBottomBar(
             selected = screen == Screen.HOME,
             onClick = { onSelect(Screen.HOME) },
             icon = {
-                Icon(Icons.Filled.Mic, contentDescription = null)
+                Icon(
+                    Icons.Filled.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.scale(homeScale),
+                )
             },
             label = { Text(stringResource(R.string.tab_walkie)) },
         )
@@ -449,7 +476,11 @@ private fun MainBottomBar(
                         }
                     },
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
+                    Icon(
+                        Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = null,
+                        modifier = Modifier.scale(messagesScale),
+                    )
                 }
             },
             label = { Text(stringResource(R.string.tab_messages)) },
@@ -458,7 +489,11 @@ private fun MainBottomBar(
             selected = screen == Screen.FILES,
             onClick = { onSelect(Screen.FILES) },
             icon = {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null)
+                Icon(
+                    Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.scale(filesScale),
+                )
             },
             label = { Text(stringResource(R.string.tab_files)) },
         )

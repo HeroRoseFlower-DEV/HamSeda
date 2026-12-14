@@ -1,6 +1,14 @@
 package com.hamseda.walkie.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloatimport androidx.compose.animation.core.infiniteRepeatableimport androidx.compose.animation.core.rememberInfiniteTransitionimport androidx.compose.animation.core.tween
+
+
+AsStateimport androidx.compose.animation.animateColorAsStateimport androidx.compose.animation.animateContentSizeimport androidx.compose.animation.core.animateDpAsStateimport androidx.compose.animation.core.FastOutSlowInEasingimport androidx.compose.animation.core.RepeatMode
+
+
+
+
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -102,11 +110,9 @@ fun StatusHeader(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .background(color),
+            ConnectionStatusDot(
+                color = color,
+                active = phase == SessionManager.Phase.IN_SESSION,
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -201,11 +207,23 @@ fun PttButton(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val safeLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
     val scale by animateFloatAsState(
-        targetValue = if (transmitting) 1.08f else 1f,
+        targetValue = if (transmitting) 1.045f else 1f,
+        animationSpec = tween(durationMillis = 180),
         label = "ptt-scale",
     )
-    val glowAlpha = if (transmitting) 0.25f + 0.35f * level else 0f
+    val buttonColor by animateColorAsState(
+        targetValue = if (transmitting) HamSedaColors.WarmAlert else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(durationMillis = 180),
+        label = "ptt-color",
+    )
+    val buttonElevation by animateDpAsState(
+        targetValue = if (transmitting) 12.dp else 6.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "ptt-elevation",
+    )
+    val glowAlpha = if (transmitting) 0.22f + 0.34f * safeLevel else 0f
     // L2: localized accessibility labels, not hardcoded English. Hoisted
     // out of the semantics block (not a @Composable context).
     val cdTransmitting = stringResource(R.string.ptt_transmitting)
@@ -216,13 +234,40 @@ fun PttButton(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
-        // Real-time transmit glow driven by the measured voice level.
+        // The pulse exists only while transmitting: no idle animation loop,
+        // no blur, and only two lightweight, hardware-friendly circle layers.
+        if (transmitting) {
+            val pulseTransition = rememberInfiniteTransition(label = "ptt-pulse")
+            val pulse by pulseTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 980, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "ptt-pulse-progress",
+            )
+            Box(
+                modifier = Modifier
+                    .size(218.dp)
+                    .scale(0.92f + 0.16f * pulse)
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f * (1f - pulse)),
+                        CircleShape,
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .size(190.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.075f), CircleShape),
+            )
+        }
+        // Real-time transmit glow driven by a sanitized microphone level.
         Box(
             modifier = Modifier
                 .size(196.dp)
                 .scale(scale)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = glowAlpha)),
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = glowAlpha), CircleShape),
         )
         Surface(
             modifier = Modifier
@@ -263,9 +308,8 @@ fun PttButton(
                     )
                 },
             shape = CircleShape,
-            color = if (transmitting) HamSedaColors.WarmAlert
-            else MaterialTheme.colorScheme.primary,
-            shadowElevation = if (transmitting) 12.dp else 6.dp,
+            color = buttonColor,
+            shadowElevation = buttonElevation,
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -311,8 +355,9 @@ fun VoiceLevelBars(
             // Deterministic pseudo-variation per bar so the meter looks alive
             // while still being driven by the real measured level.
             val variation = 0.55f + 0.45f * ((i * 37 % 11) / 10f)
+            val safeLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
             val h = if (transmitting) {
-                (0.12f + level * variation).coerceIn(0.08f, 1f)
+                (0.12f + safeLevel * variation).coerceIn(0.08f, 1f)
             } else {
                 0.08f
             }
@@ -340,6 +385,7 @@ fun PeerCard(
 ) {
     Card(
         modifier = modifier
+            .animateContentSize(animationSpec = tween(durationMillis = 180))
             .fillMaxWidth()
             .clickable(
                 enabled = !connecting,
@@ -463,6 +509,47 @@ fun StatusLine(
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onBackground,
             fontSize = 15.sp,
+        )
+    }
+}
+
+@Composable
+private fun ConnectionStatusDot(
+    color: Color,
+    active: Boolean,
+) {
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "connection-status")
+        val pulse by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_250, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "connection-status-pulse",
+        )
+        Box(
+            modifier = Modifier.size(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .scale(0.88f + pulse * 0.22f)
+                    .background(color.copy(alpha = 0.18f * (1f - pulse)), CircleShape),
+            )
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .background(color, CircleShape),
+            )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(color, CircleShape),
         )
     }
 }

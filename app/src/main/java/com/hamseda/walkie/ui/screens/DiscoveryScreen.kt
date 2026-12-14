@@ -63,7 +63,8 @@ import com.hamseda.walkie.transport.TransportState
 import com.hamseda.walkie.transport.TransportType
 import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
-import com.hamseda.walkie.ui.components.PeerCard
+import com.hamseda.walkie.ui.components.PeerCardimport com.hamseda.walkie.ui.components.SoftEnter
+
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.DiscoveryViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
@@ -301,11 +302,13 @@ fun DiscoveryScreen(
                 Spacer(Modifier.height(6.dp))
             }
             item {
-                ModeSelector(
-                    preference = preference,
-                    onSelect = vm::setPreference,
-                    enabled = phase == SessionManager.Phase.IDLE,
-                )
+                SoftEnter(delayMillis = 35) {
+                    ModeSelector(
+                        preference = preference,
+                        onSelect = vm::setPreference,
+                        enabled = phase == SessionManager.Phase.IDLE,
+                    )
+                }
             }
             if (phase != SessionManager.Phase.IDLE) {
                 item {
@@ -326,11 +329,13 @@ fun DiscoveryScreen(
                 }
             }
             item {
-                AvailabilityCard(
-                    availability = availability,
-                    activeType = activeType,
-                    onRetry = { vm.refreshAvailability() },
-                )
+                SoftEnter(delayMillis = 75) {
+                    AvailabilityCard(
+                        availability = availability,
+                        activeType = activeType,
+                        onRetry = { vm.refreshAvailability() },
+                    )
+                }
             }
             // Bluetooth classic discovery only finds *discoverable* phones,
             // and connecting needs the peer to be *listening* too. The card
@@ -381,25 +386,29 @@ fun DiscoveryScreen(
                 transportState == TransportState.IDLE
             // ---- Mode A: wait for the peer to connect to this phone ----
             item {
-                WaitCard(
-                    activeType = activeType,
-                    active = phase != SessionManager.Phase.IDLE || starting,
-                    waiting = isWaitingRole,
-                    onStartWaiting = { doListen() },
-                    onStopWaiting = { vm.cancelSession() },
-                )
+                SoftEnter(delayMillis = 115) {
+                    WaitCard(
+                        activeType = activeType,
+                        active = phase != SessionManager.Phase.IDLE || starting,
+                        waiting = isWaitingRole,
+                        onStartWaiting = { doListen() },
+                        onStopWaiting = { vm.cancelSession() },
+                    )
+                }
             }
             // ---- Mode B: scan and connect to a peer ----
             if (phase == SessionManager.Phase.IDLE || !isWaitingRole) {
                 item {
-                    ScanCard(
-                        scanning = transportState == TransportState.DISCOVERING,
-                        connecting = (phase != SessionManager.Phase.IDLE || starting) &&
-                            transportState != TransportState.DISCOVERING,
-                        activeType = activeType,
-                        onScanToggle = { if (transportState == TransportState.DISCOVERING) vm.stopScan() else doScan() },
-                        onCancelConnect = { vm.cancelSession() },
-                    )
+                    SoftEnter(delayMillis = 145) {
+                        ScanCard(
+                            scanning = transportState == TransportState.DISCOVERING,
+                            connecting = (phase != SessionManager.Phase.IDLE || starting) &&
+                                transportState != TransportState.DISCOVERING,
+                            activeType = activeType,
+                            onScanToggle = { if (transportState == TransportState.DISCOVERING) vm.stopScan() else doScan() },
+                            onCancelConnect = { vm.cancelSession() },
+                        )
+                    }
                 }
             }
             transportError?.let { e ->
