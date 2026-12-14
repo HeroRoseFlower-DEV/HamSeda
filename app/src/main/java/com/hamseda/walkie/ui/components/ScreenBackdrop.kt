@@ -1,23 +1,26 @@
 package com.hamseda.walkie.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared visual canvas for the non-chat screens. A soft gradient and static
- * vector details create depth without bitmaps, blur, or idle animation loops.
+ * One cached canvas for the shared screen background.
+ *
+ * The warm gradient and the three decorative shapes are drawn in a single
+ * node, avoiding separate full-screen Box/border layout nodes on every page.
+ * It remains static: there are no bitmaps, blur passes, or idle animation loops.
  */
 @Composable
 fun ScreenBackdrop(
@@ -25,37 +28,46 @@ fun ScreenBackdrop(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val background = scheme.background
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(background, scheme.primary.copy(alpha = 0.035f), background),
-                ),
+    val backgroundBrush = remember(scheme.background, scheme.primary) {
+        Brush.verticalGradient(
+            colors = listOf(
+                scheme.background,
+                scheme.primary.copy(alpha = 0.035f),
+                scheme.background,
             ),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 84.dp, y = (-86).dp)
-                .size(252.dp)
-                .border(1.dp, scheme.primary.copy(alpha = 0.10f), CircleShape),
         )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 47.dp, y = (-47).dp)
-                .size(176.dp)
-                .border(1.dp, scheme.primary.copy(alpha = 0.075f), CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = (-92).dp, y = 82.dp)
-                .size(218.dp)
-                .background(scheme.secondary.copy(alpha = 0.035f), CircleShape),
-        )
+    }
+    val outerRing = scheme.primary.copy(alpha = 0.10f)
+    val innerRing = scheme.primary.copy(alpha = 0.075f)
+    val lowerAccent = scheme.secondary.copy(alpha = 0.035f)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(brush = backgroundBrush)
+
+            val outerCenterX = if (isRtl) 210.dp.toPx() else size.width + 84.dp.toPx()
+            val innerCenterX = if (isRtl) 135.dp.toPx() else size.width + 47.dp.toPx()
+            val lowerCenterX = if (isRtl) size.width - 17.dp.toPx() else 17.dp.toPx()
+
+            drawCircle(
+                color = outerRing,
+                radius = 126.dp.toPx(),
+                center = Offset(outerCenterX, 40.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            drawCircle(
+                color = innerRing,
+                radius = 88.dp.toPx(),
+                center = Offset(innerCenterX, 41.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            drawCircle(
+                color = lowerAccent,
+                radius = 109.dp.toPx(),
+                center = Offset(lowerCenterX, size.height + 191.dp.toPx()),
+            )
+        }
         content()
     }
 }

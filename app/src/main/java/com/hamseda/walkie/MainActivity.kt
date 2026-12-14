@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -48,6 +46,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
@@ -367,21 +366,13 @@ private fun HamSedaRoot(
                     val forwardSign = if (isRtl) -1 else 1
                     val enterSign = if (goingBack) -forwardSign else forwardSign
                     val enter = slideInHorizontally(
-                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                    ) { width -> width * enterSign / 3 } +
-                        fadeIn(animationSpec = tween(durationMillis = 220)) +
-                        scaleIn(
-                            initialScale = 0.965f,
-                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                        )
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                    ) { width -> width * enterSign / 4 } +
+                        fadeIn(animationSpec = tween(durationMillis = 180))
                     val exit = slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                    ) { width -> -width * enterSign / 7 } +
-                        fadeOut(animationSpec = tween(durationMillis = 170)) +
-                        scaleOut(
-                            targetScale = 0.985f,
-                            animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
-                        )
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                    ) { width -> -width * enterSign / 8 } +
+                        fadeOut(animationSpec = tween(durationMillis = 150))
                     enter togetherWith exit
                 },
                 label = "hamseda-route-transition",
@@ -474,11 +465,16 @@ private fun MainBottomBar(
     onSelect: (Screen) -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+        // The custom dock must handle system navigation insets itself:
+        // unlike Material NavigationBar it does not add this padding for us.
+        // Scaffold includes this inset in the measured bottom-bar height.
+        modifier = Modifier.fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 7.dp,
-        shadowElevation = 3.dp,
+        tonalElevation = 4.dp,
+        shadowElevation = 1.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 6.dp),
