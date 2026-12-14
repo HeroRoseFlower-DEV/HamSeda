@@ -1,8 +1,8 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
-import com.hamseda.walkie.ui.components.SoftEnter
 package com.hamseda.walkie.ui.screens
 
+import com.hamseda.walkie.ui.components.SoftEnter
 import android.app.Activity
 import android.content.Intent
 import android.provider.Settings

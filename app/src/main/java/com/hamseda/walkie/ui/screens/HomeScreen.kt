@@ -1,5 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+package com.hamseda.walkie.ui.screens
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -8,8 +10,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.hamseda.walkie.ui.theme.HamSedaColors
-package com.hamseda.walkie.ui.screens
-
 import android.Manifest
 import android.os.VibrationEffect
 import android.os.Vibrator
