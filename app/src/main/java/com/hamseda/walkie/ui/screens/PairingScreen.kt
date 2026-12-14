@@ -1,8 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+package com.hamseda.walkie.ui.screens
+
 import androidx.compose.ui.graphics.Color
 import com.hamseda.walkie.ui.components.ScreenBackdrop
-package com.hamseda.walkie.ui.screens
 
 import android.app.Activity
 import android.content.Context
