@@ -1,5 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+import androidx.compose.ui.graphics.Color
+import com.hamseda.walkie.ui.components.ScreenBackdrop
 package com.hamseda.walkie.ui.screens
 
 import android.app.Activity
@@ -89,10 +91,12 @@ fun PairingScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = Color.Transparent,
         topBar = {
             HamSedaTopBar(title = stringResource(R.string.pairing_title))
         },
     ) { padding ->
+        ScreenBackdrop(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -248,6 +252,7 @@ fun PairingScreen(
                 Text(stringResource(R.string.pairing_cancel))
             }
             Spacer(Modifier.height(20.dp))
+        }
         }
     }
 }

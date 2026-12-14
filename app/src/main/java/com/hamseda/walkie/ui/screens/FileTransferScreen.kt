@@ -1,5 +1,7 @@
 package com.hamseda.walkie.ui.screens
 
+import androidx.compose.ui.graphics.Color
+import com.hamseda.walkie.ui.components.ScreenBackdrop
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -161,10 +163,12 @@ fun FileTransferScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = Color.Transparent,
         topBar = {
             HamSedaTopBar(title = stringResource(R.string.file_transfer_title))
         },
     ) { padding ->
+        ScreenBackdrop(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -271,6 +275,7 @@ fun FileTransferScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
         }
     }
 }

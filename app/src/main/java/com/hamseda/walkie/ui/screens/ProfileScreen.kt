@@ -1,5 +1,6 @@
 package com.hamseda.walkie.ui.screens
 
+import com.hamseda.walkie.ui.components.ScreenBackdrop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -171,8 +172,9 @@ fun ProfileScreen(
                 }
             }
         },
-        containerColor = if (dark) TelegramColors.ChatBackgroundDark else Color.White,
+        containerColor = Color.Transparent,
     ) { padding ->
+        ScreenBackdrop(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -347,6 +349,7 @@ fun ProfileScreen(
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
+        }
         }
     }
 }

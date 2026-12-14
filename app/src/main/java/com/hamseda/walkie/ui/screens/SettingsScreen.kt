@@ -1,5 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
+import androidx.compose.ui.graphics.Color
+import com.hamseda.walkie.ui.components.ScreenBackdrop
 package com.hamseda.walkie.ui.screens
 
 import android.content.Intent
@@ -114,10 +116,12 @@ fun SettingsScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = Color.Transparent,
         topBar = {
             HamSedaTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
         },
     ) { padding ->
+        ScreenBackdrop(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -378,6 +382,7 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
         }
     }
 }
