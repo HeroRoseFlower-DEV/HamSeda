@@ -1,6 +1,12 @@
 package com.hamseda.walkie
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.size
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -9,25 +15,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.scale
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import android.content.ComponentName
 import android.os.Build
@@ -48,7 +38,6 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
@@ -483,117 +472,69 @@ private fun MainBottomBar(
     unreadTotal: Int,
     onSelect: (Screen) -> Unit,
 ) {
-    // The full-width background deliberately extends behind the transparent
-    // system navigation bar. navigationBarsPadding reserves that real inset
-    // before positioning the floating dock, for both 3-button and gesture mode.
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+    // Material 3 NavigationBar owns the system navigation inset. Its surface
+    // fills the full width while the items remain above Samsung's 3-button
+    // and gesture navigation areas.
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        windowInsets = WindowInsets.navigationBars,
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 5.dp,
-            shadowElevation = 2.dp,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BottomDockItem(
-                    selected = screen == Screen.HOME, icon = Icons.Filled.Mic,
-                    label = stringResource(R.string.tab_walkie),
-                    onClick = { onSelect(Screen.HOME) }, modifier = Modifier.weight(1f),
+        NavigationBarItem(
+            selected = screen == Screen.HOME,
+            onClick = { onSelect(Screen.HOME) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = stringResource(R.string.tab_walkie),
                 )
-                BottomDockItem(
-                    selected = screen == Screen.MESSAGES, icon = Icons.AutoMirrored.Filled.Chat,
-                    label = stringResource(R.string.tab_messages), badge = unreadTotal,
-                    onClick = { onSelect(Screen.MESSAGES) }, modifier = Modifier.weight(1f),
-                )
-                BottomDockItem(
-                    selected = screen == Screen.FILES, icon = Icons.Filled.FolderOpen,
-                    label = stringResource(R.string.tab_files),
-                    onClick = { onSelect(Screen.FILES) }, modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomDockItem(
-    selected: Boolean,
-    icon: ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
-    badge: Int = 0,
-    onClick: () -> Unit,
-) {
-    val capsuleColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "dock-capsule",
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(durationMillis = 180),
-        label = "dock-icon-tint",
-    )
-    val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.12f else 1f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "dock-icon-scale",
-    )
-    Column(
-        modifier = modifier.clip(RoundedCornerShape(19.dp)).clickable(onClick = onClick)
-            .padding(vertical = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier.width(58.dp).height(34.dp)
-                .clip(RoundedCornerShape(14.dp)).background(capsuleColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = label, tint = iconTint, modifier = Modifier.scale(iconScale))
-            if (badge > 0) {
-                Box(
-                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-3).dp)
-                        .size(17.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = badge.coerceAtMost(99).toString().toLocalizedDigits(
-                            androidx.compose.ui.text.intl.Locale.current.platformLocale,
-                        ),
-                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+            },
+            label = { Text(stringResource(R.string.tab_walkie)) },
+            alwaysShowLabel = true,
+        )
+        NavigationBarItem(
+            selected = screen == Screen.MESSAGES,
+            onClick = { onSelect(Screen.MESSAGES) },
+            icon = {
+                if (unreadTotal > 0) {
+                    BadgedBox(
+                        badge = {
+                            Badge {
+                                Text(
+                                    text = unreadTotal.coerceAtMost(99).toString().toLocalizedDigits(
+                                        androidx.compose.ui.text.intl.Locale.current.platformLocale,
+                                    ),
+                                )
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = stringResource(R.string.tab_messages),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = stringResource(R.string.tab_messages),
                     )
                 }
-            }
-        }
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            },
+            label = { Text(stringResource(R.string.tab_messages)) },
+            alwaysShowLabel = true,
         )
-        androidx.compose.animation.AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(tween(160)) + androidx.compose.animation.expandHorizontally(tween(160)),
-            exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally(tween(110)),
-        ) {
-            Box(
-                modifier = Modifier.padding(top = 3.dp).width(16.dp).height(2.dp)
-                    .clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-            )
-        }
+        NavigationBarItem(
+            selected = screen == Screen.FILES,
+            onClick = { onSelect(Screen.FILES) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = stringResource(R.string.tab_files),
+                )
+            },
+            label = { Text(stringResource(R.string.tab_files)) },
+            alwaysShowLabel = true,
+        )
     }
 }
 
