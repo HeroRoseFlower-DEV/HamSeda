@@ -22,15 +22,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +83,22 @@ fun MessagesScreen(
     val livePeerId by vm.livePeerId.collectAsStateWithLifecycle()
     val livePeerName by vm.livePeerName.collectAsStateWithLifecycle()
     val knownPeerIds = remember(conversations) { conversations.map { it.peerId }.toSet() }
-    val showNewChat = online && livePeerId.isNotEmpty() && livePeerId !in knownPeerIds
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val filteredConversations = remember(conversations, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) conversations else conversations.filter { conversation ->
+            conversation.peerName.contains(query, ignoreCase = true) ||
+                conversation.peerId.contains(query, ignoreCase = true) ||
+                conversation.lastBody.contains(query, ignoreCase = true)
+        }
+    }
+    val canShowLivePeer = online && livePeerId.isNotEmpty() && livePeerId !in knownPeerIds
+    val showNewChat = canShowLivePeer && (
+        searchQuery.isBlank() ||
+            livePeerName.contains(searchQuery.trim(), ignoreCase = true) ||
+            livePeerId.contains(searchQuery.trim(), ignoreCase = true)
+        )
     // Resolved theme passed from MainActivity (honors the user's ThemeMode
     // override) — not isSystemInDarkTheme().
     val headerBg = if (dark) TelegramColors.InputBarDark else Color.White
@@ -84,21 +107,64 @@ fun MessagesScreen(
     Scaffold(
         topBar = {
             Surface(color = headerBg, shadowElevation = 2.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.msg_title),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (dark) TelegramColors.HeaderTitleDark
-                        else TelegramColors.HeaderTitleLight,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TelegramOnlineDot(online = online, dark = dark)
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text(stringResource(R.string.msg_search_hint)) },
+                            shape = CircleShape,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = headerBg,
+                                unfocusedContainerColor = headerBg,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                        )
+                        IconButton(
+                            onClick = {
+                                searchOpen = false
+                                searchQuery = ""
+                            },
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.msg_action_clear_search),
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.msg_title),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (dark) TelegramColors.HeaderTitleDark
+                            else TelegramColors.HeaderTitleLight,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { searchOpen = true }) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.msg_search),
+                                tint = if (dark) TelegramColors.HeaderTitleDark
+                                else TelegramColors.HeaderTitleLight,
+                            )
+                        }
+                        TelegramOnlineDot(online = online, dark = dark)
+                    }
                 }
             }
         },
@@ -129,7 +195,16 @@ fun MessagesScreen(
                     dark = dark,
                 )
             }
-            if (conversations.isEmpty() && !showNewChat) {
+            if (searchQuery.isNotBlank() && filteredConversations.isEmpty() && !showNewChat) {
+                TelegramEmptySearch(
+                    dark = dark,
+                    onClear = {
+                        searchQuery = ""
+                        searchOpen = false
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            } else if (filteredConversations.isEmpty() && !showNewChat) {
                 TelegramEmptyConversations(
                     dark = dark,
                     modifier = Modifier.weight(1f),
@@ -141,7 +216,7 @@ fun MessagesScreen(
                         .fillMaxWidth(),
                 ) {
                     items(
-                        conversations,
+                        filteredConversations,
                         key = { it.peerId },
                         contentType = { "conversation" },
                     ) { conv ->
@@ -257,6 +332,35 @@ private fun TelegramEmptyConversations(
                 color = if (dark) TelegramColors.DialogMessageDark
                 else TelegramColors.DialogMessageLight,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelegramEmptySearch(
+    dark: Boolean,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = stringResource(R.string.msg_search_no_results),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (dark) TelegramColors.DialogMessageDark
+                else TelegramColors.DialogMessageLight,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.msg_action_clear_search),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = TelegramColors.SendButton,
+                modifier = Modifier.clickable(role = Role.Button, onClick = onClear),
             )
         }
     }
