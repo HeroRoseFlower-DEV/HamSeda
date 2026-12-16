@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -131,20 +132,31 @@ fun TelegramBubble(
     BoxWithConstraints(modifier = modifier) {
         val maxBubbleWidth = maxWidth * 0.78f
         Box(modifier = Modifier.widthIn(max = maxBubbleWidth)) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-            val path = telegramBubblePath(
-                topNear = topNear,
-                bottomNear = bottomNear,
-                drawTail = drawTail,
-            )
-            if (mirror) {
-                scale(scaleX = -1f, scaleY = 1f, pivot = Offset(size.width / 2f, 0f)) {
-                    drawBubbleWithShadow(path, bg, shadow)
-                }
-            } else {
-                drawBubbleWithShadow(path, bg, shadow)
-            }
-        }
+            Canvas(
+                modifier = Modifier.matchParentSize().drawWithCache {
+                    // Bubble geometry changes only when its measured size or
+                    // grouping changes. Cache the Path rather than allocating
+                    // it on every redraw while the message list scrolls.
+                    val path = telegramBubblePath(
+                        topNear = topNear,
+                        bottomNear = bottomNear,
+                        drawTail = drawTail,
+                    )
+                    onDrawBehind {
+                        if (mirror) {
+                            scale(
+                                scaleX = -1f,
+                                scaleY = 1f,
+                                pivot = Offset(size.width / 2f, 0f),
+                            ) {
+                                drawBubbleWithShadow(path, bg, shadow)
+                            }
+                        } else {
+                            drawBubbleWithShadow(path, bg, shadow)
+                        }
+                    }
+                },
+            ) {}
         Text(
             text = annotated,
             inlineContent = inlineContent,
