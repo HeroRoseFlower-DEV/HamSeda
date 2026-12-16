@@ -2,6 +2,12 @@
 
 ## وضعیت اجرایی مهاجرت (۱۶ دسامبر ۲۰۲۶)
 
+## Direct upstream UI component integration — BackDrawable
+
+The ActionBar's back glyph now uses Telegram's actual `org.telegram.ui.ActionBar.BackDrawable` source at the pinned revision. The source retains Telegram's own Canvas path, arrow/close rotation, frame interpolation and animation timing. Its two required dp/lerp utility calls are redirected to `TelegramUiAndroidUtilities`, a narrow HamSeda shim; the Telegram messenger runtime is not imported. The prior adapted duplicate is removed from the active source tree.
+
+This is the first directly compiled upstream UI primitive. It does not yet constitute the full ActionBar or dialogs/chat page migration.
+
 - **منبع رسمی:** به‌صورت submodule در `vendor/Telegram-Android` روی commit ثابت `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7` ثبت شده است.
 - **زیرساخت دریافت منبع:** GitHub Actions submodule را دریافت و revision و وجود سورس‌های اصلی Dialogs، Chat، ActionBar و Composer را بررسی می‌کند.
 - **مرز داده و عملیات:** رابط Java با نام `TelegramUiDataSource` و پیاده‌سازی Kotlin آن، مدل‌های گفت‌وگو/پیام/پروفایل و عملیات پیام، پیوست، خواندن، وضعیت آنلاین و تایپ را به `MessagingEngine` هم‌صدا متصل می‌کند.

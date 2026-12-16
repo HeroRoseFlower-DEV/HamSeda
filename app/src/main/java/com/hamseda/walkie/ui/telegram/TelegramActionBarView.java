@@ -5,6 +5,9 @@
  */
 package com.hamseda.walkie.ui.telegram;
 
+import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
+import org.telegram.ui.ActionBar.BackDrawable;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -19,7 +22,7 @@ import android.widget.TextView;
 
 public final class TelegramActionBarView extends LinearLayout {
     private final ImageView backButton;
-    private final TelegramBackDrawable backDrawable;
+    private final BackDrawable backDrawable;
     private final FrameLayout avatarFrame;
     private final ImageView avatarImage;
     private final TextView avatarInitial;
@@ -37,7 +40,8 @@ public final class TelegramActionBarView extends LinearLayout {
         setPadding(dp(4), 0, dp(8), 0);
         setElevation(dp(2));
 
-        backDrawable = new TelegramBackDrawable(context, false);
+        TelegramUiAndroidUtilities.initialize(context);
+        backDrawable = new BackDrawable(false);
         backButton = new ImageView(context);
         backButton.setScaleType(ImageView.ScaleType.CENTER);
         backButton.setImageDrawable(backDrawable);

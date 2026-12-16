@@ -24,7 +24,7 @@ The original Telegram `DividerCell` drawing and measurement implementation has b
 
 **Changes made for HamSeda (2026-12-16):** renamed and moved the class into the HamSeda package; removed Telegram's `AndroidUtilities` and `Theme.ResourcesProvider` dependencies; replaced theme lookups with a color supplied by the Compose host; removed the original vertical cell padding to preserve HamSeda's compact conversation row height; added an AndroidView Compose bridge with view reuse.
 
-The adapted copy is distributed under GNU GPL version 3.0 only, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+The copied source is distributed under the repository's GPL-3.0-only licensing selection, relying on the original file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
 HamSeda is an independent, unofficial application. It does not include Telegram's application logo or claim to be an official Telegram client. No Telegram trademark license is granted by this notice.
 
@@ -54,7 +54,7 @@ The adapted copy is distributed under GNU GPL version 3.0 only, relying on the o
 - **Original copyright:** Nikolai Kudashov, 2013–2018
 - **Original file license notice:** GNU GPL version 2 or later
 
-The arrow/close interpolation and Canvas path drawing have been adapted into `app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramBackDrawable.java`.
+The original upstream `BackDrawable.java` is now copied into `app/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java` and is used directly by HamSeda's native action bar. The only portability changes are replacing the two `AndroidUtilities.dp/lerp` calls with the minimal `TelegramUiAndroidUtilities` shim and removing the unused `Utilities` import. The drawable's geometry, animation timing, interpolation and Canvas drawing are otherwise retained from the pinned upstream file.
 
 **Changes made for HamSeda (2026-12-16):** replaced Telegram's global `AndroidUtilities.dp` and `AndroidUtilities.lerp` calls with context-injected density and local interpolation; removed the Telegram-only `Utilities` dependency; retained the Drawable-based animated navigation glyph and exposed a context-aware constructor. The original source's copyright and GPL notice are preserved in the file header.
 
