@@ -155,3 +155,22 @@ The upstream text-view measurement, drawing, alignment, RTL, scroll-non-fitting-
 - **License:** GNU GPL version 2 or later under Telegram Android's source distribution.
 
 `StaticLayoutEx` removes the AnimatedEmojiSpan-specific ellipsize branch and redirects error logging to Android Log rather than Telegram FileLog. `EmptyStubSpan` is copied without code changes. These helpers preserve text layout and truncation without importing Telegram account or message models.
+
+
+## Telegram for Android — adapted ActionBar menu and popup primitives
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original files:**
+  - `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarMenu.java`
+  - `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarMenuItem.java`
+  - `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java`
+- **Original copyright:** Nikolai Kudashov, 2013–2018.
+- **Original license:** GNU GPL version 2 or later.
+
+The HamSeda package adds UI-only adaptations at the corresponding paths under `app/src/main/java/org/telegram/ui/ActionBar/`. It retains the ActionBar menu host contract, item IDs, lazy item insertion, title/icon presentation, submenu content, search-field presentation and keyboard callbacks, popup layout measurement, and native Android popup transitions.
+
+**Changes made for HamSeda (2026-12-17):** the upstream `ActionBarMenu` and `ActionBarMenuItem` are adapted rather than copied as complete files. Telegram account, reaction, animated-media, RLottie, blur, media-filter, image cache, notification-locker, MTProto and account-state dependencies are omitted. A narrow `ActionBarMenu.Host` supplies item colors and event callbacks to the next ActionBar integration stage. The popup uses Android's native `PopupWindow`, `ScrollView`, `LinearLayout`, `GradientDrawable` and lightweight property animations; Telegram's swipe-back/reaction-specific rendering and account services are not imported.
+
+The Theme compatibility facade and HamSeda-owned palette provide submenu background, item, icon and selector colors in both light and dark modes. These UI components do not call Telegram messaging controllers, storage, network, or account services. The original source is pinned by the submodule revision and the upstream popup file blob is verified by CI.
