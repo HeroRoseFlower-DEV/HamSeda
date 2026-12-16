@@ -23,6 +23,7 @@ declare -A expected_blobs=(
   ["TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java"]="b152aac3307395516a8ce977216c5f08aaca2f0d"
   ["TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarMenu.java"]="49c4c96c20a07e773f332aa158ada3c0807372fc"
   ["TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarMenuItem.java"]="173d8c0bb8ee43883f54bdfbde866bdfff02c198"
+  ["TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java"]="7b8fbb607c124b34b6521bb751f62ded83173bd6"
   ["TMessagesProj/src/main/java/org/telegram/ui/ActionBar/INavigationLayout.java"]="308858460b37a4543979c6ce370d30722baac0d5"
 )
 
@@ -92,3 +93,32 @@ fi
 if grep -Eq 'AnimatedEmojiSpan\.class|FileLog\.e' "$static_layout"; then
   fail "StaticLayoutEx retains a Telegram animated-emoji or FileLog runtime reference."
 fi
+
+
+# Verify the adapted ActionBar menu/popup stack remains UI-only and keeps its host contracts.
+actionbar_menu="app/src/main/java/org/telegram/ui/ActionBar/ActionBarMenu.java"
+actionbar_menu_item="app/src/main/java/org/telegram/ui/ActionBar/ActionBarMenuItem.java"
+actionbar_popup="app/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java"
+[[ -s "$actionbar_menu" ]] || fail "Missing adapted Telegram ActionBarMenu."
+[[ -s "$actionbar_menu_item" ]] || fail "Missing adapted Telegram ActionBarMenuItem."
+[[ -s "$actionbar_popup" ]] || fail "Missing adapted Telegram ActionBarPopupWindow."
+
+grep -Fq 'class ActionBarMenu extends LinearLayout' "$actionbar_menu" || fail "ActionBarMenu lost the native horizontal ViewGroup contract."
+grep -Fq 'interface Host' "$actionbar_menu" || fail "ActionBarMenu must dispatch to the HamSeda host interface."
+grep -Fq 'addItemAt(' "$actionbar_menu" || fail "ActionBarMenu item insertion contract is missing."
+grep -Fq 'onSearchFieldVisibilityChanged(boolean visible)' "$actionbar_menu" || fail "ActionBarMenu search visibility callback is missing."
+grep -Fq 'class ActionBarMenuItem extends FrameLayout' "$actionbar_menu_item" || fail "ActionBarMenuItem lost the native FrameLayout contract."
+grep -Fq 'toggleSubMenu()' "$actionbar_menu_item" || fail "ActionBarMenuItem submenu toggle is missing."
+grep -Fq 'setIsSearchField(boolean value)' "$actionbar_menu_item" || fail "ActionBarMenuItem search-field contract is missing."
+grep -Fq 'class ActionBarPopupWindow extends PopupWindow' "$actionbar_popup" || fail "ActionBarPopupWindow no longer wraps Android PopupWindow."
+grep -Fq 'class ActionBarPopupWindowLayout extends FrameLayout' "$actionbar_popup" || fail "ActionBar popup content layout is missing."
+grep -Fq 'showAsDropDown(View anchor' "$actionbar_popup" || fail "ActionBar popup anchor presentation is missing."
+
+if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|AccountInstance|org\.telegram\.tgnet|MTProto|AnimationNotificationsLocker|FileLog|PopupSwipeBackLayout|RLottieDrawable|FiltersView|ReactionsLayoutInBubble|BlurredBackground|me\.vkryl|org\.telegram\.ui\.Components\.(AnimatedEmoji|BackupImageView|ItemOptions)' "$actionbar_menu" "$actionbar_menu_item" "$actionbar_popup"; then
+  fail "Adapted Telegram ActionBar menu/popup primitives must not depend on Telegram account, media, filter, animation-service or network runtime."
+fi
+
+theme_facade="app/src/main/java/org/telegram/ui/ActionBar/Theme.java"
+for color_key in key_actionBarDefaultSubmenuBackground key_actionBarDefaultSubmenuItem key_actionBarDefaultSubmenuItemIcon key_dialogButtonSelector; do
+  grep -Fq "$color_key" "$theme_facade" || fail "Missing Theme color key required by ActionBar popups: $color_key"
+done
