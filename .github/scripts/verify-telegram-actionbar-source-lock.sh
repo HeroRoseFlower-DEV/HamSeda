@@ -33,3 +33,19 @@ for path in "${!expected_blobs[@]}"; do
 done
 
 echo "Telegram ActionBar source lock passed: commit=$EXPECTED_COMMIT, files=${#expected_blobs[@]}."
+
+# Directly copied UI primitives must remain byte-for-byte identical to the pinned submodule source.
+declare -A copied_ui_files=(
+  ["app/src/main/java/org/telegram/ui/Components/LayoutHelper.java"]="TMessagesProj/src/main/java/org/telegram/ui/Components/LayoutHelper.java"
+  ["app/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java"]="TMessagesProj/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java"
+)
+
+for local_path in "${!copied_ui_files[@]}"; do
+  upstream_path="${copied_ui_files[$local_path]}"
+  [[ -f "$local_path" ]] || fail "Missing copied Telegram UI file: $local_path"
+  expected="$(git -C "$UPSTREAM" rev-parse "HEAD:$upstream_path")"
+  actual="$(git hash-object "$local_path")"
+  [[ "$actual" == "$expected" ]] || fail "Copied Telegram UI source differs from pinned upstream: $local_path"
+done
+
+echo "Copied Telegram UI primitives match pinned upstream source."
