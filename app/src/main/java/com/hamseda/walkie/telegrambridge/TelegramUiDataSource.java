@@ -1,6 +1,7 @@
 package com.hamseda.walkie.telegrambridge;
 
 import android.net.Uri;
+import androidx.annotation.Nullable;
 
 import java.util.List;
 
@@ -40,14 +41,14 @@ public interface TelegramUiDataSource extends AutoCloseable {
 
     Subscription observePeerProfile(
         String peerId,
-        Observer<TelegramUiPeerProfile> observer
+        Observer<@Nullable TelegramUiPeerProfile> observer
     );
 
     Subscription observeUnreadTotal(Observer<Integer> observer);
 
     Subscription observeOnline(Observer<Boolean> observer);
 
-    void setActivePeer(String peerId);
+    void setActivePeer(@Nullable String peerId);
 
     void setTyping(boolean typing);
 
@@ -56,7 +57,7 @@ public interface TelegramUiDataSource extends AutoCloseable {
     void sendText(
         String peerId,
         String text,
-        String replyToMessageId,
+        @Nullable String replyToMessageId,
         SendCallback callback
     );
 
