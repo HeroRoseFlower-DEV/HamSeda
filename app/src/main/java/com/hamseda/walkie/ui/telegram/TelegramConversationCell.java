@@ -32,8 +32,10 @@ public final class TelegramConversationCell extends LinearLayout {
         super(context);
         setOrientation(VERTICAL);
         setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
-        setBackgroundResource(android.R.drawable.list_selector_background);
         setMinimumHeight(dp(72));
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            setForeground(context.getDrawable(android.R.drawable.list_selector_background));
+        }
 
         row = new LinearLayout(context);
         row.setOrientation(HORIZONTAL);
