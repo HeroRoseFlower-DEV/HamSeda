@@ -2,8 +2,6 @@ package org.telegram.messenger;
 
 import android.content.Context;
 import android.content.res.Configuration;
-import android.text.TextUtils;
-import android.view.View;
 
 import java.util.Locale;
 
@@ -28,8 +26,39 @@ public final class LocaleController {
         isRTL = isRtl(locale);
     }
 
+    /**
+     * Android-independent RTL language/script detection so the locale policy
+     * is also testable in local JVM tests without Android framework stubs.
+     */
     public static boolean isRtl(Locale locale) {
-        return TextUtils.getLayoutDirectionFromLocale(locale == null ? Locale.getDefault() : locale)
-            == View.LAYOUT_DIRECTION_RTL;
+        Locale value = locale == null ? Locale.getDefault() : locale;
+        String script = value.getScript();
+        if ("Arab".equalsIgnoreCase(script) ||
+            "Hebr".equalsIgnoreCase(script) ||
+            "Thaa".equalsIgnoreCase(script) ||
+            "Nkoo".equalsIgnoreCase(script) ||
+            "Adlm".equalsIgnoreCase(script) ||
+            "Rohg".equalsIgnoreCase(script) ||
+            "Syrc".equalsIgnoreCase(script)) {
+            return true;
+        }
+
+        String language = value.getLanguage();
+        switch (language) {
+            case "ar":
+            case "fa":
+            case "he":
+            case "iw":
+            case "ur":
+            case "ps":
+            case "sd":
+            case "ug":
+            case "yi":
+            case "dv":
+            case "ku":
+                return true;
+            default:
+                return false;
+        }
     }
 }
