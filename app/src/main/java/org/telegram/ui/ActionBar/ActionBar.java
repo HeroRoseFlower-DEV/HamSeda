@@ -13,7 +13,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.content.res.Configuration;
-import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.Gravity;
@@ -22,7 +21,6 @@ import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
-import androidx.annotation.NonNull;
 
 public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.Colorable {
     public static class ActionBarMenuOnItemClick {
@@ -47,6 +45,8 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
     private int statusBarInset;
     private int customTitleColor;
     private int customSubtitleColor;
+    private int itemsBackgroundColor;
+    private int itemsColor;
 
     public interface OnSearchFieldVisibilityListener {
         void onSearchFieldVisibilityChanged(boolean visible);
@@ -64,7 +64,7 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
         setBackgroundColor(color(Theme.key_actionBarDefault));
 
         backButtonDrawable = new BackDrawable(false);
-        backButtonDrawable.setColor(color(Theme.key_actionBarDefaultIcon));
+        backButtonDrawable.setColor(itemsColor != 0 ? itemsColor : color(Theme.key_actionBarDefaultIcon));
         backButtonImageView = new ImageView(context);
         backButtonImageView.setScaleType(ImageView.ScaleType.CENTER);
         backButtonImageView.setImageDrawable(backButtonDrawable);
@@ -218,12 +218,13 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
 
     @Override
     public int getItemBackgroundColor(boolean actionMode) {
-        return color(actionMode ? Theme.key_actionBarActionModeDefault : Theme.key_actionBarDefault);
+        return itemsBackgroundColor != 0 ? itemsBackgroundColor
+            : color(actionMode ? Theme.key_actionBarActionModeDefault : Theme.key_actionBarDefault);
     }
 
     @Override
     public int getItemIconColor(boolean actionMode) {
-        return color(Theme.key_actionBarDefaultIcon);
+        return itemsColor != 0 ? itemsColor : color(Theme.key_actionBarDefaultIcon);
     }
 
     @Override
@@ -324,13 +325,21 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
     }
 
     public void setItemsColor(int color, boolean isActionMode) {
-        if (menu != null && !isActionMode) menu.updateItemsColor();
+        if (isActionMode) return;
+        itemsColor = color;
+        if (menu != null) menu.updateItemsColor();
         backButtonDrawable.setColor(color);
         invalidate();
     }
 
     public void setItemsBackgroundColor(int color, boolean isActionMode) {
-        if (menu != null && !isActionMode) menu.updateItemsBackgroundColor();
+        if (isActionMode) return;
+        itemsBackgroundColor = color;
+        if (menu != null) menu.updateItemsBackgroundColor();
+    }
+
+    public void onMenuButtonPressed() {
+        if (menu != null && canOpenMenu()) menu.onMenuButtonPressed();
     }
 
     @Override
