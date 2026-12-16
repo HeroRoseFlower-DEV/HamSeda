@@ -71,3 +71,24 @@ done
 
 grep -Fq 'org.telegram.messenger.AndroidUtilities.initialize(this)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "AndroidUtilities facade is not initialized."
 grep -Fq 'org.telegram.messenger.LocaleController.initialize(this)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "LocaleController facade is not initialized."
+
+# Verify the adapted Telegram text-view dependency boundary.
+simple_text_view="app/src/main/java/org/telegram/ui/ActionBar/SimpleTextView.java"
+static_layout="app/src/main/java/org/telegram/ui/Components/StaticLayoutEx.java"
+empty_stub="app/src/main/java/org/telegram/ui/Components/EmptyStubSpan.java"
+[[ -s "$simple_text_view" ]] || fail "Missing adapted Telegram SimpleTextView."
+[[ -s "$static_layout" ]] || fail "Missing adapted Telegram StaticLayoutEx."
+[[ -s "$empty_stub" ]] || fail "Missing Telegram EmptyStubSpan."
+
+grep -Fq 'class SimpleTextView extends View implements Drawable.Callback' "$simple_text_view" || fail "SimpleTextView no longer extends the upstream Android View contract."
+grep -Fq 'setScrollNonFitText' "$simple_text_view" || fail "SimpleTextView lost non-fitting text scrolling."
+grep -Fq 'setEllipsizeByGradient' "$simple_text_view" || fail "SimpleTextView lost gradient ellipsizing."
+grep -Fq 'onTouchEvent(MotionEvent event)' "$simple_text_view" || fail "SimpleTextView lost drawable touch handling."
+grep -Fq 'createStaticLayout' "$static_layout" || fail "StaticLayoutEx layout builder is missing."
+
+if grep -Eq 'import org\\.telegram\\.(messenger\\.Emoji|ui\\.Cells\\.DialogCell|ui\\.Components\\.(AnimatedEmoji|spoilers))|MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|AccountInstance|org\\.telegram\\.tgnet' "$simple_text_view" "$static_layout" "$empty_stub"; then
+  fail "Adapted Telegram text primitives must not depend on Telegram emoji, spoilers, models, accounts or network runtime."
+fi
+if grep -Eq 'AnimatedEmojiSpan\\.class|FileLog\\.e' "$static_layout"; then
+  fail "StaticLayoutEx retains a Telegram animated-emoji or FileLog runtime reference."
+fi
