@@ -5,7 +5,7 @@ All Java source entries in this module are copied verbatim from the official Tel
 - Repository: https://github.com/TelegramMessenger/Telegram-Android
 - Commit: `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
 - Commit message: Telegram 13.4.6 (7421)
-- License: GNU GPL version 2 (see `vendor/Telegram-Android/LICENSE` at the pinned revision)
+- License: GNU GPL version 2; exact upstream license text is included as `LICENSE-GPL-2.0` in this module
 
 ## Imported source files
 
