@@ -130,3 +130,28 @@ The source is copied unchanged to `app/src/main/java/org/telegram/ui/Components/
 `app/src/main/java/org/telegram/messenger/AndroidUtilities.java` and `LocaleController.java` are HamSeda-authored compatibility facades, not copied upstream files. The supported UI-only surface includes density conversion, layout direction, display metrics, tablet detection, main-thread callbacks, IME show/hide, status-bar icon appearance, and small drawing/animation helpers used by the ActionBar dependency closure.
 
 The arrow-to-drawable text helper intentionally returns the original localized text unchanged because Telegram's drawable resource pack is not part of this stage. No Telegram `ApplicationLoader`, account, NotificationCenter, messages, file, storage or network runtime is introduced.
+
+## Telegram for Android — adapted SimpleTextView
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleTextView.java`
+- **Original URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleTextView.java
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original license:** GNU GPL version 2 or later
+
+The upstream text-view measurement, drawing, alignment, RTL, scroll-non-fitting-text, gradient ellipsize, drawable placement, touch handling and multi-line layout implementation is adapted into `app/src/main/java/org/telegram/ui/ActionBar/SimpleTextView.java`.
+
+**Changes made for HamSeda (2026-12-17):** removed custom Telegram animated-emoji and spoiler runtime hooks (including their account/media/theme/image/cache dependencies), replaced the `DialogCell.FixedWidthSpan` dependency with a local `ReplacementSpan` for the same reserved drawable width, and removed Telegram-only emoji drawing flags. The public emoji customization methods remain as no-op compatibility methods so callers do not accidentally initialize Telegram emoji services. Text drawing, clipping, scrolling, sizing and Android Drawable callbacks remain based on the upstream class.
+
+## Telegram for Android — adapted StaticLayoutEx and copied EmptyStubSpan
+
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original files:**
+  - `TMessagesProj/src/main/java/org/telegram/ui/Components/StaticLayoutEx.java`
+  - `TMessagesProj/src/main/java/org/telegram/ui/Components/EmptyStubSpan.java`
+- **Original copyright:** Nikolai Kudashov, 2013–2018 for StaticLayoutEx; EmptyStubSpan has no per-file license header.
+- **License:** GNU GPL version 2 or later under Telegram Android's source distribution.
+
+`StaticLayoutEx` removes the AnimatedEmojiSpan-specific ellipsize branch and redirects error logging to Android Log rather than Telegram FileLog. `EmptyStubSpan` is copied without code changes. These helpers preserve text layout and truncation without importing Telegram account or message models.
