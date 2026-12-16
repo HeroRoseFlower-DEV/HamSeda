@@ -22,7 +22,7 @@ public final class TelegramUiAndroidUtilities {
     }
 
     public static int dp(float value) {
-        return (int) (density * value + 0.5f);
+        return (int) Math.ceil(density * value);
     }
 
     public static float density() {
