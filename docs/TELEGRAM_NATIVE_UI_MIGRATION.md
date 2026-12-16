@@ -114,3 +114,11 @@ https://github.com/TelegramMessenger/Telegram-Android
 - صفحهٔ چت همچنان از BackDrawable اصلی استفاده می‌کند و نشانگر تایپ مستقل در کنار وضعیت باقی می‌ماند.
 
 این انتقال، خود کلاس Drawable اصلی تلگرام است، نه یک آیکون بازطراحی‌شده؛ بااین‌حال هنوز کل کلاس `ActionBar` و `ActionBarLayout` یا runtime صفحات Telegram منتقل نشده‌اند.
+
+## ممیزی انتقال ActionBar و ActionBarLayout (۱۷ دسامبر ۲۰۲۶)
+
+پیش از کپی/فعال‌سازی این دو کلاس، زنجیره وابستگی دقیق revision پین‌شده بررسی و blobهای upstream قفل شدند. نتیجه شامل وابستگی مستقیم ActionBar، ActionBarLayout، BaseFragment، منوها و مرزهای backend در سند زیر است:
+
+- [ممیزی زنجیره runtime و برنامه انتقال مرحله‌ای](TELEGRAM_ACTIONBAR_RUNTIME_AUDIT.md)
+
+این ممیزی به معنی انتقال یا فعال‌شدن ActionBar اصلی نیست. میزبان فعلی هنوز انتقالی است. انتقال اجرایی فقط زمانی قابل اعلام است که زنجیره لازم بدون واردکردن Telegram account/MTProto/storage به هم‌صدا منتقل و داخل برنامه فعال شده باشد.
