@@ -194,6 +194,7 @@
     <string name="msg_image_attachment">Image attachment</string>
     <string name="msg_attachment_label">📎 %1$s · %2$s</string>
     <string name="msg_jump_to_latest">Jump to latest messages</string>
+    <string name="msg_search_conversations">Search conversations</string>
     <string name="msg_search">Search</string>
     <string name="msg_search_hint">Search in this chat</string>
     <string name="msg_search_results">%1$d matching messages</string>
