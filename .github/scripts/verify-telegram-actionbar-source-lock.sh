@@ -122,3 +122,17 @@ theme_facade="app/src/main/java/org/telegram/ui/ActionBar/Theme.java"
 for color_key in key_actionBarDefaultSubmenuBackground key_actionBarDefaultSubmenuItem key_actionBarDefaultSubmenuItemIcon key_dialogButtonSelector; do
   grep -Fq "$color_key" "$theme_facade" || fail "Missing Theme color key required by ActionBar popups: $color_key"
 done
+
+
+# Verify the adapted core ActionBar host and its UI-only dependency boundary.
+actionbar_core="app/src/main/java/org/telegram/ui/ActionBar/ActionBar.java"
+[[ -s "$actionbar_core" ]] || fail "Missing adapted Telegram ActionBar core."
+grep -Fq 'class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.Colorable' "$actionbar_core" || fail "ActionBar must be the native FrameLayout host for menu and theme."
+for api in 'setTitle(CharSequence value)' 'setSubtitle(CharSequence value)' 'createMenu()' 'setBackButtonOnClickListener' 'onSearchFieldVisibilityChanged(boolean visible)' 'setOccupyStatusBar(boolean value)' 'updateColors()'; do
+  grep -Fq "$api" "$actionbar_core" || fail "ActionBar core contract missing: $api"
+done
+if grep -Eq 'BaseFragment|INavigationLayout|MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|AccountInstance|org\.telegram\.tgnet|MTProto|BlurredBackground|ChatAvatarContainer|FiltersView|SnowflakesEffect|FireworksEffect|AnimatedEmoji|BackupImageView|me\.vkryl' "$actionbar_core"; then
+  fail "Adapted ActionBar core must not pull Telegram fragment, account, media, blur or animator services."
+fi
+grep -Fq 'new SimpleTextView(context)' "$actionbar_core" || fail "ActionBar title/subtitle must use the migrated SimpleTextView."
+grep -Fq 'new ActionBarMenu(getContext(), this)' "$actionbar_core" || fail "ActionBar must host the migrated ActionBarMenu."
