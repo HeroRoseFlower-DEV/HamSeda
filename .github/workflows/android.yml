@@ -60,7 +60,7 @@ jobs:
           grep -Fq 'startTimes = new float[] {0, 150, 300}' app/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java
           grep -Fq 'scheduleSelf(frameInvalidator' app/src/main/java/org/telegram/ui/Components/StatusDrawable.java
           ! grep -Eq 'NotificationCenter|UserConfig|Theme\\.' app/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java
-          grep -Fq 'typingDotsView.setActive(typing, accentColor)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
+          grep -Fq 'typingDotsView.setActive(typing, subtitleColor)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
           upstream_menu="vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/MenuDrawable.java"
           local_menu="app/src/main/java/org/telegram/ui/ActionBar/MenuDrawable.java"
           normalized_menu="$(mktemp)"
@@ -80,7 +80,7 @@ jobs:
           diff -u "$normalized_menu" "$local_menu"
           grep -Fq 'new MenuDrawable()' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
           grep -Fq 'menuDrawable.setRotation(1.0f, true)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
-          grep -Fq 'showOverflowMenu(v, discoverListener, settingsListener)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
+          grep -Fq 'actionBar.setBackButtonOnClickListener(this::showOverflowMenu)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
           echo "Verified Telegram Android UI source at $actual, including BackDrawable, MenuDrawable and TypingDotsDrawable ports"
 
       - name: Set up JDK 17 (Temurin)
