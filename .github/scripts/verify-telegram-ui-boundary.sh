@@ -12,7 +12,7 @@ fi
 # This guard is intentionally about direct source imports. It does not claim
 # to prove the complete transitive dependency graph; that remains documented
 # in docs/TELEGRAM_UI_DEPENDENCY_AUDIT.md.
-readonly FORBIDDEN_IMPORT_RE='^[[:space:]]*import[[:space:]]+(static[[:space:]]+)?org\\.telegram\\.(tgnet(\\.|;)|messenger\\.(AccountInstance|AndroidUtilities|ApplicationLoader|ContactsController|DownloadController|FileLoader|GiftAuctionController|ImageLoader|ImageReceiver|LocationController|MediaController|MediaDataController|MessagesController|MessagesStorage|NotificationCenter|NotificationsController|SecretChatHelper|SendMessagesHelper|SharedConfig|UserConfig|ConnectionsManager|LocaleController)(\\.|;)|ui\\.(LaunchActivity|ChatActivity|DialogsActivity|MainTabsActivity|Stories\\.|bots\\.))'
+readonly FORBIDDEN_IMPORT_RE='^[[:space:]]*import[[:space:]]+(static[[:space:]]+)?org\.telegram\.(tgnet(\.|;)|messenger\.(AccountInstance|AndroidUtilities|ApplicationLoader|ContactsController|DownloadController|FileLoader|GiftAuctionController|ImageLoader|ImageReceiver|LocationController|MediaController|MediaDataController|MessagesController|MessagesStorage|NotificationCenter|NotificationsController|SecretChatHelper|SendMessagesHelper|SharedConfig|UserConfig|ConnectionsManager|LocaleController)(\.|;)|ui\.(LaunchActivity|ChatActivity|DialogsActivity|MainTabsActivity|Stories\.|bots\.))'
 
 if grep -RInE --include='*.java' --include='*.kt' "$FORBIDDEN_IMPORT_RE" "$SOURCE_ROOT"; then
   echo "::error::Telegram UI runtime imports Telegram account, network, messaging, storage, media or app-screen backend code."
@@ -20,7 +20,7 @@ if grep -RInE --include='*.java' --include='*.kt' "$FORBIDDEN_IMPORT_RE" "$SOURC
   exit 1
 fi
 
-if grep -RInE --include='*.java' --include='*.kt' '^[[:space:]]*import[[:space:]]+(androidx\\.compose|org\\.jetbrains\\.compose)\\.' "$SOURCE_ROOT"; then
+if grep -RInE --include='*.java' --include='*.kt' '^[[:space:]]*import[[:space:]]+(androidx\.compose|org\.jetbrains\.compose)\.' "$SOURCE_ROOT"; then
   echo "::error::Compose imports are not allowed inside the isolated Telegram Android View runtime."
   exit 1
 fi
