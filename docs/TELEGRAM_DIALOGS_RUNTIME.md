@@ -82,3 +82,18 @@ The chat route's outer navigation state is still Compose-hosted temporarily. Its
 ## Validation added
 
 Instrumentation tests now instantiate and bind the native message cell and exercise composer typing, send and draft-clear behavior. The final CI run must pass before this PR is marked ready; manual device checks remain required for Android 8+, recent Android, Persian RTL, English LTR, IME and Samsung navigation modes.
+
+
+## Correction to phase numbering and source provenance — 17 December 2026
+
+The section above that labels the HamSeda chat adaptations as “runtime stages 5–7” does **not** correspond to the numbered phases in `docs/TELEGRAM_NATIVE_UI_MIGRATION.md`. The migration plan's phase numbering is authoritative:
+
+- Phase 5: profile, settings, files and context-menu pages.
+- Phase 6: theme, icons, fonts, RTL and system behavior.
+- Phase 7: complete removal of Compose UI and temporary components.
+
+The current `ChatActivity.java`, `ChatActivityEnterView.java`, `ChatMessageCell.java`, `DialogsActivity.java`, `ActionBar.java`, `ActionBarLayout.java` and `BaseFragment.java` under the app source tree are HamSeda adaptations/restricted ports. They are **not** byte-for-byte upstream Telegram files and must not be described as the original Telegram runtime. The exact upstream repository remains available as the pinned submodule at `vendor/Telegram-Android`, but these classes are not yet wired to compile from that submodule.
+
+At this checkpoint, the application root navigation in `MainActivity.kt` and most feature pages are still Compose. The chat attachment result is now registered by the native Activity using AndroidX Activity Result; the chat composable no longer owns an Activity Result launcher. This does not complete native navigation or phase 7.
+
+**Actual completion status:** phases 5, 6 and 7 remain incomplete. The remaining migration must use the pinned upstream implementations and their real dependency closure, while replacing Telegram account/network/storage operations with HamSeda-owned adapters. No mock controller, look-alike navigation class or unused copied source file satisfies that requirement.
