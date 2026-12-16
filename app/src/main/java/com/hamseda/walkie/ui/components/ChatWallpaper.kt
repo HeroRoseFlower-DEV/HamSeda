@@ -22,7 +22,7 @@ import kotlin.random.Random
  */
 @Composable
 fun ChatWallpaper(dark: Boolean, modifier: Modifier = Modifier) {
-    val ink = (if (dark) Color.White else Color(0xFF0E7C7B))
+    val ink = (if (dark) Color.White else Color(0xFF3390EC))
         .copy(alpha = if (dark) 0.055f else 0.06f)
 
     Canvas(
