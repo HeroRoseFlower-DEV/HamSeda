@@ -115,10 +115,7 @@ fun StatusHeader(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ConnectionStatusDot(
-                color = color,
-                active = phase == SessionManager.Phase.IN_SESSION,
-            )
+            ConnectionStatusDot(color = color)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -523,46 +520,15 @@ fun StatusLine(
 }
 
 @Composable
-private fun ConnectionStatusDot(
-    color: Color,
-    active: Boolean,
-) {
-    if (active) {
-        val transition = rememberInfiniteTransition(label = "connection-status")
-        val pulse by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1_250, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "connection-status-pulse",
-        )
-        Box(
-            modifier = Modifier.size(18.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .scale(0.88f + pulse * 0.22f)
-                    .background(color.copy(alpha = 0.18f * (1f - pulse)), CircleShape),
-            )
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .background(color, CircleShape),
-            )
-        }
-    } else {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .background(color, CircleShape),
-        )
-    }
+private fun ConnectionStatusDot(color: Color) {
+    // Connection is a stable state, not an in-flight process: keep the
+    // indicator still and let the adjacent status text carry the meaning.
+    Box(
+        modifier = Modifier
+            .size(10.dp)
+            .background(color, CircleShape),
+    )
 }
-
 enum class StatusTone { OK, WARN, INFO }
 
 /**
