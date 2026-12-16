@@ -22,10 +22,12 @@ import android.text.format.DateUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.PopupMenu;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.hamseda.walkie.R;
@@ -47,7 +49,6 @@ import org.telegram.ui.ActionBar.Theme;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -70,16 +71,21 @@ public final class DialogsActivity extends BaseFragment {
     private ActionBarMenuItem searchItem;
     private MenuDrawable menuDrawable;
     private LinearLayout root;
-    private LinearLayout rowsContainer;
-    private ScrollView scrollView;
+    private ListView conversationList;
+    private DialogsListAdapter listAdapter;
+    private LinearLayout emptyView;
+    private TextView emptyTitle;
+    private TextView emptyBody;
+    private Button findPeerButton;
     private TextView offlineBanner;
-    private TelegramConversationCell livePeerCell;
+    private final ArrayList<TelegramUiConversation> filteredConversations = new ArrayList<>();
+    private boolean showLivePeerRow;
     private String livePeerId = "";
     private String livePeerName = "";
     private TelegramUiPeerProfile livePeerProfile;
     private final ArrayList<TelegramUiConversation> conversations = new ArrayList<>();
-    private final HashMap<String, TelegramConversationCell> cells = new HashMap<>();
     private final HashMap<String, TelegramUiPeerProfile> profiles = new HashMap<>();
+    private final Set<String> profileSubscriptionsInFlight = new HashSet<>();
     private final HashMap<String, TelegramUiDataSource.Subscription> profileSubscriptions = new HashMap<>();
     private final ArrayList<TelegramUiDataSource.Subscription> subscriptions = new ArrayList<>();
     private boolean online;
@@ -171,15 +177,49 @@ public final class DialogsActivity extends BaseFragment {
         root.addView(offlineBanner, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        scrollView = new ScrollView(context);
-        scrollView.setFillViewport(true);
-        scrollView.setClipToPadding(false);
-        rowsContainer = new LinearLayout(context);
-        rowsContainer.setOrientation(LinearLayout.VERTICAL);
-        rowsContainer.setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
-        scrollView.addView(rowsContainer, new ScrollView.LayoutParams(
+        FrameLayout listHost = new FrameLayout(context);
+        conversationList = new ListView(context);
+        conversationList.setDivider(null);
+        conversationList.setDividerHeight(0);
+        conversationList.setCacheColorHint(android.graphics.Color.TRANSPARENT);
+        conversationList.setVerticalScrollBarEnabled(false);
+        conversationList.setItemsCanFocus(false);
+        conversationList.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        listAdapter = new DialogsListAdapter();
+        conversationList.setAdapter(listAdapter);
+        listHost.addView(conversationList, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        emptyView = new LinearLayout(context);
+        emptyView.setOrientation(LinearLayout.VERTICAL);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setPadding(dp(context, 28), dp(context, 52), dp(context, 28), dp(context, 52));
+        emptyTitle = new TextView(context);
+        emptyTitle.setTextSize(17);
+        emptyTitle.setGravity(Gravity.CENTER);
+        emptyTitle.setTextColor(Theme.getColor(Theme.key_actionBarDefaultTitle));
+        emptyView.addView(emptyTitle, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scrollView, new LinearLayout.LayoutParams(
+        emptyBody = new TextView(context);
+        emptyBody.setText(context.getString(R.string.msg_empty_body));
+        emptyBody.setTextSize(14);
+        emptyBody.setGravity(Gravity.CENTER);
+        emptyBody.setTextColor(Theme.getColor(Theme.key_actionBarDefaultSubtitle));
+        emptyView.addView(emptyBody, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        findPeerButton = new Button(context);
+        findPeerButton.setText(context.getString(R.string.btn_find_peer));
+        findPeerButton.setOnClickListener(v -> {
+            if (callbacks != null) callbacks.onOpenDiscovery();
+        });
+        LinearLayout.LayoutParams findPeerParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        findPeerParams.topMargin = dp(context, 16);
+        emptyView.addView(findPeerButton, findPeerParams);
+        listHost.addView(emptyView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        conversationList.setEmptyView(emptyView);
+        root.addView(listHost, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         subscribe();
@@ -216,15 +256,15 @@ public final class DialogsActivity extends BaseFragment {
     }
 
     private void renderRows() {
-        if (rowsContainer == null) return;
+        if (listAdapter == null) return;
         String query = normalize(searchQuery);
-        ArrayList<TelegramUiConversation> filtered = new ArrayList<>();
+        filteredConversations.clear();
         for (TelegramUiConversation item : conversations) {
             if (query.isEmpty()
                 || normalize(item.getTitle()).contains(query)
                 || normalize(item.getPeerId()).contains(query)
                 || normalize(item.getPreview()).contains(query)) {
-                filtered.add(item);
+                filteredConversations.add(item);
             }
         }
 
@@ -238,11 +278,7 @@ public final class DialogsActivity extends BaseFragment {
             TelegramUiDataSource.Subscription subscription = profileSubscriptions.remove(id);
             if (subscription != null) subscription.cancel();
             profiles.remove(id);
-            cells.remove(id);
         }
-
-        rowsContainer.removeAllViews();
-        offlineBanner.setVisibility(!online && conversations.isEmpty() ? View.VISIBLE : View.GONE);
 
         boolean livePeerAlreadyListed = false;
         for (TelegramUiConversation item : conversations) {
@@ -254,109 +290,101 @@ public final class DialogsActivity extends BaseFragment {
         boolean livePeerMatchesQuery = query.isEmpty()
             || normalize(livePeerName).contains(query)
             || normalize(livePeerId).contains(query);
-        boolean showLivePeer = online && !TextUtils.isEmpty(livePeerId)
+        showLivePeerRow = online && !TextUtils.isEmpty(livePeerId)
             && !livePeerAlreadyListed && livePeerMatchesQuery;
-        if (showLivePeer) {
-            if (livePeerCell == null) {
-                livePeerCell = new TelegramConversationCell(rowsContainer.getContext());
-                livePeerCell.setOnClickListener(v -> {
-                    if (callbacks != null && !TextUtils.isEmpty(livePeerId)) {
-                        callbacks.onOpenChat(livePeerId);
-                    }
-                });
-            }
-            String name = !TextUtils.isEmpty(livePeerProfile == null ? null : livePeerProfile.getDisplayName())
-                ? livePeerProfile.getDisplayName()
-                : (!TextUtils.isEmpty(livePeerName) ? livePeerName : livePeerId);
-            livePeerCell.bind(
-                name,
-                getContextString(R.string.msg_online),
-                "",
-                0,
-                livePeerProfile == null ? null : livePeerProfile.getPhotoPath(),
-                dark,
-                true
-            );
-            rowsContainer.addView(livePeerCell, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        emptyTitle.setText(query.isEmpty()
+            ? getContextString(R.string.msg_empty_title)
+            : getContextString(R.string.msg_search_no_results));
+        emptyBody.setVisibility(query.isEmpty() ? View.VISIBLE : View.GONE);
+        findPeerButton.setVisibility(query.isEmpty() ? View.VISIBLE : View.GONE);
+        offlineBanner.setVisibility(!online && conversations.isEmpty() ? View.VISIBLE : View.GONE);
+        listAdapter.notifyDataSetChanged();
+    }
+
+    private final class DialogsListAdapter extends BaseAdapter {
+        private static final int TYPE_LIVE_PEER = 0;
+        private static final int TYPE_CONVERSATION = 1;
+
+        @Override
+        public int getCount() {
+            return filteredConversations.size() + (showLivePeerRow ? 1 : 0);
         }
 
-        if (filtered.isEmpty() && !showLivePeer) {
-            Context context = rowsContainer.getContext();
-            LinearLayout empty = new LinearLayout(context);
-            empty.setOrientation(LinearLayout.VERTICAL);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(context, 28), dp(context, 52), dp(context, 28), dp(context, 52));
-
-            TextView title = new TextView(context);
-            title.setText(query.isEmpty()
-                ? getContextString(R.string.msg_empty_title)
-                : getContextString(R.string.msg_search_no_results));
-            title.setTextSize(17);
-            title.setGravity(Gravity.CENTER);
-            title.setTextColor(Theme.getColor(Theme.key_actionBarDefaultTitle));
-            empty.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            if (query.isEmpty()) {
-                TextView body = new TextView(context);
-                body.setText(getContextString(R.string.msg_empty_body));
-                body.setTextSize(14);
-                body.setGravity(Gravity.CENTER);
-                body.setTextColor(Theme.getColor(Theme.key_actionBarDefaultSubtitle));
-                empty.addView(body, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-                Button findPeer = new Button(context);
-                findPeer.setText(context.getString(R.string.btn_find_peer));
-                findPeer.setOnClickListener(v -> {
-                    if (callbacks != null) callbacks.onOpenDiscovery();
-                });
-                LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                buttonParams.topMargin = dp(context, 16);
-                empty.addView(findPeer, buttonParams);
-            }
-            rowsContainer.addView(empty, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            return;
+        @Override
+        public Object getItem(int position) {
+            if (showLivePeerRow && position == 0) return null;
+            int index = position - (showLivePeerRow ? 1 : 0);
+            return filteredConversations.get(index);
         }
 
-        for (TelegramUiConversation conversation : filtered) {
-            TelegramConversationCell cell = cells.get(conversation.getPeerId());
-            if (cell == null) {
-                cell = new TelegramConversationCell(rowsContainer.getContext());
-                final String peerId = conversation.getPeerId();
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 2;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return showLivePeerRow && position == 0 ? TYPE_LIVE_PEER : TYPE_CONVERSATION;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            TelegramConversationCell cell = convertView instanceof TelegramConversationCell
+                ? (TelegramConversationCell) convertView
+                : new TelegramConversationCell(parent.getContext());
+
+            if (getItemViewType(position) == TYPE_LIVE_PEER) {
+                String name = !TextUtils.isEmpty(livePeerProfile == null
+                    ? null : livePeerProfile.getDisplayName())
+                    ? livePeerProfile.getDisplayName()
+                    : (!TextUtils.isEmpty(livePeerName) ? livePeerName : livePeerId);
+                cell.bind(
+                    name,
+                    getContextString(R.string.msg_online),
+                    "",
+                    0,
+                    livePeerProfile == null ? null : livePeerProfile.getPhotoPath(),
+                    dark,
+                    true
+                );
+                cell.setOnClickListener(v -> {
+                    String peerId = livePeerId;
+                    if (callbacks != null && !TextUtils.isEmpty(peerId)) callbacks.onOpenChat(peerId);
+                });
+            } else {
+                int index = position - (showLivePeerRow ? 1 : 0);
+                TelegramUiConversation conversation = filteredConversations.get(index);
+                ensureProfileSubscription(conversation.getPeerId());
+                bindCell(conversation, cell);
+                String peerId = conversation.getPeerId();
                 cell.setOnClickListener(v -> {
                     if (callbacks != null) callbacks.onOpenChat(peerId);
                 });
-                cells.put(peerId, cell);
             }
-            bindCell(conversation, cell);
-            rowsContainer.addView(cell, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            ensureProfileSubscription(conversation.getPeerId());
+            return cell;
         }
     }
 
     private void ensureProfileSubscription(String peerId) {
-        if (profileSubscriptions.containsKey(peerId)) return;
-        TelegramUiDataSource.Subscription subscription = dataSource.observePeerProfile(peerId, state -> {
-            TelegramUiPeerProfile profile = state == null ? null : state.getProfile();
-            if (profile == null) profiles.remove(peerId);
-            else profiles.put(peerId, profile);
-            TelegramConversationCell cell = cells.get(peerId);
-            TelegramUiConversation conversation = findConversation(peerId);
-            if (cell != null && conversation != null) bindCell(conversation, cell);
-        });
-        profileSubscriptions.put(peerId, subscription);
-    }
-
-    private TelegramUiConversation findConversation(String peerId) {
-        for (TelegramUiConversation item : conversations) {
-            if (peerId.equals(item.getPeerId())) return item;
+        if (profileSubscriptions.containsKey(peerId)
+            || !profileSubscriptionsInFlight.add(peerId)) return;
+        try {
+            TelegramUiDataSource.Subscription subscription = dataSource.observePeerProfile(peerId, state -> {
+                TelegramUiPeerProfile profile = state == null ? null : state.getProfile();
+                if (profile == null) profiles.remove(peerId);
+                else profiles.put(peerId, profile);
+                if (listAdapter != null) listAdapter.notifyDataSetChanged();
+            });
+            profileSubscriptions.put(peerId, subscription);
+        } finally {
+            profileSubscriptionsInFlight.remove(peerId);
         }
-        return null;
     }
 
     private void bindCell(TelegramUiConversation conversation, TelegramConversationCell cell) {
@@ -399,10 +427,6 @@ public final class DialogsActivity extends BaseFragment {
         }
         offlineBanner.setTextColor(Theme.getColor(Theme.key_actionBarDefaultSubtitle));
         offlineBanner.setBackgroundColor(dark ? 0xff202b36 : 0xfff0f3f5);
-        for (TelegramUiConversation conversation : conversations) {
-            TelegramConversationCell cell = cells.get(conversation.getPeerId());
-            if (cell != null) bindCell(conversation, cell);
-        }
         renderRows();
         updateStatus();
     }
@@ -476,8 +500,7 @@ public final class DialogsActivity extends BaseFragment {
         }
         profileSubscriptions.clear();
         profiles.clear();
-        cells.clear();
-        livePeerCell = null;
+        profileSubscriptionsInFlight.clear();
         livePeerProfile = null;
     }
 }
