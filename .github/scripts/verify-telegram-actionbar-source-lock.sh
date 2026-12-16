@@ -53,7 +53,7 @@ echo "Copied Telegram UI primitives match pinned upstream source."
 # Guard the Theme compatibility facade against accidental Telegram backend coupling.
 theme_facade="app/src/main/java/org/telegram/ui/ActionBar/Theme.java"
 [[ -f "$theme_facade" ]] || fail "Missing HamSeda Theme compatibility facade."
-if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|org\\.telegram\\.tgnet|MTProto' "$theme_facade"; then
+if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|org\.telegram\.tgnet|MTProto' "$theme_facade"; then
   fail "Theme compatibility facade must not depend on Telegram account/network/storage runtime."
 fi
 grep -Fq 'Theme.setDarkTheme(darkTheme)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "App theme state is not connected to the Telegram UI facade."
