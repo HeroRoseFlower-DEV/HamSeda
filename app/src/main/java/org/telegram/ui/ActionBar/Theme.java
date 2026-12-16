@@ -3,9 +3,12 @@ package org.telegram.ui.ActionBar;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 
@@ -112,6 +115,18 @@ public final class Theme {
 
     public static int getColor(int key, ResourcesProvider provider) {
         return (provider == null ? DEFAULT_PROVIDER : provider).getColor(key);
+    }
+
+    /** Recolors a drawable using Telegram's in-place tint semantics. */
+    public static void setDrawableColor(Drawable drawable, int color) {
+        if (drawable == null) {
+            return;
+        }
+        if (drawable instanceof ShapeDrawable) {
+            ((ShapeDrawable) drawable).getPaint().setColor(color);
+        } else {
+            drawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.MULTIPLY));
+        }
     }
 
     public static Paint fillingPaint(int color) {
