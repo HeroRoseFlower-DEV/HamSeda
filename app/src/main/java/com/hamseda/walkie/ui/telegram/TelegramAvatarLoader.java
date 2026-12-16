@@ -27,7 +27,6 @@ final class TelegramAvatarLoader {
     private TelegramAvatarLoader() {}
 
     static void bind(ImageView image, TextView placeholder, String path, int placeholderColor) {
-        placeholder.setBackgroundColor(placeholderColor);
         image.setImageDrawable(null);
         image.setVisibility(View.INVISIBLE);
         placeholder.setVisibility(View.VISIBLE);
