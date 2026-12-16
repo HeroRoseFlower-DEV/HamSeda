@@ -5,6 +5,11 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,11 +59,13 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +106,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -150,6 +159,14 @@ fun ChatScreen(
     // Dark choice on a light-system phone (or vice versa) must theme this
     // screen like every other.
     val listState = rememberLazyListState()
+    // In reverseLayout, index 0 is the newest message at the bottom.
+    // derivedStateOf avoids recomposing the whole chat for every scroll pixel.
+    val showJumpToLatest by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val scrollScope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val attachmentPicker = rememberLauncherForActivityResult(
@@ -513,6 +530,35 @@ fun ChatScreen(
                         }
                     }
                 }
+                }
+                AnimatedVisibility(
+                    visible = showJumpToLatest && searchQuery.isBlank() && messages.isNotEmpty(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp),
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (dark) TelegramColors.InputBarDark else Color.White,
+                        shadowElevation = 3.dp,
+                    ) {
+                        IconButton(
+                            onClick = {
+                                scrollScope.launch { listState.animateScrollToItem(0) }
+                            },
+                            modifier = Modifier.size(46.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.msg_jump_to_latest),
+                                tint = if (dark) TelegramColors.HeaderTitleDark
+                                else TelegramColors.HeaderTitleLight,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
                 }
             }
             if (replyMessage != null) {
