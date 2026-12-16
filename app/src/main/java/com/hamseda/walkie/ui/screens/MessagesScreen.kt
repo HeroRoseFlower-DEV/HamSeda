@@ -79,6 +79,7 @@ fun MessagesScreen(
     dark: Boolean,
     onOpenChat: (peerId: String) -> Unit,
     onOpenDiscovery: () -> Unit,
+    onOpenSettings: () -> Unit,
     vm: MessagesViewModel = viewModel(factory = VmFactory(deps)),
 ) {
     val conversations by vm.conversations.collectAsStateWithLifecycle()
@@ -163,10 +164,13 @@ fun MessagesScreen(
                             dark,
                             online,
                             false, // typing indicator is only shown inside a conversation
-                            false,
-                            true,
-                            false,
+                            false, // back arrow
+                            true,  // Telegram hamburger/menu
+                            true,  // search
+                            false, // no peer avatar on the list
                             null,
+                            { onOpenDiscovery() },
+                            { onOpenSettings() },
                             null,
                             { searchOpen = true },
                         )

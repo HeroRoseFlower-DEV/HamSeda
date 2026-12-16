@@ -747,9 +747,12 @@ private fun TelegramChatHeader(
                 statusAccent,
                 typing,
                 true,
+                false,
                 true,
                 true,
                 photoPath,
+                null,
+                null,
                 { onBack() },
                 { onSearch() },
             )

@@ -4,11 +4,9 @@ import android.content.Context;
 import android.content.res.Resources;
 
 /**
- * Minimal compatibility surface for the upstream Telegram BackDrawable.
- *
- * It intentionally exposes only the two AndroidUtilities helpers actually
- * consumed by that source file. It does not import Telegram's messenger
- * runtime, account, network, or storage layer.
+ * Narrow AndroidUtilities compatibility surface used by directly imported
+ * Telegram UI drawables. It deliberately avoids Telegram's messenger runtime,
+ * account, theme, notification, network, and storage layers.
  */
 public final class TelegramUiAndroidUtilities {
     private static volatile float density =
@@ -29,6 +27,36 @@ public final class TelegramUiAndroidUtilities {
 
     public static float density() {
         return density;
+    }
+
+    public static float dpf2(float value) {
+        return value == 0 ? 0 : density * value;
+    }
+
+    /** Exact arithmetic equivalent of Telegram AndroidUtilities.getOffsetColor. */
+    public static int getOffsetColor(int color1, int color2, float offset, float alpha) {
+        int rF = android.graphics.Color.red(color2);
+        int gF = android.graphics.Color.green(color2);
+        int bF = android.graphics.Color.blue(color2);
+        int aF = android.graphics.Color.alpha(color2);
+        int rS = android.graphics.Color.red(color1);
+        int gS = android.graphics.Color.green(color1);
+        int bS = android.graphics.Color.blue(color1);
+        int aS = android.graphics.Color.alpha(color1);
+        return android.graphics.Color.argb(
+            (int) ((aS + (aF - aS) * offset) * alpha),
+            (int) (rS + (rF - rS) * offset),
+            (int) (gS + (gF - gS) * offset),
+            (int) (bS + (bF - bS) * offset)
+        );
+    }
+
+    /** Exact positive-angle normalizer used by Telegram's media progress drawable. */
+    public static float getCircleValue(float value) {
+        while (value > 360) {
+            value -= 360;
+        }
+        return value;
     }
 
     public static float lerp(float start, float end, float amount) {

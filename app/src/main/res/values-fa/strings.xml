@@ -180,6 +180,7 @@
     <!-- پیام‌رسانی آفلاین -->
     <string name="tab_walkie">واکی‌تاکی</string>
     <string name="tab_messages">پیام‌ها</string>
+    <string name="msg_more_options">گزینه‌های بیشتر</string>
     <string name="msg_title">پیام‌ها</string>
     <string name="msg_empty_title">هنوز گفتگویی نیست</string>
     <string name="msg_empty_body">برای شروع گفتگو به یک همتا وصل شو. پیام‌ها روی همین گوشی ذخیره می‌شن و با وصل شدن دوباره خودکار ارسال می‌شن.</string>

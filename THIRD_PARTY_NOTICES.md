@@ -78,6 +78,22 @@ The upstream three-dot animation is adapted into `org.telegram.ui.Components.Sta
 
 The adapted copies are distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original source files' explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
+## Telegram for Android — adapted animated menu drawable
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/MenuDrawable.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/MenuDrawable.java
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original file license notice:** GNU GPL version 2 or later
+
+The upstream `MenuDrawable.java` is compiled at `app/src/main/java/org/telegram/ui/ActionBar/MenuDrawable.java` and is used by HamSeda's chat-list ActionBar. It retains Telegram's hamburger-to-back animation, easing, timing and Canvas line geometry.
+
+**Changes made for HamSeda (2026-12-16):** replaced Telegram `AndroidUtilities` imports with `TelegramUiAndroidUtilities`; replaced four Theme color lookups with neutral fallbacks while the host injects the actual light/dark toolbar colors; and routed the media progress angle normalizer to an equivalent helper. No Telegram Theme, media controller, account or networking runtime is included. The menu button opens HamSeda's existing nearby-peer discovery and settings destinations; its popup dismissal animates the icon back to the hamburger state.
+
+The copied source is distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+
 ## Native Telegram-derived UI bridge
 
 `TelegramActionBarView`, `TelegramConversationCell` and `TelegramBottomNavigationView` are HamSeda-owned native Android View implementations, not copied Telegram source files. They use Telegram-derived layout proportions and interaction patterns and are mounted from the existing Compose navigation host via `AndroidView`. Only the specifically listed adapted Telegram files are represented as copied/derived source. The screens continue to bind to HamSeda state, localized strings, Room-backed conversations and local profile photos.

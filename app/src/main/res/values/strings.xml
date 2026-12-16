@@ -180,6 +180,7 @@
     <!-- Offline messaging -->
     <string name="tab_walkie">Walkie-talkie</string>
     <string name="tab_messages">Messages</string>
+    <string name="msg_more_options">More options</string>
     <string name="msg_title">Messages</string>
     <string name="msg_empty_title">No conversations yet</string>
     <string name="msg_empty_body">Connect to a peer to start chatting. Messages are stored on this phone and delivered automatically when you reconnect.</string>

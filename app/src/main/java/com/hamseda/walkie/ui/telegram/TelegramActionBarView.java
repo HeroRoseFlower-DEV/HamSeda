@@ -4,8 +4,10 @@
  */
 package com.hamseda.walkie.ui.telegram;
 
+import com.hamseda.walkie.R;
 import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
 import org.telegram.ui.ActionBar.BackDrawable;
+import org.telegram.ui.ActionBar.MenuDrawable;
 import com.hamseda.walkie.ui.telegram.TelegramTypingDotsView;
 import android.text.TextUtils;
 
@@ -15,15 +17,18 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.PopupMenu;
 
 public final class TelegramActionBarView extends LinearLayout {
     private final ImageView backButton;
     private final BackDrawable backDrawable;
+    private final MenuDrawable menuDrawable;
     private final FrameLayout avatarFrame;
     private final ImageView avatarImage;
     private final TextView avatarInitial;
@@ -44,6 +49,8 @@ public final class TelegramActionBarView extends LinearLayout {
 
         TelegramUiAndroidUtilities.initialize(context);
         backDrawable = new BackDrawable(false);
+        menuDrawable = new MenuDrawable();
+        menuDrawable.setRoundCap();
         backButton = new ImageView(context);
         backButton.setScaleType(ImageView.ScaleType.CENTER);
         backButton.setImageDrawable(backDrawable);
@@ -97,7 +104,7 @@ public final class TelegramActionBarView extends LinearLayout {
         LayoutParams searchLp = new LayoutParams(dp(44), dp(48));
         searchLp.leftMargin = dp(4);
         addView(searchButton, searchLp);
-        bind("", "", false, false, false, false, false, false, null, null, null);
+        bind("", "", false, false, false, false, false, false, false, null, null, null, null, null);
     }
 
     public void bind(
@@ -107,9 +114,12 @@ public final class TelegramActionBarView extends LinearLayout {
         boolean subtitleAccent,
         boolean typing,
         boolean showBack,
+        boolean showMenu,
         boolean showSearch,
         boolean showAvatar,
         String avatarPath,
+        View.OnClickListener discoverListener,
+        View.OnClickListener settingsListener,
         View.OnClickListener backListener,
         View.OnClickListener searchListener
     ) {
@@ -128,11 +138,22 @@ public final class TelegramActionBarView extends LinearLayout {
         subtitleView.setTextColor(subtitleAccent ? accentColor : secondaryColor);
         typingDotsView.setActive(typing, accentColor);
 
-        backButton.setVisibility(showBack ? View.VISIBLE : View.GONE);
-        backButton.setOnClickListener(backListener);
+        backButton.setVisibility(showBack || showMenu ? View.VISIBLE : View.GONE);
         backDrawable.setColor(titleColor);
         backDrawable.setRotatedColor(secondaryColor);
         backDrawable.setArrowRotation(getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 180 : 0);
+        if (showMenu) {
+            backButton.setImageDrawable(menuDrawable);
+            backButton.setContentDescription(getContext().getString(R.string.msg_more_options));
+            menuDrawable.setIconColor(titleColor);
+            menuDrawable.setBackColor(surface);
+            backButton.setOnClickListener(v -> showOverflowMenu(v, discoverListener, settingsListener));
+            backButton.invalidate();
+        } else {
+            backButton.setImageDrawable(backDrawable);
+            backButton.setContentDescription("Back");
+            backButton.setOnClickListener(backListener);
+        }
 
         avatarFrame.setVisibility(showAvatar ? View.VISIBLE : View.GONE);
         if (showAvatar) {
@@ -152,6 +173,31 @@ public final class TelegramActionBarView extends LinearLayout {
         searchButton.setColor(titleColor);
         searchButton.setContentDescription("Search");
         searchButton.setOnClickListener(searchListener);
+    }
+
+    private void showOverflowMenu(
+        View anchor,
+        View.OnClickListener discoverListener,
+        View.OnClickListener settingsListener
+    ) {
+        PopupMenu popup = new PopupMenu(getContext(), anchor);
+        popup.getMenu().add(Menu.NONE, 1, 0, getContext().getString(R.string.discovery_title));
+        popup.getMenu().add(Menu.NONE, 2, 1, getContext().getString(R.string.settings_title));
+
+        menuDrawable.setRotation(1.0f, true);
+        popup.setOnDismissListener(ignored -> menuDrawable.setRotation(0.0f, true));
+        popup.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1 && discoverListener != null) {
+                discoverListener.onClick(anchor);
+                return true;
+            }
+            if (item.getItemId() == 2 && settingsListener != null) {
+                settingsListener.onClick(anchor);
+                return true;
+            }
+            return false;
+        });
+        popup.show();
     }
 
     private static String firstCharacter(String value) {
