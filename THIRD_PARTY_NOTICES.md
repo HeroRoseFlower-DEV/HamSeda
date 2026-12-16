@@ -174,3 +174,20 @@ The HamSeda package adds UI-only adaptations at the corresponding paths under `a
 **Changes made for HamSeda (2026-12-17):** the upstream `ActionBarMenu` and `ActionBarMenuItem` are adapted rather than copied as complete files. Telegram account, reaction, animated-media, RLottie, blur, media-filter, image cache, notification-locker, MTProto and account-state dependencies are omitted. A narrow `ActionBarMenu.Host` supplies item colors and event callbacks to the next ActionBar integration stage. The popup uses Android's native `PopupWindow`, `ScrollView`, `LinearLayout`, `GradientDrawable` and lightweight property animations; Telegram's swipe-back/reaction-specific rendering and account services are not imported.
 
 The Theme compatibility facade and HamSeda-owned palette provide submenu background, item, icon and selector colors in both light and dark modes. These UI components do not call Telegram messaging controllers, storage, network, or account services. The original source is pinned by the submodule revision and the upstream popup file blob is verified by CI.
+
+
+## Telegram for Android — adapted ActionBar core host
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java
+- **Original copyright:** Nikolai Kudashov, 2013–2018.
+- **Original license:** GNU GPL version 2 or later.
+
+The core host contract is adapted into `app/src/main/java/org/telegram/ui/ActionBar/ActionBar.java`. It connects the migrated `SimpleTextView`, `ActionBarMenu`, `BackDrawable`, and Theme compatibility facade.
+
+**Changes made for HamSeda (2026-12-17):** retained the title/subtitle, back-button, menu host, search visibility, popup color, theme update and status-bar inset contracts. Removed Telegram-specific BaseFragment/navigation layout, account and messaging state, blur/glass rendering, chat avatar/media helpers, holiday effects, animated emoji and animation-service integrations. The class uses native Android FrameLayout measurement/layout and platform window insets; it does not initialize or call Telegram's account or network runtime.
+
+This is an adapted core UI host, not a byte-for-byte copy of the full 2,778-line upstream file. Original source remains available in the pinned submodule; the exact upstream blob is verified by CI.
