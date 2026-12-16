@@ -284,7 +284,7 @@ fun PttButton(
                     // a labeled graphic alone gives a TalkBack user no
                     // way to transmit at all.
                     role = Role.Button
-                    if (!enabled) disabled()
+                    if (!enabled && !transmitting) disabled()
                     customActions = buildList {
                         // Do not expose a start action while the outgoing
                         // Home screen is disabled during a route transition.
