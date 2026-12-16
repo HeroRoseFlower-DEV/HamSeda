@@ -1,0 +1,67 @@
+package com.hamseda.walkie.telegrambridge;
+
+import android.net.Uri;
+
+import java.util.List;
+
+/**
+ * Java-facing boundary between the upstream Telegram Android UI and HamSeda.
+ *
+ * The UI talks only to these projections and callbacks. Implementations must
+ * route operations to HamSeda's offline engine; Telegram MTProto, account,
+ * MessagesController and Telegram cloud storage APIs are not part of this API.
+ */
+public interface TelegramUiDataSource extends AutoCloseable {
+
+    interface Observer<T> {
+        void onChanged(T value);
+    }
+
+    interface Subscription {
+        void cancel();
+    }
+
+    interface ActionCallback {
+        void onComplete();
+        void onError(Throwable error);
+    }
+
+    interface SendCallback {
+        void onSent(String localMessageId);
+        void onError(Throwable error);
+    }
+
+    Subscription observeConversations(Observer<List<TelegramUiConversation>> observer);
+
+    Subscription observeMessages(
+        String peerId,
+        Observer<List<TelegramUiMessage>> observer
+    );
+
+    Subscription observePeerProfile(
+        String peerId,
+        Observer<TelegramUiPeerProfile> observer
+    );
+
+    Subscription observeUnreadTotal(Observer<Integer> observer);
+
+    Subscription observeOnline(Observer<Boolean> observer);
+
+    void setActivePeer(String peerId);
+
+    void setTyping(boolean typing);
+
+    void markReadVisible(String peerId, ActionCallback callback);
+
+    void sendText(
+        String peerId,
+        String text,
+        String replyToMessageId,
+        SendCallback callback
+    );
+
+    void sendAttachment(String peerId, Uri uri, SendCallback callback);
+
+    @Override
+    void close();
+}
