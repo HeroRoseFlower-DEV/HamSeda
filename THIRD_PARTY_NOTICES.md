@@ -120,3 +120,7 @@ The original source is copied without code changes to `app/src/main/java/org/tel
 - **Source file header:** no per-file copyright/license header is present in this upstream file; Telegram's official Android application source is licensed under GNU GPL version 2 or later (https://telegram.org/apps).
 
 The source is copied unchanged to `app/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java`. It keeps the upstream cubic-bezier solving algorithm and standard/emphasized interpolator constants, using the existing AndroidX Core PathParser dependency.
+
+## HamSeda-owned Telegram Theme compatibility facade
+
+`app/src/main/java/org/telegram/ui/ActionBar/Theme.java` and `com/hamseda/walkie/telegrambridge/TelegramUiPalette.java` are newly authored HamSeda compatibility code, not copied Telegram source. They provide the small `Theme.ResourcesProvider` / `Theme.Colorable` surface needed by the upcoming ActionBar port and map Telegram action-bar color keys to HamSeda's existing light/dark palette. Selector drawables and color alpha helpers are implemented locally. Holiday, remote-theme, wallpaper, animation-service and account-bound Theme features are deliberately unavailable and return safe neutral values; these classes do not load Telegram theme files or Telegram account/runtime services.
