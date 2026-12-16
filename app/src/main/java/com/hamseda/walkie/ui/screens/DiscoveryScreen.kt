@@ -471,7 +471,7 @@ private fun WaitCard(
     onStopWaiting: () -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -538,7 +538,7 @@ private fun WaitCard(
                 Button(
                     onClick = onStartWaiting,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(stringResource(R.string.mode_wait_start), fontWeight = FontWeight.Bold)
                 }
@@ -556,7 +556,7 @@ private fun ScanCard(
     onCancelConnect: () -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -607,7 +607,7 @@ private fun ScanCard(
                 Button(
                     onClick = onScanToggle,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     if (scanning) CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
@@ -639,7 +639,7 @@ private fun ModeSelector(
         Triple(TransportPreference.BLUETOOTH, R.string.transport_bluetooth, Icons.Filled.Bluetooth),
     )
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(vertical = 4.dp)) {
@@ -686,7 +686,7 @@ private fun AvailabilityCard(
         else -> stringResource(R.string.err_radio_disabled_bt)
     }
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
         Row(
@@ -710,7 +710,7 @@ private fun AvailabilityCard(
 @Composable
 private fun LocationServicesCard(message: String, onOpenSettings: () -> Unit) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -737,7 +737,7 @@ private fun LocationServicesCard(message: String, onOpenSettings: () -> Unit) {
 @Composable
 private fun PermissionRationaleCard(message: String, onGrant: () -> Unit) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -844,7 +844,7 @@ private fun DiscoverabilityCard(
 ) {
     val ready = discoverable && listening
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (ready) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surfaceVariant,
