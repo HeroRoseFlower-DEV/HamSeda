@@ -191,3 +191,24 @@ The core host contract is adapted into `app/src/main/java/org/telegram/ui/Action
 **Changes made for HamSeda (2026-12-17):** retained the title/subtitle, back-button, menu host, search visibility, popup color, theme update and status-bar inset contracts. Removed Telegram-specific BaseFragment/navigation layout, account and messaging state, blur/glass rendering, chat avatar/media helpers, holiday effects, animated emoji and animation-service integrations. The class uses native Android FrameLayout measurement/layout and platform window insets; it does not initialize or call Telegram's account or network runtime.
 
 This is an adapted core UI host, not a byte-for-byte copy of the full 2,778-line upstream file. Original source remains available in the pinned submodule; the exact upstream blob is verified by CI.
+
+
+## Telegram for Android — restricted navigation and dialogs UI adaptations
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Upstream reference files:** `ActionBarLayout.java`, `BaseFragment.java`, `INavigationLayout.java`, and `DialogsActivity.java`
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original license:** GNU GPL version 2 or later.
+
+HamSeda adds restricted, UI-only adaptations at:
+
+- `app/src/main/java/org/telegram/ui/ActionBar/ActionBarLayout.java`
+- `app/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java`
+- `app/src/main/java/org/telegram/ui/ActionBar/INavigationLayout.java`
+- `app/src/main/java/org/telegram/ui/DialogsActivity.java`
+
+These files preserve the fragment-stack, lifecycle, navigation-transition, ActionBar and conversation-list presentation contracts needed by HamSeda. They are **not byte-for-byte copies** of Telegram's complete upstream runtime. Telegram account configuration, TL message/dialog models, MessagesController, MessagesStorage, MTProto, Telegram image receivers, story services, and Telegram's global application shell are excluded. Data and actions are provided only by HamSeda's `TelegramUiDataSource` adapter and local `MessagingEngine`.
+
+The modified files are marked as HamSeda adaptations and retain the upstream attribution and GPL-2.0-or-later notice. No Telegram account or service is required to use these UI components.

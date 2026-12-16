@@ -343,7 +343,8 @@ public class ActionBarMenuItem extends FrameLayout {
         searchFieldItem = value;
         if (value) {
             ensureSearchField();
-            iconView.setVisibility(GONE);
+            searchField.setVisibility(GONE);
+            iconView.setVisibility(VISIBLE);
             textView.setVisibility(GONE);
         } else if (searchField != null) {
             searchField.setVisibility(GONE);
@@ -366,7 +367,7 @@ public class ActionBarMenuItem extends FrameLayout {
         searchField.setPadding(dp(4), 0, dp(4), 0);
         searchField.setBackgroundColor(Color.TRANSPARENT);
         searchField.setVisibility(GONE);
-        LayoutParams params = new LayoutParams(dp(240), ViewGroup.LayoutParams.MATCH_PARENT,
+        LayoutParams params = new LayoutParams(dp(224), ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.CENTER_VERTICAL);
         addView(searchField, params);
         searchField.setOnEditorActionListener((view, actionId, event) -> {
@@ -420,8 +421,13 @@ public class ActionBarMenuItem extends FrameLayout {
         searchVisible = next;
         ensureSearchField();
         searchField.setVisibility(next ? VISIBLE : GONE);
+        ViewGroup.LayoutParams itemParams = getLayoutParams();
+        if (itemParams != null) {
+            itemParams.width = dp(next ? 224 : 48);
+            setLayoutParams(itemParams);
+        }
+        iconView.setVisibility(next ? GONE : VISIBLE);
         if (next) {
-            iconView.setVisibility(GONE);
             textView.setVisibility(GONE);
             searchField.requestFocus();
             if (openKeyboard) AndroidUtilities.showKeyboard(searchField);

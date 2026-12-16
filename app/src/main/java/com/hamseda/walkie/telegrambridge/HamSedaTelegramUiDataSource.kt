@@ -44,6 +44,23 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         return observe(projection, observer)
     }
 
+    override fun observeLivePeer(
+        observer: TelegramUiDataSource.Observer<TelegramUiLivePeerState>,
+    ): TelegramUiDataSource.Subscription {
+        val projection = combine(
+            engine.livePeerId,
+            engine.livePeerName,
+            engine.livePeerProfile,
+        ) { peerId, displayName, profile ->
+            TelegramUiLivePeerState(
+                peerId = peerId,
+                displayName = displayName,
+                profile = TelegramUiModelMapper.peerProfile(profile),
+            )
+        }
+        return observe(projection, observer)
+    }
+
     override fun observeMessages(
         peerId: String,
         observer: TelegramUiDataSource.Observer<MutableList<TelegramUiMessage>>,

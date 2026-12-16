@@ -47,6 +47,7 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
     private int customSubtitleColor;
     private int itemsBackgroundColor;
     private int itemsColor;
+    private int titleStartInset = 72;
 
     public interface OnSearchFieldVisibilityListener {
         void onSearchFieldVisibilityChanged(boolean visible);
@@ -107,7 +108,7 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
 
     private void updateTitleBounds() {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) titleTextView.getLayoutParams();
-        lp.leftMargin = dp(72);
+        lp.leftMargin = dp(titleStartInset);
         lp.rightMargin = menu == null ? dp(16) : menu.getMeasuredWidth() + dp(8);
         lp.gravity = (centeredTitle ? Gravity.CENTER_HORIZONTAL : Gravity.LEFT) | Gravity.CENTER_VERTICAL;
         titleTextView.setLayoutParams(lp);
@@ -302,6 +303,22 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
         if (subtitleTextView != null) subtitleTextView.setTextColor(color);
     }
 
+    public void setTitleStartInset(int valueDp) {
+        titleStartInset = Math.max(56, valueDp);
+        updateTitleBounds();
+        if (subtitleTextView != null) {
+            FrameLayout.LayoutParams subtitleParams =
+                (FrameLayout.LayoutParams) subtitleTextView.getLayoutParams();
+            subtitleParams.leftMargin = dp(titleStartInset);
+            subtitleTextView.setLayoutParams(subtitleParams);
+        }
+        requestLayout();
+    }
+
+    public int getTitleStartInset() {
+        return titleStartInset;
+    }
+
     public void centerTitle() {
         centeredTitle = true;
         titleTextView.setGravity(Gravity.CENTER);
@@ -386,8 +403,8 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
             int menuLeft = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 0 : width - menuWidth;
             menu.layout(menuLeft, contentTop, menuLeft + menuWidth, contentBottom);
         }
-        int titleLeft = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? menuWidth + dp(8) : dp(72);
-        int titleRight = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? width - dp(72) : width - menuWidth - dp(8);
+        int titleLeft = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? menuWidth + dp(8) : dp(titleStartInset);
+        int titleRight = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? width - dp(titleStartInset) : width - menuWidth - dp(8);
         int titleWidth = Math.max(0, titleRight - titleLeft);
         int titleHeight = titleTextView.getMeasuredHeight();
         int titleTop = subtitleTextView == null ? centerY - titleHeight / 2 : centerY - dp(19);

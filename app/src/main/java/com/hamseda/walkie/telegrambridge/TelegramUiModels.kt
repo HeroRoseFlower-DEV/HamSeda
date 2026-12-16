@@ -49,3 +49,11 @@ data class TelegramUiPeerProfile(
 data class TelegramUiPeerProfileState(
     val profile: TelegramUiPeerProfile?,
 )
+
+
+/** Live peer currently connected through HamSeda's local transport session. */
+data class TelegramUiLivePeerState(
+    val peerId: String,
+    val displayName: String,
+    val profile: TelegramUiPeerProfile?,
+)

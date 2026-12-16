@@ -34,6 +34,8 @@ public interface TelegramUiDataSource extends AutoCloseable {
 
     Subscription observeConversations(Observer<List<TelegramUiConversation>> observer);
 
+    Subscription observeLivePeer(Observer<TelegramUiLivePeerState> observer);
+
     Subscription observeMessages(
         String peerId,
         Observer<List<TelegramUiMessage>> observer
