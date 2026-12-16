@@ -141,3 +141,17 @@ https://github.com/TelegramMessenger/Telegram-Android
 این کد، نسخهٔ کامل upstream نیست؛ بخش‌هایی که به اکانت، مدل پیام، فیلترهای تلگرام، RLottie، emoji، reactions، image cache و blur وابسته‌اند عمداً در آداپتور هم‌صدا وارد نشده‌اند. رویدادهای منو از طریق `ActionBarMenu.Host` به صفحهٔ میزبان تحویل داده می‌شوند.
 
 این مرحله هنوز ActionBar اصلی تلگرام را به MainActivity متصل نمی‌کند. مرحلهٔ بعدی، اقتباس/انتقال `ActionBar.java` و اتصال آن به `SimpleTextView`، `ActionBarMenu` و Theme هم‌صدا است؛ پس از آن سراغ BaseFragment و navigation stack می‌رویم.
+
+
+## مرحلهٔ هستهٔ ActionBar (۱۷ دسامبر ۲۰۲۶)
+
+کلاس `ActionBar.java` به‌صورت اقتباس UI-only اضافه شد و اکنون اجزای زیر را به هم متصل می‌کند:
+- `SimpleTextView` برای title و subtitle.
+- `BackDrawable` برای back button.
+- `ActionBarMenu` برای منوی افقی، آیتم‌ها و جست‌وجو.
+- `Theme` برای رنگ‌های light/dark و به‌روزرسانی ظاهر.
+- Android WindowInsets برای اشغال اختیاری فضای status bar.
+
+این کلاس از Fragment stack، account/message models، blur/glass، avatar/media runtime و Telegram network/storage استفاده نمی‌کند. فایل upstream کامل ۲۷۷۸ خط است؛ این پیاده‌سازی بخش هستهٔ قابل‌استفاده در هم‌صدا را اقتباس می‌کند و کپی کامل آن نیست.
+
+**نکتهٔ اتصال:** در این مرحله کلاس ActionBar مستقل و آمادهٔ میزبانی است؛ `TelegramActionBarView` فعلی در Compose هنوز به‌عنوان host صفحه‌ها باقی مانده تا مهاجرت بعدی بتواند avatar، typing indicator و callbacks مختص HamSeda را بدون regression به ActionBar جدید منتقل کند.
