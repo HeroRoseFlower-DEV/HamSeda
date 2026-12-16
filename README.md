@@ -23,7 +23,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Connection-Wi--Fi%20Direct%20%7C%20Bluetooth-356AE6" alt="Wi-Fi Direct and Bluetooth">
-  <img src="https://img.shields.io/badge/License-GPL--3.0--only-blue" alt="GNU GPL v3.0-only">
+  <img src="https://img.shields.io/badge/License-GPL--2.0--or--later-blue" alt="GNU GPL v2 or later">
 </p>
 
 ---
@@ -72,7 +72,7 @@
 
 ### مجوز و کدهای اقتباس‌شده
 
-کد منبع نسخهٔ فعلی و نسخه‌های ترکیبی بعدی تحت **GNU GPL-3.0-only** منتشر می‌شود. مجوز Apache 2.0 که برای نسخه‌های پیشین استفاده شده بود، در فایل [LICENSE-APACHE-2.0](LICENSE-APACHE-2.0) برای نگهداری سابقه محفوظ است. اجزای اقتباس‌شده از پروژهٔ رسمی اندروید تلگرام و تغییرات انجام‌شده در [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) ثبت شده‌اند. این پروژه مستقل و غیررسمی است و از نام یا نشان تجاری تلگرام به‌عنوان برند برنامه استفاده نمی‌کند.
+کد منبع نسخهٔ فعلی و نسخه‌های ترکیبی بعدی تحت **GNU GPL-2.0-or-later** منتشر می‌شود. مجوز Apache 2.0 که برای نسخه‌های پیشین استفاده شده بود، در فایل [LICENSE-APACHE-2.0](LICENSE-APACHE-2.0) برای نگهداری سابقه محفوظ است. اجزای اقتباس‌شده از پروژهٔ رسمی اندروید تلگرام و تغییرات انجام‌شده در [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) ثبت شده‌اند. این پروژه مستقل و غیررسمی است و از نام یا نشان تجاری تلگرام به‌عنوان برند برنامه استفاده نمی‌کند.
 
 ### دریافت برنامه
 
@@ -100,7 +100,7 @@ gradlew.bat :app:assembleDebug
 
 برای گزارش باگ یا پیشنهاد قابلیت، یک مورد در بخش [Issues](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) ثبت کنید. ذکر مدل هر دو گوشی، نسخهٔ اندروید، روش اتصال و مراحل بازتولید مشکل به بررسی سریع‌تر کمک می‌کند.
 
-[مشاهدهٔ کد منبع](https://github.com/HeroRoseFlower-DEV/HamSeda) · [گزارش مشکل](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) · [مجوز GPL-3.0-only](LICENSE)
+[مشاهدهٔ کد منبع](https://github.com/HeroRoseFlower-DEV/HamSeda) · [گزارش مشکل](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) · [مجوز GPL-2.0-or-later](LICENSE)
 
 ---
 
@@ -146,7 +146,7 @@ gradlew.bat :app:assembleDebug
 
 ### License and adapted source
 
-The current combined source distribution is licensed under **GNU GPL-3.0-only**. The Apache 2.0 license used for earlier versions is retained in [LICENSE-APACHE-2.0](LICENSE-APACHE-2.0) for historical attribution. Adapted components from the official Telegram Android source and their changes are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). HamSeda is an independent, unofficial project and is not endorsed by Telegram.
+The current combined source distribution is licensed under **GNU GPL-2.0-or-later**. The Apache 2.0 license used for earlier versions is retained in [LICENSE-APACHE-2.0](LICENSE-APACHE-2.0) for historical attribution. Adapted components from the official Telegram Android source and their changes are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). HamSeda is an independent, unofficial project and is not endorsed by Telegram.
 
 ### Get HamSeda
 
@@ -174,4 +174,4 @@ gradlew.bat :app:assembleDebug
 
 Report bugs or request features through [GitHub Issues](https://github.com/HeroRoseFlower-DEV/HamSeda/issues). Include both phone models, Android versions, the connection method, and steps to reproduce the issue whenever possible.
 
-[Source code](https://github.com/HeroRoseFlower-DEV/HamSeda) · [Report an issue](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) · [GPL-3.0-only License](LICENSE)
+[Source code](https://github.com/HeroRoseFlower-DEV/HamSeda) · [Report an issue](https://github.com/HeroRoseFlower-DEV/HamSeda/issues) · [GPL-2.0-or-later License](LICENSE)

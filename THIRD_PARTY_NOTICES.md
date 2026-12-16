@@ -24,7 +24,7 @@ The original Telegram `DividerCell` drawing and measurement implementation has b
 
 **Changes made for HamSeda (2026-12-16):** renamed and moved the class into the HamSeda package; removed Telegram's `AndroidUtilities` and `Theme.ResourcesProvider` dependencies; replaced theme lookups with a color supplied by the Compose host; removed the original vertical cell padding to preserve HamSeda's compact conversation row height; added an AndroidView Compose bridge with view reuse.
 
-The copied source is distributed under the repository's GPL-3.0-only licensing selection, relying on the original file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+The copied source is distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
 HamSeda is an independent, unofficial application. It does not include Telegram's application logo or claim to be an official Telegram client. No Telegram trademark license is granted by this notice.
 
@@ -41,7 +41,7 @@ The `TYPE_TEXT` path-generation logic from `MessageDrawable.generatePath()` has 
 
 **Changes made for HamSeda (2026-12-16):** extracted only the rounded message-body and tail path; removed Telegram's global theme, wallpaper, gradient, bitmap, NinePatch and account dependencies; replaced `AndroidUtilities.dp` and `SharedConfig.bubbleRadius` with injected density and fixed 17dp/6dp geometry matching HamSeda's existing design; added a cached no-tail path for grouped messages; and kept the shadow/fill paints local to the Drawable. The Compose host continues to render the message text, timestamp and delivery ticks from HamSeda's own message model.
 
-The adapted copy is distributed under GNU GPL version 3.0 only, relying on the official Telegram Android app's published “GNU GPL v. 2 or later” license grant. The full license text is in [LICENSE](LICENSE).
+The adapted copy is distributed under GNU GPL version 2 or later, relying on the official Telegram Android app's published “GNU GPL v. 2 or later” license grant. The full license text is in [LICENSE](LICENSE).
 
 
 ## Telegram for Android — adapted animated back arrow drawable
@@ -58,7 +58,7 @@ The original upstream `BackDrawable.java` is copied into `app/src/main/java/org/
 
 **Changes made for HamSeda (2026-12-16):** added the `TelegramUiAndroidUtilities` shim, initialized from the host view's density, and switched the action bar's ImageView to the upstream `BackDrawable`. The original source's copyright and GPL notice are preserved in the file header.
 
-The copied source is distributed under the repository's GPL-3.0-only licensing selection, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+The copied source is distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
 ## Native Telegram-derived UI bridge
 
