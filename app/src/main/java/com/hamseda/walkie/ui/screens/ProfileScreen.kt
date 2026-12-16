@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -36,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -62,6 +60,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.ui.components.PeerAvatar
+import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.vm.ProfileViewModel
@@ -92,9 +91,6 @@ fun ProfileScreen(
     val nameSavedTick by vm.nameSavedTick.collectAsStateWithLifecycle()
     val photoBusy by vm.photoBusy.collectAsStateWithLifecycle()
     val photoActionFailed by vm.photoActionFailed.collectAsStateWithLifecycle()
-    // Resolved theme passed from MainActivity (honors the user's ThemeMode
-    // override) — not isSystemInDarkTheme().
-    val headerBg = if (dark) TelegramColors.InputBarDark else Color.White
 
     // rememberSaveable: rotation must not lose an unsaved name edit.
     var name by rememberSaveable { mutableStateOf<String?>(null) }
@@ -145,32 +141,12 @@ fun ProfileScreen(
 
     Scaffold(
         topBar = {
-            Surface(color = headerBg, shadowElevation = 2.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (!onboarding) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                tint = if (dark) Color.White else Color(0xFF222222),
-                            )
-                        }
-                    }
-                    Text(
-                        text = stringResource(
-                            if (onboarding) R.string.profile_setup_title else R.string.profile_title,
-                        ),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = if (dark) Color.White else Color(0xFF222222),
-                    )
-                }
-            }
+            HamSedaTopBar(
+                title = stringResource(
+                    if (onboarding) R.string.profile_setup_title else R.string.profile_title,
+                ),
+                onBack = if (onboarding) null else onBack,
+            )
         },
         containerColor = Color.Transparent,
     ) { padding ->
@@ -292,7 +268,7 @@ fun ProfileScreen(
                 placeholder = { Text(stringResource(R.string.profile_name_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
@@ -308,7 +284,7 @@ fun ProfileScreen(
                 onClick = { saveName() },
                 enabled = name != null && !savingName && (!onboarding || !name.isNullOrBlank()),
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TelegramColors.SendButton,
                 ),
