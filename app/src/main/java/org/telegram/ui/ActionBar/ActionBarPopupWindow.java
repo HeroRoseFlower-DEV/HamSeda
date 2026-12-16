@@ -212,7 +212,7 @@ public class ActionBarPopupWindow extends PopupWindow {
 
         public void setShownFromBottom(boolean value) {
             shownFromBottom = value;
-            scrollView.setVerticalGravity(value ? Gravity.BOTTOM : Gravity.TOP);
+            scrollView.scrollTo(0, value ? itemsLayout.getMeasuredHeight() : 0);
         }
 
         public boolean isShownFromBottom() {
