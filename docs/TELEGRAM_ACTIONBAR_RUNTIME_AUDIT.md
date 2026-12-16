@@ -161,3 +161,20 @@ CI وجود قابلیت‌های اصلی text view و نبود import/referenc
 Palette هم‌صدا اکنون color keyهای زیرمنو را برای حالت روشن/تیره ارائه می‌دهد. انیمیشن popup با Android Property Animator پیاده شده و در این مرحله تنها از Viewهای native استفاده می‌کند.
 
 **محدودهٔ خروج:** منو و popup قابل‌کامپایل مستقل در نظر گرفته شده‌اند؛ این مرحله هنوز `ActionBar.java`، `ActionBarLayout` یا Fragment stack را منتقل یا فعال نمی‌کند. معیار پذیرش نهایی، اجرای CI و تست تعاملی روی APIهای پشتیبانی‌شده است.
+
+
+## انتقال هستهٔ ActionBar (۱۷ دسامبر ۲۰۲۶)
+
+کلاس `org.telegram.ui.ActionBar.ActionBar` در شاخهٔ `feature/telegram-actionbar-core-20261217` اضافه شد. این کلاس هستهٔ نوار بالا را به اجزای مراحل قبلی متصل می‌کند:
+
+- عنوان و زیرعنوان با `SimpleTextView` منتقل‌شده.
+- دکمهٔ بازگشت با `BackDrawable`.
+- ساخت و میزبانی `ActionBarMenu` و تحویل رویدادهای آیتم به callback میزبان.
+- هماهنگی وضعیت باز/بسته‌شدن search field با عنوان و زیرعنوان.
+- رنگ‌بندی از Theme facade و به‌روزرسانی رنگ منو/آیکون‌ها.
+- دریافت inset نوار وضعیت از Android WindowInsets و اندازه‌گیری/چیدمان native.
+
+### موارد خارج از محدوده
+فایل upstream کامل ۲۷۷۸ خط دارد؛ کپی کامل آن وابستگی‌های متعددی به BaseFragment، navigation layout، حساب و پیام، blur/glass، آواتار گفتگو، media filters، holiday effects، animated emoji و سرویس‌های انیمیشن وارد می‌کرد. این موارد عمداً حذف شده‌اند. نسخهٔ هم‌صدا اقتباس سازگار از قراردادهای اصلی است، نه پورت byte-for-byte.
+
+این مرحله هنوز جایگزینی مستقیم `TelegramActionBarView` در تمام صفحات Compose نیست؛ ابتدا هستهٔ مستقل ActionBar و اتصال درونی آن به text/menu/theme primitives آماده شده است. مرحلهٔ بعدی، مهاجرت host فعلی صفحه‌ها به این هسته با حفظ avatar/typing/search و بررسی insetها در Android 8 تا نسخه‌های جدید است.
