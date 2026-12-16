@@ -74,6 +74,10 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         observer: TelegramUiDataSource.Observer<Boolean>,
     ): TelegramUiDataSource.Subscription = observe(engine.online, observer)
 
+    override fun observePeerTyping(
+        observer: TelegramUiDataSource.Observer<Boolean>,
+    ): TelegramUiDataSource.Subscription = observe(engine.peerTyping, observer)
+
     override fun setActivePeer(peerId: String?) {
         engine.setActivePeer(peerId)
     }

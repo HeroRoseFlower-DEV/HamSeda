@@ -48,6 +48,8 @@ public interface TelegramUiDataSource extends AutoCloseable {
 
     Subscription observeOnline(Observer<Boolean> observer);
 
+    Subscription observePeerTyping(Observer<Boolean> observer);
+
     void setActivePeer(@Nullable String peerId);
 
     void setTyping(boolean typing);

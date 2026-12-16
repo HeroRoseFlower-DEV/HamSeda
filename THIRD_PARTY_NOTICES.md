@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Telegram for Android — pinned upstream source tree
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7` (13.4.6 / 7421)
+- **Local path:** `vendor/Telegram-Android` (Git submodule)
+- **Upstream license:** GNU GPL version 2 or later; original per-file copyright and license headers are retained in the upstream tree.
+
+The submodule is pinned to an immutable commit. It is an unmodified source reference; files later copied or adapted into HamSeda source directories must receive their own per-file attribution and change description below. CI verifies the submodule revision and the presence of the upstream dialogs, chat, ActionBar and composer entry points.
+
 ## Telegram for Android — adapted conversation-list divider
 
 - **Upstream project:** Telegram for Android
