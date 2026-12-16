@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.PeerAvatar
+import com.hamseda.walkie.ui.telegram.TelegramSourceDivider
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.theme.HamSedaColors
@@ -239,9 +239,11 @@ fun MessagesScreen(
                             onClick = { onOpenChat(conv.peerId) },
                             dark = dark,
                         )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 72.dp),
-                            thickness = 0.5.dp,
+                        TelegramSourceDivider(
+                            modifier = Modifier
+                                .padding(start = 72.dp)
+                                .fillMaxWidth()
+                                .height(1.dp),
                             color = if (dark) TelegramColors.DividerDark
                             else TelegramColors.DividerLight,
                         )
