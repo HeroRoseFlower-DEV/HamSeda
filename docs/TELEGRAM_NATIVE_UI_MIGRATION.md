@@ -63,10 +63,10 @@ The audit is based on the checked-in source tree and build files, not on earlier
 
 ## Current status on this branch
 
-- Stage 0: source pin and boundary documentation are being established in this PR.
-- Stage 1: baseline inventory has started; the full transitive dependency graph is **not yet complete**.
+- Stage 0: complete for source pinning and engineering boundary documentation. The GPL-2.0 integration/distribution compatibility review remains a prerequisite before packaging imported source.
+- Stage 1: direct imports of the principal navigation, theme, dialogs, chat, composer, message-cell and helper entry points have been inspected; see `TELEGRAM_UI_DEPENDENCY_AUDIT.md`. The recursive class/resource/native dependency closure is still in progress.
 - Stages 2–9: not yet implemented.
-- Existing app UI/build configuration is intentionally unchanged in this foundation commit. A source pin is not evidence that the upstream UI is already integrated.
+- Existing app UI/build configuration is intentionally unchanged. A source pin and import audit are not evidence that the upstream UI is already integrated.
 
 ## Acceptance gates
 
