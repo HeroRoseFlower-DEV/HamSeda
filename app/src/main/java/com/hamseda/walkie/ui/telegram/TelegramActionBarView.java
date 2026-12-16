@@ -1,7 +1,6 @@
 /*
- * Native Android action bar adapted for HamSeda from Telegram's lightweight
- * ActionBar interaction patterns. Navigation glyph animation is adapted from
- * Telegram's BackDrawable; text, colors and callbacks are supplied by HamSeda.
+ * Native Android action bar host for HamSeda. The navigation Drawable is the
+ * upstream Telegram BackDrawable; HamSeda supplies text, colors and callbacks.
  */
 package com.hamseda.walkie.ui.telegram;
 
