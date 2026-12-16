@@ -134,8 +134,13 @@ public final class ChatMessageCell extends FrameLayout {
             density
         );
         content.setBackground(bubble);
-        content.setMaxWidth(Math.max(dp(120), maxBubbleWidth));
         content.setMinimumWidth(dp(68));
+        int innerMaxWidth = Math.max(dp(98), maxBubbleWidth - dp(22));
+        messageView.setMaxWidth(innerMaxWidth);
+        attachmentView.setMaxWidth(innerMaxWidth);
+        replyView.setMaxWidth(innerMaxWidth);
+        flagsView.setMaxWidth(innerMaxWidth);
+        metadataView.setMaxWidth(innerMaxWidth);
         messageView.setTextColor(textColor);
         attachmentView.setTextColor(textColor);
         replyView.setTextColor(dark ? 0xffc4d2df : 0xff406779);
