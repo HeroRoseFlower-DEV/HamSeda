@@ -1,0 +1,90 @@
+# ممیزی زنجیره وابستگی ActionBar و ActionBarLayout تلگرام
+
+## دامنه و نتیجه
+
+این ممیزی روی همان revision ثابت ثبت‌شده در `vendor/Telegram-Android` انجام شده است:
+
+- Repository: `TelegramMessenger/Telegram-Android`
+- Commit: `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- هدف ممیزی: انتقال واقعی `ActionBar` و سپس `ActionBarLayout` بدون واردکردن حساب، MTProto، دیتابیس یا شبکه تلگرام به هم‌صدا.
+
+**نتیجه:** انتقال مستقیم دو فایل به `app/src/main/java` در وضعیت فعلی ایمن یا قابل‌کامپایل نیست. این دو کلاس به لایه‌های زیادی از Runtime تلگرام وابسته‌اند. بنابراین این شاخه زنجیره وابستگی و شناسه دقیق سورس را قفل می‌کند؛ انتقال اجرایی باید به‌صورت زیرمرحله‌های کامپایل‌پذیر و با جایگزینی وابستگی‌های backend انجام شود. این سند ادعای فعال‌شدن ActionBar یا ActionBarLayout را ندارد.
+
+## اندازه و شناسه سورس upstream
+
+| کلاس | خطوط | اندازه بایت | Git blob |
+|---|---:|---:|---|
+| `ActionBar.java` | 2,778 | 115,412 | `b787c2fafceb858a77c91ef7cbb51be3a2577ba0` |
+| `ActionBarLayout.java` | 3,743 | 169,186 | `6295e1060b3c232fa5535318618fd4fa391438af` |
+| `BaseFragment.java` | 1,771 | 61,442 | `b152aac3307395516a8ce977216c5f08aaca2f0d` |
+| `ActionBarMenu.java` | 720 | 26,508 | `49c4c96c20a07e773f332aa158ada3c0807372fc` |
+| `ActionBarMenuItem.java` | 2,918 | 124,469 | `173d8c0bb8ee43883f54bdfbde866bdfff02c198` |
+| `INavigationLayout.java` | 468 | 16,275 | `308858460b37a4543979c6ce370d30722baac0d5` |
+
+فقط `ActionBar.java` و `ActionBarLayout.java` روی‌هم بیش از 5,500 خط کد دارند. علاوه بر importهای Android/AndroidX، به‌ترتیب 28 و 30 import از بسته‌های Telegram و animatorهای جانبی دارند. `BaseFragment` نیز 36 import از همین خانواده‌ها دارد.
+
+## گراف وابستگی مشاهده‌شده
+
+### ActionBar
+
+```
+ActionBar
+ ├─ Android Framework / AndroidX RecyclerView
+ ├─ Theme + ResourcesProvider + Colorable
+ ├─ AndroidUtilities + LocaleController + NotificationCenter
+ ├─ ActionBarMenu
+ │   └─ ActionBarMenuItem
+ │       ├─ ActionBarPopupWindow
+ │       ├─ Search / FiltersView
+ │       ├─ RLottie / emoji / image / blur helpers
+ │       └─ Telegram animation helpers
+ ├─ LayoutHelper + SimpleTextView + SectionsScrollView
+ ├─ ChatAvatarContainer / BackupImageView
+ ├─ AnimatedEmojiDrawable / FireworksEffect / SnowflakesEffect
+ └─ Blur / Glass / MainTabs integrations
+```
+
+این فهرست صرفاً مجموعه importها نیست؛ بعضی از انواعِ بدون import نیز از کلاس‌های هم‌پکیج ActionBar استفاده می‌کنند. به همین دلیل اضافه‌کردن فقط `ActionBar.java` کافی نیست.
+
+### ActionBarLayout
+
+```
+ActionBarLayout
+ ├─ INavigationLayout
+ ├─ BaseFragment stack
+ │   └─ ActionBar + Theme + fragment lifecycle
+ ├─ AndroidUtilities / Utilities / LayoutHelper
+ ├─ AnimationNotificationsLocker / SharedConfig / BuildVars / FileLog
+ ├─ ImageLoader / MessagesController
+ ├─ LaunchActivity / ChatActivity / MainTabsActivity
+ ├─ ChatAttachAlert / AttachSheetDialog / Bulletin / GroupCallPip
+ ├─ StoryViewer / BotWebViewSheet / EmptyBaseFragment
+ └─ FloatingDebug + view/inset/transition helpers
+```
+
+### وابستگی ممنوع برای انتقال به هم‌صدا
+
+`BaseFragment` و برخی مسیرهای `ActionBarLayout` مستقیماً به اجزایی از حساب و پیام‌رسانی تلگرام متصل‌اند؛ از جمله `AccountInstance`، `MessagesController`، `MessagesStorage`، `SendMessagesHelper`، `UserConfig`، `ConnectionsManager` و `TLRPC`.
+
+این اجزا نباید برای راه‌اندازی UI وارد هم‌صدا شوند. داده و عملیات باید از مرز `TelegramUiDataSource` و قراردادهای navigation هم‌صدا عبور کنند. هر فراخوانی مربوط به account/network/storage باید حذف یا به adapter هم‌صدا تبدیل شود؛ stub خامی که صرفاً بیلد را سبز کند، قابل‌قبول نیست.
+
+## ترتیب اجرایی پیشنهادی برای ادامه
+
+1. **بستن قراردادهای پایه:** theme/color provider، density/animation utility، string/resource provider، image placeholder/receiver و navigation delegate؛ بدون هیچ وابستگی به Telegram account یا MTProto.
+2. **انتقال ActionBar:** انتقال زنجیرهٔ لازم از `ActionBar`، `ActionBarMenu`، `ActionBarMenuItem` و popupها؛ قابلیت‌های اختصاصی تلگرام که در هم‌صدا backend ندارند باید پشت interface خاموش/جدا شوند، نه اینکه controller تلگرام وارد شود. هر زیرمرحله باید به‌تنهایی compile شود.
+3. **انتقال BaseFragment محدودشده:** lifecycle و view ownership لازم برای UI، با پیاده‌سازی host هم‌صدا؛ نه انتقال کامل controllerهای حساب تلگرام.
+4. **انتقال ActionBarLayout:** اضافه‌کردن navigation stack و transitionها پس از آماده‌شدن BaseFragment و ActionBar. مقصدها باید با delegate هم‌صدا مدیریت شوند و back/gesture/insets روی Android 8 تا 17 تست شوند.
+5. **فعال‌سازی در MainActivity:** فقط پس از داشتن حداقل یک صفحهٔ واقعی Telegram-based و تست بازگشت، چرخش، RTL، IME و نوار ناوبری سه‌دکمه‌ای.
+
+## مرز فعلی برنامه
+
+- `BackDrawable` و `MenuDrawable` از revision پین‌شده در کد فعال استفاده می‌شوند.
+- `TelegramActionBarView` هنوز میزبان انتقالی دست‌ساز است؛ جایگزین `ActionBar` اصلی تلگرام نیست.
+- `ActionBarLayout` و stack صفحات Telegram هنوز در چرخه اجرایی برنامه فعال نیستند.
+- `Compose` تا مهاجرت صفحه‌ها باید باقی بماند؛ حذف زودهنگام آن برنامه را از مسیرهای فعال فعلی محروم می‌کند.
+
+## اعتبارسنجی
+
+اسکریپت `.github/scripts/verify-telegram-actionbar-source-lock.sh` commit و Git blob فایل‌های پایه را با شناسه‌های بالا مقایسه می‌کند. این قفل مانع از آن می‌شود که انتقال مرحله‌ای ناخواسته روی revision متفاوت انجام شود.
+
+**معیار خروج این ممیزی:** سورس و وابستگی‌های واقعی شناسایی و قفل شده‌اند. معیار خروج مرحله انتقال هنوز build موفق، تست‌های واحد/یکپارچگی و فعال‌شدن واقعی در برنامه است؛ این ممیزی به‌تنهایی آن معیار را برآورده نمی‌کند.
