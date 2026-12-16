@@ -274,7 +274,8 @@ public final class DialogsActivity extends BaseFragment {
                 "",
                 0,
                 livePeerProfile == null ? null : livePeerProfile.getPhotoPath(),
-                dark
+                dark,
+                true
             );
             rowsContainer.addView(livePeerCell, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -368,7 +369,8 @@ public final class DialogsActivity extends BaseFragment {
             formatTime(conversation.getTimestamp()),
             conversation.getUnreadCount(),
             profile == null ? null : profile.getPhotoPath(),
-            dark
+            dark,
+            conversation.getOnline()
         );
     }
 

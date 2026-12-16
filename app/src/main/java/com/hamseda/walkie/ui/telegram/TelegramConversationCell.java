@@ -118,10 +118,16 @@ public final class TelegramConversationCell extends LinearLayout {
     }
 
     public void bind(String name, String preview, String time, int unread, String photoPath, boolean dark) {
+        bind(name, preview, time, unread, photoPath, dark, false);
+    }
+
+    public void bind(String name, String preview, String time, int unread,
+                     String photoPath, boolean dark, boolean online) {
         String safeName = name == null || name.trim().isEmpty() ? " " : name.trim();
         nameView.setText(safeName);
         previewView.setText(preview == null ? "" : preview);
-        timeView.setText(time == null ? "" : time);
+        timeView.setText(online ? getContext().getString(com.hamseda.walkie.R.string.msg_online)
+            : (time == null ? "" : time));
         unreadView.setText(String.valueOf(Math.min(99, Math.max(0, unread))));
         unreadView.setVisibility(unread > 0 ? View.VISIBLE : View.GONE);
 
@@ -130,7 +136,7 @@ public final class TelegramConversationCell extends LinearLayout {
         int dividerColor = dark ? 0xff293847 : 0xffe6e8eb;
         nameView.setTextColor(title);
         previewView.setTextColor(secondary);
-        timeView.setTextColor(unread > 0 ? 0xff3390ec : secondary);
+        timeView.setTextColor(unread > 0 || online ? 0xff3390ec : secondary);
         divider.setBackgroundColor(dividerColor);
         setBackgroundColor(dark ? 0xff17212b : 0xffffffff);
 
