@@ -71,7 +71,10 @@ fun MessagesScreen(
         update = { layout ->
             layoutState.value = layout
             Theme.setDarkTheme(dark)
-            layout.refreshTheme()
+            // setDarkTheme refreshes the active Fragment only when the palette
+            // actually changes. Do not refresh the whole stack on every
+            // Compose recomposition; it would rebind the dialogs list and
+            // disturb ListView's scroll position.
             (layout.currentFragment as? DialogsActivity)?.apply {
                 updateCallbacks(
                     object : DialogsActivity.Callbacks {
