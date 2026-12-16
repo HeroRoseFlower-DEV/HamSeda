@@ -13,17 +13,17 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -32,11 +32,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.ui.theme.TelegramColors
+import com.hamseda.walkie.ui.telegram.TelegramMessageBubbleDrawable
+import kotlin.math.roundToInt
 
 /**
- * Faithful Telegram message bubble, reimplemented from the official Android
- * source's geometry (org.telegram.ui.ActionBar.MessageDrawable and
- * Cells/ChatMessageCell) — measurements only, no copied code.
+ * HamSeda's Compose message layout backed by an adapted copy of Telegram
+ * Android's original MessageDrawable TYPE_TEXT path generator. The text,
+ * inline time, delivery ticks and message state remain native HamSeda UI;
+ * only the bubble shape is drawn by the source-derived Android Drawable.
  *
  * Geometry tokens (dp):
  * - corner radius 17 (SharedConfig.bubbleRadius), 6 for corners adjacent to a
@@ -84,15 +87,25 @@ fun TelegramBubble(
         else -> Color(0xFF16233D)
     }
 
-    // Telegram never flips message sides with layout direction: outgoing is
-    // always on the right (tail bottom-right), incoming always on the left
-    // (tail bottom-left). The canonical path draws the tail on the right, so
-    // mirror only for incoming — this must NOT derive from LocalLayoutDirection
-    // (the old `isRtl == isFromMe` put outgoing tails on the left in Persian).
-    val mirror = !isFromMe
+    // MessageDrawable draws outgoing tails at the physical right and incoming
+    // tails at the physical left. Do not derive direction from RTL layout.
     val drawTail = isLastInGroup
     val topNear = !isFirstInGroup
     val bottomNear = !isLastInGroup
+    val density = LocalDensity.current.density
+    val bubbleDrawable = remember(
+        isFromMe, topNear, bottomNear, drawTail, bg, shadow, density,
+    ) {
+        TelegramMessageBubbleDrawable(
+            isOut = isFromMe,
+            isTopNear = topNear,
+            isBottomNear = bottomNear,
+            drawTail = drawTail,
+            backgroundColor = bg.toArgb(),
+            shadowColor = shadow.toArgb(),
+            density = density,
+        )
+    }
 
     // Inline time + ticks at the end of the text flow, like Telegram.
     val annotated = buildAnnotatedString {
@@ -134,27 +147,15 @@ fun TelegramBubble(
         Box(modifier = Modifier.widthIn(max = maxBubbleWidth)) {
             Canvas(
                 modifier = Modifier.matchParentSize().drawWithCache {
-                    // Bubble geometry changes only when its measured size or
-                    // grouping changes. Cache the Path rather than allocating
-                    // it on every redraw while the message list scrolls.
-                    val path = telegramBubblePath(
-                        size = size,
-                        density = this,
-                        topNear = topNear,
-                        bottomNear = bottomNear,
-                        drawTail = drawTail,
-                    )
                     onDrawBehind {
-                        if (mirror) {
-                            scale(
-                                scaleX = -1f,
-                                scaleY = 1f,
-                                pivot = Offset(size.width / 2f, 0f),
-                            ) {
-                                drawBubbleWithShadow(path, bg, shadow)
-                            }
-                        } else {
-                            drawBubbleWithShadow(path, bg, shadow)
+                        drawIntoCanvas { composeCanvas ->
+                            bubbleDrawable.setBounds(
+                                0,
+                                0,
+                                size.width.roundToInt(),
+                                size.height.roundToInt(),
+                            )
+                            bubbleDrawable.draw(composeCanvas.nativeCanvas)
                         }
                     }
                 },
@@ -173,90 +174,6 @@ fun TelegramBubble(
                 bottom = 6.dp,
             ),
         )
-        }
-    }
-}
-
-private fun DrawScope.drawBubbleWithShadow(path: Path, bg: Color, shadow: Color) {
-    translate(left = 0f, top = 1.dp.toPx()) {
-        drawPath(path, shadow.copy(alpha = 0.11f))
-    }
-    drawPath(path, bg)
-}
-
-/**
- * Builds the Telegram bubble path (body + tail as one path) in a canonical
- * orientation with the tail zone on the right; the caller mirrors for RTL.
- * Follows MessageDrawable.generatePath() for TYPE_TEXT (measurements only):
- * 2dp inset, 17dp main radius, 6dp near radius, 8dp tail zone, and the path
- * winds from the tail tip — bottom edge starts at the tip (2.6dp from the
- * outer edge) so close() forms the tail's inner edge. The tail hook itself
- * is an 83° arc (smallRad=6dp): rect(bodyRight, h-pad-21dp,
- * bodyRight+13dp, h-pad-1dp), start 180°, sweep -83° — a tight 9dp hook,
- * not a bezier blob.
- */
-private fun telegramBubblePath(
-    size: androidx.compose.ui.geometry.Size,
-    density: androidx.compose.ui.unit.Density,
-    topNear: Boolean,
-    bottomNear: Boolean,
-    drawTail: Boolean,
-): Path = with(density) {
-    val w = size.width
-    val h = size.height
-    val pad = 2.dp.toPx()
-    val rad = TelegramColors.BubbleRadius.toPx()
-    val near = TelegramColors.BubbleNearRadius.toPx()
-    val tailZone = TelegramColors.BubbleTailZone.toPx()
-
-    val bodyRight = w - tailZone
-    val topR = if (topNear) near else rad
-    val botR = if (bottomNear) near else rad
-
-    Path().apply {
-        if (drawTail) {
-            // Tail tip at the bottom edge, 2.6dp from the outer edge.
-            val tipX = w - 2.6f.dp.toPx()
-            val tipY = h - pad
-            moveTo(tipX, tipY)
-            // Bottom edge.
-            lineTo(pad + botR, h - pad)
-            arcTo(Rect(pad, h - pad - 2 * botR, pad + 2 * botR, h - pad), 90f, 90f, false)
-            // Left edge up.
-            lineTo(pad, pad + topR)
-            arcTo(Rect(pad, pad, pad + 2 * topR, pad + 2 * topR), 180f, 90f, false)
-            // Top edge.
-            lineTo(bodyRight - topR, pad)
-            arcTo(Rect(bodyRight - 2 * topR, pad, bodyRight, pad + 2 * topR), 270f, 90f, false)
-            // Right edge down to the tail hook (smallRad 6dp + 3dp).
-            lineTo(bodyRight, h - pad - 9.dp.toPx())
-            // Tail hook arc; close() draws the inner edge back to the tip.
-            arcTo(
-                Rect(
-                    bodyRight, h - pad - 21.dp.toPx(),
-                    bodyRight + 13.dp.toPx(), h - pad - 1.dp.toPx(),
-                ),
-                180f, -83f, false,
-            )
-            close()
-        } else {
-            moveTo(bodyRight - botR, h - pad)
-            // Bottom edge.
-            lineTo(pad + botR, h - pad)
-            arcTo(Rect(pad, h - pad - 2 * botR, pad + 2 * botR, h - pad), 90f, 90f, false)
-            // Left edge up.
-            lineTo(pad, pad + topR)
-            arcTo(Rect(pad, pad, pad + 2 * topR, pad + 2 * topR), 180f, 90f, false)
-            // Top edge.
-            lineTo(bodyRight - topR, pad)
-            arcTo(Rect(bodyRight - 2 * topR, pad, bodyRight, pad + 2 * topR), 270f, 90f, false)
-            // Bottom-right corner arc.
-            lineTo(bodyRight, h - pad - botR)
-            arcTo(
-                Rect(bodyRight - 2 * botR, h - pad - 2 * botR, bodyRight, h - pad),
-                0f, 90f, false,
-            )
-            close()
         }
     }
 }

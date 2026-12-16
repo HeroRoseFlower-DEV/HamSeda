@@ -17,3 +17,18 @@ The original Telegram `DividerCell` drawing and measurement implementation has b
 The adapted copy is distributed under GNU GPL version 3.0 only, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
 HamSeda is an independent, unofficial application. It does not include Telegram's application logo or claim to be an official Telegram client. No Telegram trademark license is granted by this notice.
+
+## Telegram for Android — adapted message bubble path
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/MessageDrawable.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/MessageDrawable.java
+- **Per-file copyright/license header:** this source file has no individual header. Telegram's official Android applications page identifies the Android app as licensed under GNU GPL version 2 or later: https://telegram.org/apps
+
+The `TYPE_TEXT` path-generation logic from `MessageDrawable.generatePath()` has been adapted into `app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramMessageBubbleDrawable.java`.
+
+**Changes made for HamSeda (2026-12-16):** extracted only the rounded message-body and tail path; removed Telegram's global theme, wallpaper, gradient, bitmap, NinePatch and account dependencies; replaced `AndroidUtilities.dp` and `SharedConfig.bubbleRadius` with injected density and fixed 17dp/6dp geometry matching HamSeda's existing design; added a cached no-tail path for grouped messages; and kept the shadow/fill paints local to the Drawable. The Compose host continues to render the message text, timestamp and delivery ticks from HamSeda's own message model.
+
+The adapted copy is distributed under GNU GPL version 3.0 only, relying on the official Telegram Android app's published “GNU GPL v. 2 or later” license grant. The full license text is in [LICENSE](LICENSE).
