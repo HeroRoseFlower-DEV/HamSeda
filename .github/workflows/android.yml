@@ -48,7 +48,7 @@ jobs:
           sed \
             -e 's|import org.telegram.messenger.AndroidUtilities;|import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;|' \
             -e '/import org.telegram.messenger.Utilities;/d' \
-            -e 's/AndroidUtilities\\./TelegramUiAndroidUtilities./g' \
+            -e 's/AndroidUtilities[.]/TelegramUiAndroidUtilities./g' \
             "$upstream_back" > "$normalized_back"
           diff -u "$normalized_back" "$local_back"
           grep -Fq 'new BackDrawable(false)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
