@@ -199,11 +199,7 @@ public class ActionBarMenu extends LinearLayout {
                 && (itemClickListener == null || itemClickListener.canOpenMenu());
             if (allowed) item.toggleSubMenu();
         } else if (item.isSearchField()) {
-            if (parentActionBar != null) {
-                parentActionBar.onSearchFieldVisibilityChanged(item.toggleSearch(true));
-            } else {
-                item.toggleSearch(true);
-            }
+            item.toggleSearch(true);
         } else {
             onItemClick((Integer) tag);
         }
@@ -211,6 +207,12 @@ public class ActionBarMenu extends LinearLayout {
 
     public void onSubMenuItemClick(int id) {
         onItemClick(id);
+    }
+
+    public void onSearchFieldVisibilityChanged(boolean visible) {
+        if (parentActionBar != null) {
+            parentActionBar.onSearchFieldVisibilityChanged(visible);
+        }
     }
 
     public void onItemClick(int id) {
