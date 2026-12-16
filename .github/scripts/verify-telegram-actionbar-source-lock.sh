@@ -86,9 +86,9 @@ grep -Fq 'setEllipsizeByGradient' "$simple_text_view" || fail "SimpleTextView lo
 grep -Fq 'onTouchEvent(MotionEvent event)' "$simple_text_view" || fail "SimpleTextView lost drawable touch handling."
 grep -Fq 'createStaticLayout' "$static_layout" || fail "StaticLayoutEx layout builder is missing."
 
-if grep -Eq 'import org\\.telegram\\.(messenger\\.Emoji|ui\\.Cells\\.DialogCell|ui\\.Components\\.(AnimatedEmoji|spoilers))|MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|AccountInstance|org\\.telegram\\.tgnet' "$simple_text_view" "$static_layout" "$empty_stub"; then
+if grep -Eq 'import org\.telegram\.(messenger\.Emoji|ui\.Cells\.DialogCell|ui\.Components\.(AnimatedEmoji|spoilers))|MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|AccountInstance|org\.telegram\.tgnet' "$simple_text_view" "$static_layout" "$empty_stub"; then
   fail "Adapted Telegram text primitives must not depend on Telegram emoji, spoilers, models, accounts or network runtime."
 fi
-if grep -Eq 'AnimatedEmojiSpan\\.class|FileLog\\.e' "$static_layout"; then
+if grep -Eq 'AnimatedEmojiSpan\.class|FileLog\.e' "$static_layout"; then
   fail "StaticLayoutEx retains a Telegram animated-emoji or FileLog runtime reference."
 fi
