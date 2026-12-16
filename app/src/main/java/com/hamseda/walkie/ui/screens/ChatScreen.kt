@@ -5,11 +5,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -167,6 +164,13 @@ fun ChatScreen(
         }
     }
     val scrollScope = rememberCoroutineScope()
+    // A small alpha/scale transition avoids scope-specific AnimatedVisibility
+    // overloads and keeps the floating control inexpensive during scroll.
+    val jumpButtonProgress by animateFloatAsState(
+        targetValue = if (showJumpToLatest && searchQuery.isBlank() && messages.isNotEmpty()) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 150),
+        label = "jump-to-latest",
+    )
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val attachmentPicker = rememberLauncherForActivityResult(
@@ -531,15 +535,16 @@ fun ChatScreen(
                     }
                 }
                 }
-                AnimatedVisibility(
-                    visible = showJumpToLatest && searchQuery.isBlank() && messages.isNotEmpty(),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(14.dp),
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
-                ) {
+                if (jumpButtonProgress > 0.01f) {
                     Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(14.dp)
+                            .graphicsLayer {
+                                alpha = jumpButtonProgress
+                                scaleX = 0.85f + 0.15f * jumpButtonProgress
+                                scaleY = 0.85f + 0.15f * jumpButtonProgress
+                            },
                         shape = CircleShape,
                         color = if (dark) TelegramColors.InputBarDark else Color.White,
                         shadowElevation = 3.dp,
@@ -548,6 +553,7 @@ fun ChatScreen(
                             onClick = {
                                 scrollScope.launch { listState.animateScrollToItem(0) }
                             },
+                            enabled = showJumpToLatest,
                             modifier = Modifier.size(46.dp),
                         ) {
                             Icon(
