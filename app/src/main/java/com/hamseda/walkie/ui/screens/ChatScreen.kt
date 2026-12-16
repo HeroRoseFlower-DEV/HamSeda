@@ -1,8 +1,6 @@
 package com.hamseda.walkie.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,20 +25,13 @@ fun ChatScreen(
     peerId: String,
     dark: Boolean,
     onBack: () -> Unit,
+    onPickAttachment: (ChatActivity) -> Unit,
 ) {
     val dataSource = remember(deps.messaging) {
         HamSedaTelegramUiDataSource(deps.messaging)
     }
     val layoutState = remember { mutableStateOf<ActionBarLayout?>(null) }
     val backCallback = onBack
-    val attachmentPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri ->
-            if (uri != null) {
-                (layoutState.value?.currentFragment as? ChatActivity)?.sendAttachment(uri)
-            }
-        },
-    )
 
     DisposableEffect(dataSource) {
         onDispose {
@@ -65,7 +56,9 @@ fun ChatScreen(
                     dataSource,
                     object : ChatActivity.Callbacks {
                         override fun onBack() = backCallback()
-                        override fun onPickAttachment() = attachmentPicker.launch(arrayOf("*/*"))
+                        override fun onPickAttachment() {
+                            (layoutState.value?.currentFragment as? ChatActivity)?.let(onPickAttachment)
+                        }
                     },
                 )
                 chat.setDarkTheme(dark)
