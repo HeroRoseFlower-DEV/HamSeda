@@ -97,3 +97,26 @@ The copied source is distributed under the repository's GPL-2.0-or-later licensi
 ## Native Telegram-derived UI bridge
 
 `TelegramActionBarView`, `TelegramConversationCell` and `TelegramBottomNavigationView` are HamSeda-owned native Android View implementations, not copied Telegram source files. They use Telegram-derived layout proportions and interaction patterns and are mounted from the existing Compose navigation host via `AndroidView`. Only the specifically listed adapted Telegram files are represented as copied/derived source. The screens continue to bind to HamSeda state, localized strings, Room-backed conversations and local profile photos.
+
+## Telegram for Android — adapted UI layout utility
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/Components/LayoutHelper.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/Components/LayoutHelper.java
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original license:** GNU GPL version 2 or later (as stated in the source header)
+
+The original source is copied without code changes to `app/src/main/java/org/telegram/ui/Components/LayoutHelper.java`. It retains Telegram's relative-gravity, dp sizing, margin conversion and FrameLayout/LinearLayout/RelativeLayout parameter factory behavior. Its only runtime dependencies are the narrow `org.telegram.messenger.AndroidUtilities` and `LocaleController` compatibility facades; those facades provide density and locale direction only.
+
+## Telegram for Android — cubic Bézier interpolation utility
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java
+- **Source file header:** no per-file copyright/license header is present in this upstream file; Telegram's official Android application source is licensed under GNU GPL version 2 or later (https://telegram.org/apps).
+
+The source is copied unchanged to `app/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java`. It keeps the upstream cubic-bezier solving algorithm and standard/emphasized interpolator constants, using the existing AndroidX Core PathParser dependency.
