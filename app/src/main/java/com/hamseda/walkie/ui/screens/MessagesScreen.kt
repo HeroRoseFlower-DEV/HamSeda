@@ -85,19 +85,19 @@ fun MessagesScreen(
     val knownPeerIds = remember(conversations) { conversations.map { it.peerId }.toSet() }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    val filteredConversations = remember(conversations, searchQuery) {
-        val query = searchQuery.trim()
-        if (query.isEmpty()) conversations else conversations.filter { conversation ->
-            conversation.peerName.contains(query, ignoreCase = true) ||
-                conversation.peerId.contains(query, ignoreCase = true) ||
-                conversation.lastBody.contains(query, ignoreCase = true)
+    val normalizedQuery = remember(searchQuery) { normalizeConversationSearch(searchQuery) }
+    val filteredConversations = remember(conversations, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) conversations else conversations.filter { conversation ->
+            normalizeConversationSearch(conversation.peerName).contains(normalizedQuery) ||
+                normalizeConversationSearch(conversation.peerId).contains(normalizedQuery) ||
+                normalizeConversationSearch(conversation.lastBody).contains(normalizedQuery)
         }
     }
     val canShowLivePeer = online && livePeerId.isNotEmpty() && livePeerId !in knownPeerIds
     val showNewChat = canShowLivePeer && (
-        searchQuery.isBlank() ||
-            livePeerName.contains(searchQuery.trim(), ignoreCase = true) ||
-            livePeerId.contains(searchQuery.trim(), ignoreCase = true)
+        normalizedQuery.isEmpty() ||
+            normalizeConversationSearch(livePeerName).contains(normalizedQuery) ||
+            normalizeConversationSearch(livePeerId).contains(normalizedQuery)
         )
     // Resolved theme passed from MainActivity (honors the user's ThemeMode
     // override) — not isSystemInDarkTheme().
@@ -246,6 +246,13 @@ fun MessagesScreen(
         }
     }
 }
+
+/** Normalize common Arabic/Persian character variants for local search. */
+private fun normalizeConversationSearch(value: String): String =
+    value.trim().lowercase()
+        .replace('ي', 'ی')
+        .replace('ى', 'ی')
+        .replace('ك', 'ک')
 
 @Composable
 private fun TelegramOnlineDot(online: Boolean, dark: Boolean) {
