@@ -138,6 +138,8 @@ fun TelegramBubble(
                     // grouping changes. Cache the Path rather than allocating
                     // it on every redraw while the message list scrolls.
                     val path = telegramBubblePath(
+                        size = size,
+                        density = this,
                         topNear = topNear,
                         bottomNear = bottomNear,
                         drawTail = drawTail,
@@ -193,11 +195,13 @@ private fun DrawScope.drawBubbleWithShadow(path: Path, bg: Color, shadow: Color)
  * bodyRight+13dp, h-pad-1dp), start 180°, sweep -83° — a tight 9dp hook,
  * not a bezier blob.
  */
-private fun DrawScope.telegramBubblePath(
+private fun telegramBubblePath(
+    size: androidx.compose.ui.geometry.Size,
+    density: androidx.compose.ui.unit.Density,
     topNear: Boolean,
     bottomNear: Boolean,
     drawTail: Boolean,
-): Path {
+): Path = with(density) {
     val w = size.width
     val h = size.height
     val pad = 2.dp.toPx()
@@ -209,7 +213,7 @@ private fun DrawScope.telegramBubblePath(
     val topR = if (topNear) near else rad
     val botR = if (bottomNear) near else rad
 
-    return Path().apply {
+    Path().apply {
         if (drawTail) {
             // Tail tip at the bottom edge, 2.6dp from the outer edge.
             val tipX = w - 2.6f.dp.toPx()
