@@ -107,7 +107,7 @@ jobs:
         run: bash .github/scripts/verify-telegram-source.sh
 
       - name: Run unit tests, lint and build debug APK
-        run: ./gradlew --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: ./gradlew --stacktrace :telegram-ui-runtime:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
       - name: Upload unit test reports
         if: failure()

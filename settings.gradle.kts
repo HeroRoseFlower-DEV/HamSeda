@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "HamSeda"
-include(":app")
+include(":app", ":telegram-ui-runtime")

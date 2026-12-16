@@ -28,4 +28,25 @@ if ! grep -Fq "url = $EXPECTED_URL" .gitmodules; then
   exit 1
 fi
 
+verify_source_blob() {
+  local source_path="$1"
+  local expected_blob="$2"
+  if [[ ! -f "$source_path" ]]; then
+    echo "::error::Missing pinned upstream UI source file: $source_path"
+    exit 1
+  fi
+  local actual_blob
+  actual_blob="$(git hash-object "$source_path")"
+  if [[ "$actual_blob" != "$expected_blob" ]]; then
+    echo "::error::Upstream source hash mismatch for $source_path"
+    echo "Expected: $expected_blob"
+    echo "Actual:   $actual_blob"
+    exit 1
+  fi
+  echo "Verified upstream source file: $source_path ($actual_blob)"
+}
+
+verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/CubicBezierInterpolator.java" "3a9cae100e17a03abacf2f4df71db2b82757b968"
+verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/EmptyStubSpan.java" "ac63e03e6210dfb5177dc9562e84441359b9a716"
+
 echo "Verified official Telegram Android source pin: $EXPECTED_SHA"

@@ -81,3 +81,21 @@ no partial source import is declared complete by this audit.
 - Recursive class/resource/native dependency closure: pending.
 - Compile-isolated upstream UI module: not created yet.
 - No Telegram UI code has been copied into app source by this audit.
+
+
+## Compile-isolated upstream slice (added on PR #84)
+
+Two small upstream classes with no direct Telegram package imports have been added byte-for-byte to the independent `:telegram-ui-runtime` Android library:
+
+| Source file | Direct Telegram imports | Upstream Git blob SHA | Build treatment |
+|---|---:|---|---|
+| `ui/Components/CubicBezierInterpolator.java` | 0 | `3a9cae100e17a03abacf2f4df71db2b82757b968` | Android framework + AndroidX Core |
+| `ui/Components/EmptyStubSpan.java` | 0 | `ac63e03e6210dfb5177dc9562e84441359b9a716` | Android framework + AndroidX annotations |
+
+The exact source hashes are enforced by `.github/scripts/verify-telegram-source.sh`. CI builds the library as a separate AAR task; the library is **not yet a dependency of the shipped app APK**. This keeps the first compile experiment separate from application distribution while the upstream GPL-2.0 boundary is reviewed. The full upstream license remains available through the pinned `vendor/Telegram-Android` submodule and its upstream `LICENSE` file.
+
+The classes are genuine upstream source from the pinned commit, not reimplementations. No local source changes are recorded for these files.
+
+### Remaining Stage 1 work
+
+This slice proves that the project can compile pinned Telegram UI source in an Android library without importing Telegram account/network controllers. It does **not** close the dependency graph for ActionBar, Theme, fragments, RecyclerListView, dialogs, chat, composer or message cells. Those remain blocked on recursive resource/class dependency tracing and explicit HamSeda data/operation adapters.
