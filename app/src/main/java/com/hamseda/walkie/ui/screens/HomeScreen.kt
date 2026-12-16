@@ -7,13 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.hamseda.walkie.ui.components.ScreenBackdrop
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import com.hamseda.walkie.ui.theme.HamSedaColors
 import android.Manifest
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -264,75 +258,39 @@ fun HomeScreen(
 
 @Composable
 private fun HomeIntroCard() {
-    // Restrained gradient and geometric accents: richer visual hierarchy
-    // without bitmaps, blur shaders, or continuous work on older devices.
-    Box(
+    // A single, purposeful accent surface: the radar icon identifies the
+    // nearby-device workflow without decorative gradients or background art.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        HamSedaColors.TealDeep,
-                        HamSedaColors.TealPrimary,
-                        Color(0xFF246E80),
-                    ),
-                ),
-            ),
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(116.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.065f)),
+        Icon(
+            imageVector = Icons.Filled.Radar,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(32.dp),
         )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 10.dp)
-                .size(42.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Radar,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-            Spacer(Modifier.size(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.home_intro_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = stringResource(R.string.home_intro_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.88f),
-                )
-            }
+        Spacer(Modifier.size(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.home_intro_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.home_intro_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+            )
         }
     }
 }
-
 @Composable
 private fun rememberVibrator(): Vibrator? {
     val context = LocalContext.current
