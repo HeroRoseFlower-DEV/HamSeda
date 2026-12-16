@@ -416,7 +416,6 @@ private fun HamSedaRoot(
                     screenActive = targetScreen == screen,
                     onOpenDiscovery = { screen = Screen.DISCOVERY },
                     onOpenSettings = { screen = Screen.SETTINGS },
-                    onOpenSettings = { screen = Screen.SETTINGS },
                 )
                 Screen.DISCOVERY -> DiscoveryScreen(
                     deps = deps,
@@ -450,6 +449,7 @@ private fun HamSedaRoot(
                         screen = Screen.CHAT
                     },
                     onOpenDiscovery = { screen = Screen.DISCOVERY },
+                    onOpenSettings = { screen = Screen.SETTINGS },
                 )
                 Screen.CHAT -> {
                     val peerId = chatPeerId
