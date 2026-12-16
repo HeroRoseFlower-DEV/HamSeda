@@ -251,11 +251,11 @@ public class ActionBar extends FrameLayout implements ActionBarMenu.Host, Theme.
     }
 
     public void openSearchField(boolean showKeyboard) {
-        if (menu != null) menu.openSearchField(true, showKeyboard, "");
+        if (menu != null) menu.openSearchField(true, showKeyboard, "", true);
     }
 
     public void openSearchField(String text, boolean showKeyboard) {
-        if (menu != null) menu.openSearchField(true, showKeyboard, text);
+        if (menu != null) menu.openSearchField(true, showKeyboard, text, true);
     }
 
     public void closeSearchField() {
