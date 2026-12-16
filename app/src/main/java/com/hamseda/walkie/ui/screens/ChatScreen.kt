@@ -164,6 +164,10 @@ fun ChatScreen(
         }
     }
     val scrollScope = rememberCoroutineScope()
+    // Keep search state before values derived from it. Kotlin local declarations
+    // are not hoisted, so jump-button visibility must not reference this later.
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     // A small alpha/scale transition avoids scope-specific AnimatedVisibility
     // overloads and keeps the floating control inexpensive during scroll.
     val jumpButtonProgress by animateFloatAsState(
@@ -177,8 +181,6 @@ fun ChatScreen(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
     )
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
     var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     val replyMessage = messages.firstOrNull { it.id == replyToId }
