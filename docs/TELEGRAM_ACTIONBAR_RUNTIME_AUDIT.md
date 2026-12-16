@@ -112,3 +112,15 @@ CI علاوه بر قفل قبلی، hash هر فایل کپی‌شده را ب�
 - مقداردهی حالت تیره از `MainActivity` و مصرف مستقیم color keyها توسط میزبان native فعلی `TelegramActionBarView`.
 
 این فایل **کپی سورس Theme تلگرام نیست**؛ یک adapter متعلق به هم‌صداست. سیستم theme files، wallpaper، holiday effects، accounts و کنترلرهای تلگرام عمداً در آن وجود ندارند. این مرز اجازه می‌دهد ActionBar به رنگ‌های هم‌صدا متصل شود، بدون آنکه runtime تم یا حساب تلگرام حمل شود.
+
+### تکمیل facade ابزارهای AndroidUtilities
+
+برای کاهش تعداد نقاطی که هنگام انتقال ActionBar نیاز به بازنویسی دارند، facade محدود `org.telegram.messenger.AndroidUtilities` اکنون علاوه بر dp و density این موارد را نیز پوشش می‌دهد:
+
+- وضعیت ابعاد صفحه، ارتفاع status bar، touch slop و تشخیص tablet بر اساس `smallestScreenWidthDp`.
+- interpolation عددی، cascade animation، و Typeface نیمه‌ضخیم.
+- اجرای callback روی main thread و لغو callback، برای lifecycle منوها و popupها.
+- نمایش/مخفی‌کردن IME و تغییر appearance آیکون‌های status bar.
+- جایگزینی drawable متحرک ImageView با انیمیشن سبک.
+
+تابع تبدیل فلش به ImageSpan فعلاً متن اصلی را بدون تغییر برمی‌گرداند، چون asset تلگرام هنوز منتقل نشده است. تمام این APIها صرفاً UI هستند و به ApplicationLoader یا backend تلگرام متصل نیستند.
