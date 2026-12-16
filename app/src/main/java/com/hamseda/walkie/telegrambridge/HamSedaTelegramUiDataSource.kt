@@ -38,15 +38,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
             engine.online,
         ) { conversations, livePeerId, isOnline ->
             conversations.map { item ->
-                TelegramUiConversation(
-                    peerId = item.peerId,
-                    title = item.peerName,
-                    preview = item.lastBody,
-                    timestamp = item.lastTimestamp,
-                    outgoing = item.lastIsFromMe,
-                    unreadCount = item.unread,
-                    online = isOnline && livePeerId == item.peerId,
-                )
+                TelegramUiModelMapper.conversation(item, livePeerId, isOnline)
             }.toMutableList()
         }
         return observe(projection, observer)
@@ -68,17 +60,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         observer: TelegramUiDataSource.Observer<TelegramUiPeerProfile?>,
     ): TelegramUiDataSource.Subscription {
         require(peerId.isNotBlank()) { "peer id is empty" }
-        val projection = engine.observePeerProfile(peerId).map { profile ->
-                profile?.let {
-                    TelegramUiPeerProfile(
-                        fingerprint = it.fingerprint,
-                        displayName = it.displayName,
-                        photoPath = it.photoPath,
-                        online = it.online,
-                        lastSeen = it.lastSeen,
-                    )
-                }
-        }
+        val projection = engine.observePeerProfile(peerId).map(TelegramUiModelMapper::peerProfile)
         return observe(projection, observer)
     }
 
@@ -182,27 +164,6 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         source: Flow<List<MessagingEngine.MessageView>>,
     ): Flow<MutableList<TelegramUiMessage>> =
         source.map { messages ->
-            messages.map { message ->
-                TelegramUiMessage(
-                    id = message.id,
-                    outgoing = message.isFromMe,
-                    text = message.body,
-                    timestamp = message.timestamp,
-                    deliveryState = message.state,
-                    replyToMessageId = message.replyToMessageId,
-                    pinned = message.isPinned,
-                    starred = message.isStarred,
-                    reactions = message.reactions.map {
-                        TelegramUiReaction(
-                            emoji = it.emoji,
-                            fromLocalUser = it.fromMe,
-                        )
-                    },
-                    attachmentPath = message.attachmentPath,
-                    attachmentName = message.attachmentName,
-                    attachmentMimeType = message.attachmentMimeType,
-                    attachmentSizeBytes = message.attachmentSizeBytes,
-                )
-            }.toMutableList()
+            messages.map(TelegramUiModelMapper::message).toMutableList()
         }
 }

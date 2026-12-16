@@ -42,7 +42,15 @@ data class VmDeps(
     val transports: TransportManager,
     val settings: SettingsRepository,
     val messaging: MessagingEngine,
-)
+) {
+    /**
+     * Creates the Java-facing data/action bridge consumed by the transplanted
+     * Telegram Android Views and Fragments. Each host closes its instance when
+     * its UI lifecycle ends.
+     */
+    fun createTelegramUiDataSource(): com.hamseda.walkie.telegrambridge.TelegramUiDataSource =
+        com.hamseda.walkie.telegrambridge.HamSedaTelegramUiDataSource(messaging)
+}
 
 class HomeViewModel(private val deps: VmDeps) : ViewModel() {
     val phase = deps.manager.phase
