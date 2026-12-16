@@ -14,31 +14,31 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * HamSeda visual language: warm ivory surfaces, deep navy typography,
- * controlled turquoise/teal accents, one restrained warm accent reserved
- * for alerts. Bright/light first; dark mode fully supported.
+ * HamSeda visual language: Telegram-inspired neutral surfaces, clear text
+ * contrast, a restrained blue action color, and a warm alert accent.
+ * The layout is independently implemented for HamSeda in Jetpack Compose.
  */
 object HamSedaColors {
     // Light
-    val IvoryBackground = Color(0xFFFDFBF6)
+    val IvoryBackground = Color(0xFFF4F4F5)
     val PaperSurface = Color(0xFFFFFFFF)
-    val NavyInk = Color(0xFF16233D)
-    val NavySoft = Color(0xFF3D4C6B)
-    val TealPrimary = Color(0xFF0E7C7B)
-    val TealDeep = Color(0xFF0A5E5D)
-    val TealSoft = Color(0xFFE0F2F1)
+    val NavyInk = Color(0xFF212121)
+    val NavySoft = Color(0xFF707579)
+    val BluePrimary = Color(0xFF3390EC)
+    val BlueDeep = Color(0xFF2481CC)
+    val BlueSoft = Color(0xFFE7F2FC)
     val WarmAlert = Color(0xFFE8833A)
     val ErrorRed = Color(0xFFB3261E)
-    val SuccessGreen = Color(0xFF2E7D32)
-    val DividerLight = Color(0xFFE9E2D6)
+    val SuccessGreen = Color(0xFF4FAE67)
+    val DividerLight = Color(0xFFE6E8EB)
 
     // Dark
-    val NightBackground = Color(0xFF0F1622)
-    val NightSurface = Color(0xFF182234)
-    val NightInk = Color(0xFFEDEFF5)
-    val NightSoft = Color(0xFF9AA7C2)
-    val TealBright = Color(0xFF5BD6CB)
-    val TealNight = Color(0xFF0E7C7B)
+    val NightBackground = Color(0xFF17212B)
+    val NightSurface = Color(0xFF212D3B)
+    val NightInk = Color(0xFFF5F5F5)
+    val NightSoft = Color(0xFF9BA7B2)
+    val BlueBright = Color(0xFF70B7F5)
+    val BlueNight = Color(0xFF2B5278)
 }
 
 /**
@@ -60,51 +60,51 @@ object HamSedaColors {
  */
 object TelegramColors {
     // ---- light ----
-    val ChatBackgroundLight = Color(0xFFF3F6F3)
-    val InBubbleLight = Color(0xFFFFFFFF)          // chat_inBubble
-    val OutBubbleLight = Color(0xFFE4F2E9)         // chat_outBubble
-    val MessageTextLight = Color(0xFF16233D)       // chat_messageTextIn/Out
-    val InTimeTextLight = Color(0xFFA1AAB3)        // chat_inTimeText
-    val OutTimeTextLight = Color(0xFF628C70)       // chat_outTimeText
-    val TickSentLight = Color(0xFF628C70)          // chat_outSentCheck
-    val TickReadLight = Color(0xFF0E7C7B)          // blue read check (Blue theme)
-    val DatePillBgLight = Color(0xCC16233D)        // dark translucent service pill
-    val DatePillTextLight = Color(0xFFFFFFFF)      // chat_serviceText, 14sp
-    val InputBarLight = Color(0xFFFFFFFF)          // chat_messagePanelBackground
-    val InputTextLight = Color(0xFF000000)         // chat_messagePanelText
-    val InputHintLight = Color(0xFF858A84)         // chat_messagePanelHint
-    val SendButton = Color(0xFF0E7C7B)             // chat_messagePanelSend
-    val UnreadBadgeLight = Color(0xFF0E7C7B)       // chats_unreadCounter
-    val DialogNameLight = Color(0xFF16233D)        // chats_name, 17sp
-    val DialogMessageLight = Color(0xFF667085)     // chats_message, 16sp
-    val DialogDateLight = Color(0xFF7B8492)        // chats_date
-    val HeaderTitleLight = Color(0xFF16233D)
-    val HeaderSubtitleLight = Color(0xFF6F7A8B)    // actionBarDefaultSubtitle
-    val OnlineBlueLight = Color(0xFF0E7C7B)        // chat_status
-    val DividerLight = Color(0xFFE9E2D6)           // divider
+    val ChatBackgroundLight = Color(0xFFF1F4F6)
+    val InBubbleLight = Color(0xFFFFFFFF)          // incoming message surface
+    val OutBubbleLight = Color(0xFFE4F2E9)         // outgoing message surface
+    val MessageTextLight = Color(0xFF212121)
+    val InTimeTextLight = Color(0xFF8A959E)
+    val OutTimeTextLight = Color(0xFF628C70)
+    val TickSentLight = Color(0xFF628C70)
+    val TickReadLight = Color(0xFF3390EC)
+    val DatePillBgLight = Color(0xCC17212B)
+    val DatePillTextLight = Color(0xFFFFFFFF)
+    val InputBarLight = Color(0xFFFFFFFF)
+    val InputTextLight = Color(0xFF212121)
+    val InputHintLight = Color(0xFF858A8F)
+    val SendButton = Color(0xFF3390EC)
+    val UnreadBadgeLight = Color(0xFF3390EC)
+    val DialogNameLight = Color(0xFF212121)
+    val DialogMessageLight = Color(0xFF707579)
+    val DialogDateLight = Color(0xFF8A959E)
+    val HeaderTitleLight = Color(0xFF212121)
+    val HeaderSubtitleLight = Color(0xFF707579)
+    val OnlineBlueLight = Color(0xFF3390EC)
+    val DividerLight = Color(0xFFE6E8EB)
 
-    // ---- dark (night.attheme) ----
+    // ---- dark ----
     val ChatBackgroundDark = Color(0xFF0E1621)
-    val InBubbleDark = Color(0xFF1F2123)           // chat_inBubble
-    val OutBubbleDark = Color(0xFF366CAF)          // chat_outBubble
-    val MessageTextDark = Color(0xFFFAFAFA)        // chat_messageTextIn/Out
-    val InTimeTextDark = Color(0xFF7D7F81)         // chat_inTimeText
-    val OutTimeTextDark = Color(0xFF94D3F6)        // chat_outTimeText
-    val TickSentDark = Color(0xE1C9F0FF)           // chat_outSentCheck
-    val TickReadDark = Color(0xFFA6DBFF)           // chat_outSentCheckSelected
-    val DatePillBgDark = Color(0x96373737)         // chat_serviceBackground
+    val InBubbleDark = Color(0xFF212D3B)
+    val OutBubbleDark = Color(0xFF2B5278)
+    val MessageTextDark = Color(0xFFF5F5F5)
+    val InTimeTextDark = Color(0xFF8493A2)
+    val OutTimeTextDark = Color(0xFFB4D8F4)
+    val TickSentDark = Color(0xFFA9C5D8)
+    val TickReadDark = Color(0xFF70B7F5)
+    val DatePillBgDark = Color(0x96373737)
     val DatePillTextDark = Color(0xFFFFFFFF)
-    val InputBarDark = Color(0xFF1E1E1F)           // chat_messagePanelBackground
-    val InputTextDark = Color(0xFFFFFFFF)
-    val InputHintDark = Color(0x64FFFFFF)          // chat_messagePanelHint
-    val UnreadBadgeDark = Color(0xFF399EF3)        // chats_unreadCounter
-    val DialogNameDark = Color(0xFFF1F1F1)         // chats_name
-    val DialogMessageDark = Color(0xFF828282)      // chats_message
-    val DialogDateDark = Color(0xFF787878)         // chats_date
-    val HeaderTitleDark = Color(0xFFFFFFFF)        // actionBarDefaultTitle
-    val HeaderSubtitleDark = Color(0x73F2F2F2)     // actionBarDefaultSubtitle
-    val OnlineBlueDark = Color(0xFF74BDF9)         // chat_status
-    val DividerDark = Color(0xFF242F3D)
+    val InputBarDark = Color(0xFF212D3B)
+    val InputTextDark = Color(0xFFF5F5F5)
+    val InputHintDark = Color(0xFF8493A2)
+    val UnreadBadgeDark = Color(0xFF3390EC)
+    val DialogNameDark = Color(0xFFF5F5F5)
+    val DialogMessageDark = Color(0xFF9BA7B2)
+    val DialogDateDark = Color(0xFF8493A2)
+    val HeaderTitleDark = Color(0xFFF5F5F5)
+    val HeaderSubtitleDark = Color(0xFF9BA7B2)
+    val OnlineBlueDark = Color(0xFF70B7F5)
+    val DividerDark = Color(0xFF293847)
 
     // ---- bubble geometry (MessageDrawable; SharedConfig.bubbleRadius=17) ----
     /** Default bubble corner radius. */
@@ -140,16 +140,16 @@ private val HamSedaTypography = DefaultTypography.copy(
 )
 
 private val LightScheme = lightColorScheme(
-    primary = HamSedaColors.TealPrimary,
+    primary = HamSedaColors.BluePrimary,
     onPrimary = Color.White,
-    primaryContainer = HamSedaColors.TealSoft,
-    onPrimaryContainer = HamSedaColors.TealDeep,
+    primaryContainer = HamSedaColors.BlueSoft,
+    onPrimaryContainer = HamSedaColors.BlueDeep,
     secondary = HamSedaColors.NavySoft,
     background = HamSedaColors.IvoryBackground,
     onBackground = HamSedaColors.NavyInk,
     surface = HamSedaColors.PaperSurface,
     onSurface = HamSedaColors.NavyInk,
-    surfaceVariant = Color(0xFFF4EFE4),
+    surfaceVariant = Color(0xFFF0F2F4),
     onSurfaceVariant = HamSedaColors.NavySoft,
     tertiary = HamSedaColors.WarmAlert,
     error = HamSedaColors.ErrorRed,
@@ -157,20 +157,20 @@ private val LightScheme = lightColorScheme(
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = HamSedaColors.TealBright,
-    onPrimary = Color(0xFF062B2A),
-    primaryContainer = Color(0xFF0B3B3A),
-    onPrimaryContainer = HamSedaColors.TealBright,
+    primary = HamSedaColors.BlueBright,
+    onPrimary = Color(0xFF10263B),
+    primaryContainer = HamSedaColors.BlueNight,
+    onPrimaryContainer = HamSedaColors.BlueBright,
     secondary = HamSedaColors.NightSoft,
     background = HamSedaColors.NightBackground,
     onBackground = HamSedaColors.NightInk,
     surface = HamSedaColors.NightSurface,
     onSurface = HamSedaColors.NightInk,
-    surfaceVariant = Color(0xFF1E2A40),
+    surfaceVariant = Color(0xFF293847),
     onSurfaceVariant = HamSedaColors.NightSoft,
     tertiary = HamSedaColors.WarmAlert,
     error = Color(0xFFFFB4AB),
-    outline = Color(0xFF2A3852),
+    outline = Color(0xFF354759),
 )
 
 @Composable
