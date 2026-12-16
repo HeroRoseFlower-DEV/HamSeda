@@ -101,3 +101,14 @@ ActionBarLayout
 CI علاوه بر قفل قبلی، hash هر فایل کپی‌شده را با Git blob سورس پین‌شده مقایسه می‌کند؛ بنابراین تغییر ناخواسته یا drift در نسخهٔ کپی‌شده تشخیص داده می‌شود.
 
 این گام، انتقال زیرساخت layout و interpolation است؛ هنوز به‌معنی انتقال کلاس اصلی `ActionBar` یا `ActionBarLayout` و جایگزینی toolbar میزبان فعلی نیست. مرحلهٔ بعدی بر همین primitives، قراردادهای Theme/ResourcesProvider و menu/view dependencies را آماده می‌کند تا بتوان خود ActionBar را بدون وابستگی به runtime حساب تلگرام منتقل کرد.
+
+## زیرمرحلهٔ Theme / ResourcesProvider
+
+برای آماده‌کردن کلاس اصلی ActionBar، یک facade سازگار با زیرمجموعهٔ Theme موردنیاز UI اضافه شد:
+
+- `Theme.ResourcesProvider` و `Theme.Colorable` با قرارداد کمینهٔ لازم برای صفحه‌های native.
+- نگاشت color keyهای ActionBar به palette روشن/تیرهٔ هم‌صدا.
+- ساخت selector/ripple drawable و helperهای alpha/filling paint.
+- مقداردهی حالت تیره از `MainActivity` و مصرف مستقیم color keyها توسط میزبان native فعلی `TelegramActionBarView`.
+
+این فایل **کپی سورس Theme تلگرام نیست**؛ یک adapter متعلق به هم‌صداست. سیستم theme files، wallpaper، holiday effects، accounts و کنترلرهای تلگرام عمداً در آن وجود ندارند. این مرز اجازه می‌دهد ActionBar به رنگ‌های هم‌صدا متصل شود، بدون آنکه runtime تم یا حساب تلگرام حمل شود.
