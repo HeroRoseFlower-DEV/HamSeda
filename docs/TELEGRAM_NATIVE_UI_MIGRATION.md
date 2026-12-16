@@ -1,0 +1,78 @@
+# مهاجرت رابط کاربری هم‌صدا به سورس واقعی Telegram Android
+
+## هدف نهایی
+
+هدف این مهاجرت ساخت یک رابط کاربری «تلگرام‌مانند با Compose» نیست. هدف، استفاده مستقیم و حداکثری از سورس رسمی رابط کاربری Telegram Android در هم‌صدا است؛ به‌طوری‌که کد رسم، ساختار Viewها، رفتارهای لمسی، فهرست‌ها، حباب‌ها، نوار نوشتن، منوها، تم و انیمیشن‌ها از پیاده‌سازی اصلی Telegram بیایند، نه اینکه دوباره در Compose یا Viewهای دست‌ساز HamSeda بازنویسی شوند.
+
+موتورهای اختصاصی HamSeda باید پشت یک مرز اتصال باقی بمانند:
+- Wi‑Fi Direct و Bluetooth
+- کشف و جفت‌سازی دستگاه‌ها
+- رمزنگاری و نشست امن
+- پیام‌رسانی آفلاین و Room
+- انتقال فایل محلی
+- سرویس صوتی PTT
+
+هیچ‌یک از شبکه، حساب کاربری یا پروتکل MTProto تلگرام نباید جایگزین این بخش‌ها شود.
+
+## یافته‌های معماری از سورس رسمی
+
+نسخه مبنا: `TelegramMessenger/Telegram-Android`، commit
+`4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`.
+
+- UI رسمی عمدتاً Java است و از Android View، Canvas، Drawable، RecyclerView و کامپوننت‌های سفارشی خود تلگرام استفاده می‌کند.
+- در این پیاده‌سازی موتور گرافیکی مجزایی مانند Unity یا Skia wrapper اختصاصی برای کل برنامه وجود ندارد؛ رندر رابط کاربری بر پایه Android Framework و کلاس‌های سفارشی Telegram است.
+- `org.telegram.ui` حدود ۲۵۰ ورودی سطح اول دارد؛ `org.telegram.ui.Components` بیش از ۵۰۰ ورودی دارد.
+- صفحات اصلی مانند `DialogsActivity` و `ChatActivity` مستقل نیستند: به `AndroidUtilities`، `Theme`، `MessagesController`، `MessagesStorage`، `ImageReceiver`، `TLRPC`، `NotificationCenter` و کلاس‌های متعدد دیگر وابسته‌اند.
+- بنابراین کپی چند فایل نمایشی یا فقط پوشه `ui` کافی نیست. باید زنجیره وابستگی لازم برای UI واقعی را هم وارد کنیم و نقاطی را که داده یا عملیات پیام‌رسانی Telegram را فراخوانی می‌کنند به آداپتورهای HamSeda متصل کنیم.
+
+## معماری مقصد
+
+1. **UI runtime:** Java + Android View، مطابق معماری رسمی Telegram.
+2. **Rendering:** استفاده مستقیم از Drawableها، Canvas rendererها، سلول‌ها، فهرست‌ها و کامپوننت‌های Telegram؛ بدون بازسازی ظاهری آن‌ها با Compose.
+3. **Navigation:** استفاده از ساختار صفحه/Fragment/ActionBar تلگرام، با نگاشت مقصدهای هم‌صدا.
+4. **Data boundary:** تعریف آداپتورهای HamSeda برای conversation، peer، message، unread، typing، attachment، delivery و profile.
+5. **Operations boundary:** رویدادهای Send، Reply، Edit/Delete در صورت پشتیبانی هم‌صدا، Read، Attach و انتقال فایل باید به سرویس‌های خود HamSeda برسند.
+6. **Preserved backend:** لایه‌های transport، crypto، database و PTT از UI جدا می‌مانند و نباید وابستگی به Telegram networking پیدا کنند.
+
+Compose فقط تا زمان انتقال کامل صفحات می‌تواند به‌عنوان لایه انتقالی باقی بماند. بعد از مهاجرت آخرین صفحه، Compose UI، Material3 و bridgeهای موقت حذف می‌شوند. کد Kotlin مربوط به موتورهای فعلی هم‌صدا لازم نیست صرفاً برای تغییر ظاهر به Java تبدیل شود؛ زبان UI به Java تغییر می‌کند و Kotlin می‌تواند در منطق موجود backend باقی بماند.
+
+## مراحل اجرایی
+
+| مرحله | محدوده | معیار پذیرش |
+|---|---|---|
+| 0 | تثبیت revision، بررسی مجوزها، فهرست وابستگی‌ها و مرز backend | هیچ کد UI بدون منبع/نسخه/مجوز ثبت نشود |
+| 1 | انتقال زیرساخت UI تلگرام: AndroidUtilities موردنیاز، Theme، ActionBar، BaseFragment، Navigation، RecyclerListView، image/render helpers | یک shell واقعی Telegram-based بالا بیاید؛ نه View دست‌ساز جایگزین |
+| 2 | انتقال واقعی فهرست گفتگوها و جست‌وجو | سلول‌ها، منوها، انتخاب چندگانه، انیمیشن‌ها و اسکرول از سورس تلگرام |
+| 3 | انتقال صفحه چت و renderer پیام | ChatMessageCell، grouped messages، reply/forward/service messages و bubble rendering از سورس تلگرام |
+| 4 | انتقال composer و attach sheet | ChatActivityEnterView و پیوست‌ها از سورس تلگرام؛ عملیات به HamSeda bridge |
+| 5 | انتقال پروفایل، تنظیمات، صفحات فایل و منوهای context | صفحات UI از ساختار اصلی Telegram با داده‌های هم‌صدا |
+| 6 | تم، آیکون، فونت، RTL و رفتار سیستم | تطبیق بصری/تعامل با نسخه پین‌شده Telegram و حفظ ترجمه فارسی |
+| 7 | حذف کامل Compose UI و اجزای موقت | هیچ صفحه اصلی UI با Compose/Material3 باقی نماند |
+| 8 | تست یکپارچه و بهینه‌سازی | CI سبز، تست API 26 تا 37، ناوبری سه‌دکمه‌ای Samsung، IME، RTL، حافظه و اسکرول |
+
+## فایل‌های مرجع اصلی در upstream
+
+- `TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/Components/RecyclerListView.java`
+- `TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java`
+
+این فایل‌ها نقشه شروع هستند؛ انتقال باید با dependency graph واقعی و کامپایل مرحله‌ای پیش برود، نه کپی کورکورانه پوشه‌ها.
+
+## مجوز و انتساب
+
+صفحه رسمی Telegram، برنامه Android را تحت GNU GPL v2 or later معرفی می‌کند:
+https://telegram.org/apps
+
+برای فایل‌های اقتباسی باید copyright، header و پیوند به فایل upstream و commit ثابت بماند. `THIRD_PARTY_NOTICES.md` باید برای هر دسته از سورس‌های منتقل‌شده به‌روزرسانی شود. مجوز هر dependency و asset جداگانه بررسی می‌شود؛ تغییر فایل LICENSE به‌تنهایی جایگزین این بررسی نیست.
+
+تلگرام صراحتاً می‌خواهد برنامه‌های مشتق‌شده نام/لوگوی رسمی تلگرام را به‌عنوان هویت برنامه استفاده نکنند و روشن باشد که برنامه رسمی نیست:
+https://github.com/TelegramMessenger/Telegram-Android
+
+## وضعیت فعلی
+
+این شاخه هنوز مرحله انتقال کامل نیست. اجزای بومی دست‌ساز موجود صرفاً گام موقت بوده‌اند و معیار نهایی محسوب نمی‌شوند. هدف بعدی جایگزینی آن‌ها با پیاده‌سازی‌های upstream و آداپتورهای داده/عملیات HamSeda است. این PR تا زمانی که build، تست‌های دستگاه و تطبیق رابط تکمیل نشده‌اند نباید merge شود.
