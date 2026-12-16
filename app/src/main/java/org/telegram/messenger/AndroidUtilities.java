@@ -36,6 +36,7 @@ public final class AndroidUtilities {
     public static volatile float density = 1f;
     public static volatile float touchSlop;
     public static volatile int statusBarHeight;
+    private static volatile boolean tablet;
 
     private AndroidUtilities() {}
 
@@ -49,6 +50,7 @@ public final class AndroidUtilities {
         android.util.DisplayMetrics metrics = safeContext.getResources().getDisplayMetrics();
         displaySize.set(metrics.widthPixels, metrics.heightPixels);
         touchSlop = ViewConfiguration.get(safeContext).getScaledTouchSlop();
+        tablet = safeContext.getResources().getConfiguration().smallestScreenWidthDp >= 600;
 
         int statusBarResource = safeContext.getResources().getIdentifier(
             "status_bar_height", "dimen", "android"
@@ -92,7 +94,7 @@ public final class AndroidUtilities {
     }
 
     public static boolean isTablet() {
-        return false;
+        return tablet;
     }
 
     public static void setLightStatusBar(Activity activity, boolean enable) {
