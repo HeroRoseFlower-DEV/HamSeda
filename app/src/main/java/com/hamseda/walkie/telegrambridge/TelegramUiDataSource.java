@@ -58,6 +58,14 @@ public interface TelegramUiDataSource extends AutoCloseable {
 
     void markReadVisible(String peerId, ActionCallback callback);
 
+    void setPinned(String peerId, String messageId, boolean pinned, ActionCallback callback);
+
+    void setStarred(String peerId, String messageId, boolean starred, ActionCallback callback);
+
+    void setReaction(String peerId, String messageId, @Nullable String emoji, ActionCallback callback);
+
+    void deleteMessageLocally(String peerId, String messageId, ActionCallback callback);
+
     void sendText(
         String peerId,
         String text,

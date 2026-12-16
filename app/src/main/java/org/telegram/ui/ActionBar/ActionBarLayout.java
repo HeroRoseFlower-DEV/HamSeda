@@ -179,7 +179,6 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout {
         }
     }
 
-    @Override
     public boolean onBackPressed() {
         BaseFragment current = getCurrentFragment();
         if (current != null && current.onBackPressed()) return true;

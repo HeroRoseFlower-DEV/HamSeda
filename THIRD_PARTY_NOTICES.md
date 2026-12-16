@@ -212,3 +212,22 @@ HamSeda adds restricted, UI-only adaptations at:
 These files preserve the fragment-stack, lifecycle, navigation-transition, ActionBar and conversation-list presentation contracts needed by HamSeda. They are **not byte-for-byte copies** of Telegram's complete upstream runtime. Telegram account configuration, TL message/dialog models, MessagesController, MessagesStorage, MTProto, Telegram image receivers, story services, and Telegram's global application shell are excluded. Data and actions are provided only by HamSeda's `TelegramUiDataSource` adapter and local `MessagingEngine`.
 
 The modified files are marked as HamSeda adaptations and retain the upstream attribution and GPL-2.0-or-later notice. No Telegram account or service is required to use these UI components.
+
+
+## Telegram Android chat UI adaptations — stages 5–7
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original license:** GNU GPL version 2 or later.
+- **Original copyright:** Nikolai Kudashov, 2013–2018.
+
+HamSeda adds focused, UI-only adaptations at:
+
+- `app/src/main/java/org/telegram/ui/ChatActivity.java`
+- `app/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java`
+- `app/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java`
+
+These classes are not byte-for-byte copies of Telegram's complete upstream runtime. The official files depend on Telegram account configuration, TL message objects, MessagesController, Telegram media receivers and network/storage services. Those services are intentionally excluded. The adaptations preserve the relevant Android View, ActionBar, composer, message-cell and interaction patterns and use HamSeda's local `TelegramUiDataSource` / `MessagingEngine` boundary.
+
+All message operations (send, attachment import, typing, read, reply, reaction, pin, save and local delete) remain owned by HamSeda. No Telegram account, API ID, MTProto or Telegram backend is required.

@@ -112,6 +112,41 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         }
     }
 
+    override fun setPinned(
+        peerId: String,
+        messageId: String,
+        pinned: Boolean,
+        callback: TelegramUiDataSource.ActionCallback,
+    ) {
+        scope.launch { runAction(callback) { engine.setPinned(peerId, messageId, pinned) } }
+    }
+
+    override fun setStarred(
+        peerId: String,
+        messageId: String,
+        starred: Boolean,
+        callback: TelegramUiDataSource.ActionCallback,
+    ) {
+        scope.launch { runAction(callback) { engine.setStarred(peerId, messageId, starred) } }
+    }
+
+    override fun setReaction(
+        peerId: String,
+        messageId: String,
+        emoji: String?,
+        callback: TelegramUiDataSource.ActionCallback,
+    ) {
+        scope.launch { runAction(callback) { engine.setReaction(peerId, messageId, emoji) } }
+    }
+
+    override fun deleteMessageLocally(
+        peerId: String,
+        messageId: String,
+        callback: TelegramUiDataSource.ActionCallback,
+    ) {
+        scope.launch { runAction(callback) { engine.deleteMessageLocally(peerId, messageId) } }
+    }
+
     override fun sendText(
         peerId: String,
         text: String,

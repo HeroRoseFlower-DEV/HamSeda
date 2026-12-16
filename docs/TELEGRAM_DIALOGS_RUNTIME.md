@@ -48,3 +48,37 @@ ActionBarLayout and BaseFragment are similarly restricted lifecycle/navigation p
 ## Validation requirement
 
 Keep PR #83 in Draft until CI passes for the new commit and the messaging list is manually checked on Android 8+ and a recent Android release, in both Persian RTL and English LTR, including three-button navigation, gesture navigation, IME/search and back-stack behavior.
+
+
+## Runtime stages 5–7 — native ChatActivity, composer and message cells
+
+### Stage 5 — ChatActivity
+
+- The active chat route now hosts a native `org.telegram.ui.ChatActivity` Fragment inside the migrated `ActionBarLayout`.
+- It uses the migrated ActionBar for back navigation, title/status and search-field behavior.
+- Messages, peer profile, online state and typing state are observed through `TelegramUiDataSource`.
+- Active-peer routing, typing-off cleanup and visible read receipts remain connected to HamSeda's local engine.
+
+### Stage 6 — ChatActivityEnterView
+
+- The active input is now a native Android View composer with IME send, attachment picker callback, typing notifications and send-in-progress handling.
+- Text and attachment operations go through the HamSeda bridge. Failed text sends preserve the draft; successful sends clear it.
+- The existing Activity Result API launches the document picker, then returns the selected URI to the native chat fragment for local import.
+- The native host applies the larger of the IME and navigation bottom insets once.
+
+### Stage 7 — ChatMessageCell
+
+- Messages are rendered by native `org.telegram.ui.Cells.ChatMessageCell` instances in a recycling `ListView`.
+- Bubble drawing uses the source-derived Telegram message bubble Drawable; the renderer includes grouped-corner/tail state, local delivery status, reply preview, attachments, pin/save markers and reactions.
+- Long-press message actions call the local bridge for reply, copy, reaction, pin/unpin, save/remove and local deletion.
+- Attachment opening checks that the resolved canonical path is inside the app-private attachments directory before granting FileProvider read access.
+
+## Current upstream boundary
+
+These classes are focused, attributed UI adaptations, not byte-for-byte copies of Telegram's complete multi-megabyte ChatActivity, ChatActivityEnterView and ChatMessageCell classes. The original source depends on Telegram's TL message objects, account configuration, MessagesController, MessagesStorage, media receivers and network/runtime services. Those dependencies are intentionally excluded; the UI reads HamSeda projections and delegates every data operation to HamSeda's MessagingEngine.
+
+The chat route's outer navigation state is still Compose-hosted temporarily. Its active page, message list, ActionBar and composer are native Views. Complete removal of Compose from the Activity shell is a later migration task and is not claimed here.
+
+## Validation added
+
+Instrumentation tests now instantiate and bind the native message cell and exercise composer typing, send and draft-clear behavior. The final CI run must pass before this PR is marked ready; manual device checks remain required for Android 8+, recent Android, Persian RTL, English LTR, IME and Samsung navigation modes.

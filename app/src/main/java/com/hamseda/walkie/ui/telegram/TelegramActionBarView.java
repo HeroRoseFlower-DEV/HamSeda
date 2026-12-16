@@ -16,6 +16,7 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import com.hamseda.walkie.R;
+import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
 
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
@@ -123,7 +124,7 @@ public final class TelegramActionBarView extends FrameLayout {
             backDrawable.setRotatedColor(subtitleColor);
             backDrawable.setArrowRotation(getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 180 : 0);
             actionBar.setBackButtonDrawable(backDrawable);
-            back.setContentDescription(getContext().getString(R.string.msg_action_back));
+            back.setContentDescription("Back");
             actionBar.setBackButtonOnClickListener(v -> {
                 if (this.backListener != null) this.backListener.onClick(v);
             });
