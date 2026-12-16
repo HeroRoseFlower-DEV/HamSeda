@@ -39,7 +39,20 @@ jobs:
           test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
           test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarLayout.java
           test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-          echo "Verified Telegram Android UI source at $actual"
+
+          # Verify the checked-in drawable is the pinned upstream source with
+          # only the documented HamSeda compatibility import/routing changes.
+          upstream_back="vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java"
+          local_back="app/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java"
+          normalized_back="$(mktemp)"
+          sed \
+            -e 's|import org.telegram.messenger.AndroidUtilities;|import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;|' \
+            -e '/import org.telegram.messenger.Utilities;/d' \
+            -e 's/AndroidUtilities\\./TelegramUiAndroidUtilities./g' \
+            "$upstream_back" > "$normalized_back"
+          diff -u "$normalized_back" "$local_back"
+          grep -Fq 'new BackDrawable(false)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
+          echo "Verified Telegram Android UI source at $actual, including the direct BackDrawable port"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
