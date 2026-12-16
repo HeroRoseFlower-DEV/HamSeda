@@ -97,13 +97,13 @@ fun TelegramBubble(
         isFromMe, topNear, bottomNear, drawTail, bg, shadow, density,
     ) {
         TelegramMessageBubbleDrawable(
-            isOut = isFromMe,
-            isTopNear = topNear,
-            isBottomNear = bottomNear,
-            drawTail = drawTail,
-            backgroundColor = bg.toArgb(),
-            shadowColor = shadow.toArgb(),
-            density = density,
+            isFromMe,
+            topNear,
+            bottomNear,
+            drawTail,
+            bg.toArgb(),
+            shadow.toArgb(),
+            density,
         )
     }
 

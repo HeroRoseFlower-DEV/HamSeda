@@ -24,6 +24,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
+import com.hamseda.walkie.ui.telegram.TelegramBottomNavigationView
 import androidx.compose.animation.core.tween
 import android.content.ComponentName
 import android.os.Build
@@ -479,101 +482,63 @@ private fun MainBottomBar(
     unreadTotal: Int,
     onSelect: (Screen) -> Unit,
 ) {
-    // Keep the navigation surface behind Android's system controls while
-    // laying out every tab above them. Material NavigationBar normally owns
-    // this inset, but splitting it into an explicit bottom spacer avoids
-    // Samsung three-button/gesture-navigation edge cases and makes the
-    // content height deterministic (80dp row + one system inset).
-    val itemColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = MaterialTheme.colorScheme.primary,
-        selectedTextColor = MaterialTheme.colorScheme.primary,
-        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        indicatorColor = Color.Transparent,
+    val selectedIndex = when (screen) {
+        Screen.MESSAGES -> 1
+        Screen.FILES -> 2
+        else -> 0
+    }
+    val labels = arrayOf(
+        stringResource(R.string.tab_walkie),
+        stringResource(R.string.tab_messages),
+        stringResource(R.string.tab_files),
     )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 1.dp,
+    val unreadLabel = if (unreadTotal > 0) {
+        unreadTotal.coerceAtMost(99).toString().toLocalizedDigits(
+            androidx.compose.ui.text.intl.Locale.current.platformLocale,
+        )
+    } else {
+        ""
+    }
+    val surface = MaterialTheme.colorScheme.surface
+    val active = TelegramColors.SendButton
+    val inactive = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(surface)
+            .windowInsetsPadding(
+                WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
+            ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
-                ),
-        ) {
-            NavigationBar(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = Color.Transparent,
-                tonalElevation = 0.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-            ) {
-                NavigationBarItem(
-                    selected = screen == Screen.HOME,
-                    onClick = { onSelect(Screen.HOME) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.Mic,
-                            contentDescription = stringResource(R.string.tab_walkie),
+        AndroidView(
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+            factory = { context ->
+                TelegramBottomNavigationView(context).apply {
+                    setOnTabSelectedListener { index ->
+                        onSelect(
+                            when (index) {
+                                1 -> Screen.MESSAGES
+                                2 -> Screen.FILES
+                                else -> Screen.HOME
+                            },
                         )
-                    },
-                    label = { Text(stringResource(R.string.tab_walkie)) },
-                    alwaysShowLabel = true,
-                    colors = itemColors,
+                    }
+                }
+            },
+            update = { view ->
+                view.bind(
+                    selectedIndex,
+                    unreadLabel,
+                    labels,
+                    surface.toArgb(),
+                    active.toArgb(),
+                    inactive.toArgb(),
                 )
-                NavigationBarItem(
-                    selected = screen == Screen.MESSAGES,
-                    onClick = { onSelect(Screen.MESSAGES) },
-                    icon = {
-                        if (unreadTotal > 0) {
-                            BadgedBox(
-                                badge = {
-                                    Badge {
-                                        Text(
-                                            text = unreadTotal.coerceAtMost(99).toString().toLocalizedDigits(
-                                                androidx.compose.ui.text.intl.Locale.current.platformLocale,
-                                            ),
-                                        )
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Chat,
-                                    contentDescription = stringResource(R.string.tab_messages),
-                                )
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Chat,
-                                contentDescription = stringResource(R.string.tab_messages),
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.tab_messages)) },
-                    alwaysShowLabel = true,
-                    colors = itemColors,
-                )
-                NavigationBarItem(
-                    selected = screen == Screen.FILES,
-                    onClick = { onSelect(Screen.FILES) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.FolderOpen,
-                            contentDescription = stringResource(R.string.tab_files),
-                        )
-                    },
-                    label = { Text(stringResource(R.string.tab_files)) },
-                    alwaysShowLabel = true,
-                    colors = itemColors,
-                )
-            }
-            // Deliberately outside NavigationBar: the Surface paints the
-            // system-navigation region, but tab hit targets never enter it.
-            Spacer(
-                Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars),
-            )
-        }
+            },
+        )
+        // System navigation area is painted by the same surface; hit targets
+        // remain above it so Samsung three-button navigation is not overlapped.
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
 }
 

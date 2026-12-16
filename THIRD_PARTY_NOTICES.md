@@ -32,3 +32,24 @@ The `TYPE_TEXT` path-generation logic from `MessageDrawable.generatePath()` has 
 **Changes made for HamSeda (2026-12-16):** extracted only the rounded message-body and tail path; removed Telegram's global theme, wallpaper, gradient, bitmap, NinePatch and account dependencies; replaced `AndroidUtilities.dp` and `SharedConfig.bubbleRadius` with injected density and fixed 17dp/6dp geometry matching HamSeda's existing design; added a cached no-tail path for grouped messages; and kept the shadow/fill paints local to the Drawable. The Compose host continues to render the message text, timestamp and delivery ticks from HamSeda's own message model.
 
 The adapted copy is distributed under GNU GPL version 3.0 only, relying on the official Telegram Android app's published “GNU GPL v. 2 or later” license grant. The full license text is in [LICENSE](LICENSE).
+
+
+## Telegram for Android — adapted animated back arrow drawable
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original file:** `TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original file license notice:** GNU GPL version 2 or later
+
+The arrow/close interpolation and Canvas path drawing have been adapted into `app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramBackDrawable.java`.
+
+**Changes made for HamSeda (2026-12-16):** replaced Telegram's global `AndroidUtilities.dp` and `AndroidUtilities.lerp` calls with context-injected density and local interpolation; removed the Telegram-only `Utilities` dependency; retained the Drawable-based animated navigation glyph and exposed a context-aware constructor. The original source's copyright and GPL notice are preserved in the file header.
+
+The adapted copy is distributed under GNU GPL version 3.0 only, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+
+## Native Telegram-derived UI bridge
+
+`TelegramActionBarView`, `TelegramConversationCell` and `TelegramBottomNavigationView` are HamSeda-owned native Android View implementations, not copied Telegram source files. They use Telegram-derived layout proportions and interaction patterns and are mounted from the existing Compose navigation host via `AndroidView`. Only the specifically listed adapted Telegram files are represented as copied/derived source. The screens continue to bind to HamSeda state, localized strings, Room-backed conversations and local profile photos.

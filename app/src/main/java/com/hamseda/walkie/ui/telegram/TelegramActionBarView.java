@@ -1,0 +1,180 @@
+/*
+ * Native Android action bar adapted for HamSeda from Telegram's lightweight
+ * ActionBar interaction patterns. Navigation glyph animation is adapted from
+ * Telegram's BackDrawable; text, colors and callbacks are supplied by HamSeda.
+ */
+package com.hamseda.walkie.ui.telegram;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+public final class TelegramActionBarView extends LinearLayout {
+    private final ImageView backButton;
+    private final TelegramBackDrawable backDrawable;
+    private final FrameLayout avatarFrame;
+    private final ImageView avatarImage;
+    private final TextView avatarInitial;
+    private final TextView titleView;
+    private final TextView subtitleView;
+    private final SearchIconView searchButton;
+    private String currentAvatarPath;
+
+    public TelegramActionBarView(Context context) {
+        super(context);
+        setOrientation(HORIZONTAL);
+        setGravity(Gravity.CENTER_VERTICAL);
+        setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
+        setMinimumHeight(dp(56));
+        setPadding(dp(4), 0, dp(8), 0);
+        setElevation(dp(2));
+
+        backDrawable = new TelegramBackDrawable(context, false);
+        backButton = new ImageView(context);
+        backButton.setScaleType(ImageView.ScaleType.CENTER);
+        backButton.setImageDrawable(backDrawable);
+        backButton.setContentDescription("Back");
+        addView(backButton, new LayoutParams(dp(48), dp(48)));
+
+        avatarFrame = new FrameLayout(context);
+        avatarInitial = new TextView(context);
+        avatarInitial.setGravity(Gravity.CENTER);
+        avatarInitial.setTextSize(17f);
+        avatarInitial.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        avatarImage = new ImageView(context);
+        avatarImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatarImage.setClipToOutline(true);
+        FrameLayout.LayoutParams avatarLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER);
+        avatarFrame.addView(avatarInitial, avatarLp);
+        avatarFrame.addView(avatarImage, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        LayoutParams avatarRowLp = new LayoutParams(dp(46), dp(46));
+        avatarRowLp.setMargins(dp(2), 0, dp(10), 0);
+        addView(avatarFrame, avatarRowLp);
+
+        LinearLayout textColumn = new LinearLayout(context);
+        textColumn.setOrientation(VERTICAL);
+        textColumn.setGravity(Gravity.CENTER_VERTICAL);
+        titleView = new TextView(context);
+        titleView.setSingleLine(true);
+        titleView.setTextSize(16f);
+        titleView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        titleView.setIncludeFontPadding(false);
+        subtitleView = new TextView(context);
+        subtitleView.setSingleLine(true);
+        subtitleView.setTextSize(13f);
+        subtitleView.setIncludeFontPadding(false);
+        LayoutParams textLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        addView(textColumn, textLp);
+        textColumn.addView(titleView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        LayoutParams subLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(3);
+        textColumn.addView(subtitleView, subLp);
+
+        searchButton = new SearchIconView(context);
+        LayoutParams searchLp = new LayoutParams(dp(44), dp(48));
+        searchLp.leftMargin = dp(4);
+        addView(searchButton, searchLp);
+        bind("", "", false, false, false, false, false, null, null, null);
+    }
+
+    public void bind(
+        String title,
+        String subtitle,
+        boolean dark,
+        boolean subtitleAccent,
+        boolean showBack,
+        boolean showSearch,
+        boolean showAvatar,
+        String avatarPath,
+        View.OnClickListener backListener,
+        View.OnClickListener searchListener
+    ) {
+        int surface = dark ? 0xff212d3b : 0xffffffff;
+        int titleColor = dark ? 0xfff5f5f5 : 0xff212121;
+        int secondaryColor = dark ? 0xff9ba7b2 : 0xff707579;
+        int accentColor = dark ? 0xff70b7f5 : 0xff3390ec;
+        setBackgroundColor(surface);
+        titleView.setText(title == null ? "" : title);
+        subtitleView.setText(subtitle == null ? "" : subtitle);
+        titleView.setTextColor(titleColor);
+        subtitleView.setTextColor(subtitleAccent ? accentColor : secondaryColor);
+
+        backButton.setVisibility(showBack ? View.VISIBLE : View.GONE);
+        backButton.setOnClickListener(backListener);
+        backDrawable.setColor(titleColor);
+        backDrawable.setRotatedColor(secondaryColor);
+        backDrawable.setArrowRotation(getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 180 : 0);
+
+        avatarFrame.setVisibility(showAvatar ? View.VISIBLE : View.GONE);
+        if (showAvatar) {
+            avatarInitial.setText(firstCharacter(title));
+            avatarInitial.setTextColor(titleColor);
+            GradientDrawable placeholder = new GradientDrawable();
+            placeholder.setShape(GradientDrawable.OVAL);
+            placeholder.setColor(avatarColor(title));
+            avatarInitial.setBackground(placeholder);
+            avatarImage.setBackground(placeholder);
+            if (avatarPath == null ? currentAvatarPath != null : !avatarPath.equals(currentAvatarPath)) {
+                currentAvatarPath = avatarPath;
+            }
+            TelegramAvatarLoader.bind(avatarImage, avatarInitial, avatarPath, avatarColor(title));
+        }
+        searchButton.setVisibility(showSearch ? View.VISIBLE : View.GONE);
+        searchButton.setColor(titleColor);
+        searchButton.setContentDescription("Search");
+        searchButton.setOnClickListener(searchListener);
+    }
+
+    private static String firstCharacter(String value) {
+        if (value == null || value.trim().isEmpty()) return "•";
+        return value.trim().substring(0, 1).toUpperCase();
+    }
+
+    private static int avatarColor(String value) {
+        int[] colors = {0xffd5e8f7, 0xffdcedd8, 0xffffe0c2, 0xffe6def7, 0xfff7dce5, 0xffd5ece9};
+        int index = Math.abs(value == null ? 0 : value.hashCode()) % colors.length;
+        return colors[index];
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static final class SearchIconView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+        private int color = 0xff212121;
+
+        SearchIconView(Context context) {
+            super(context);
+            density = context.getResources().getDisplayMetrics().density;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2f * density);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void setColor(int value) { color = value; invalidate(); }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            paint.setColor(color);
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            canvas.drawCircle(cx - 2f * density, cy - 2f * density, 7f * density, paint);
+            Path handle = new Path();
+            handle.moveTo(cx + 3f * density, cy + 3f * density);
+            handle.lineTo(cx + 9f * density, cy + 9f * density);
+            canvas.drawPath(handle, paint);
+        }
+    }
+}

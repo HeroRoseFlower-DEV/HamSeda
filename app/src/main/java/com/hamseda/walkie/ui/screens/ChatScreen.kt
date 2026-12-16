@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.hamseda.walkie.ui.telegram.TelegramActionBarView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.FileProvider
@@ -731,51 +733,24 @@ private fun TelegramChatHeader(
     backgroundColor: Color,
     onSearch: () -> Unit,
 ) {
-    Surface(
-        color = backgroundColor,
-        shadowElevation = 2.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.back),
-                    tint = if (dark) TelegramColors.HeaderTitleDark else Color(0xFF222222),
-                )
-            }
-            PeerAvatar(name = name, photoPath = photoPath, size = 42.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = name,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (dark) TelegramColors.HeaderTitleDark else TelegramColors.HeaderTitleLight,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = status,
-                    fontSize = 14.sp,
-                    color = when {
-                        statusAccent && dark -> TelegramColors.OnlineBlueDark
-                        statusAccent -> TelegramColors.OnlineBlueLight
-                        dark -> TelegramColors.HeaderSubtitleDark
-                        else -> TelegramColors.HeaderSubtitleLight
-                    },
-                    maxLines = 1,
-                )
-            }
-            IconButton(onClick = onSearch) {
-                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.msg_search))
-            }
-        }
-    }
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(58.dp),
+        factory = { context -> TelegramActionBarView(context) },
+        update = { bar ->
+            bar.bind(
+                name,
+                status,
+                dark,
+                statusAccent,
+                true,
+                true,
+                true,
+                photoPath,
+                { onBack() },
+                { onSearch() },
+            )
+        },
+    )
 }
 
 @Composable

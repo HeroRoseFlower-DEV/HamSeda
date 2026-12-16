@@ -49,6 +49,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.hamseda.walkie.ui.telegram.TelegramActionBarView
+import com.hamseda.walkie.ui.telegram.TelegramConversationCell
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
@@ -111,8 +114,8 @@ fun MessagesScreen(
 
     Scaffold(
         topBar = {
-            Surface(color = headerBg, shadowElevation = 2.dp) {
-                if (searchOpen) {
+            if (searchOpen) {
+                Surface(color = headerBg, shadowElevation = 2.dp) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -145,32 +148,26 @@ fun MessagesScreen(
                             )
                         }
                     }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.msg_title),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (dark) TelegramColors.HeaderTitleDark
-                            else TelegramColors.HeaderTitleLight,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { searchOpen = true }) {
-                            Icon(
-                                Icons.Filled.Search,
-                                contentDescription = stringResource(R.string.msg_search),
-                                tint = if (dark) TelegramColors.HeaderTitleDark
-                                else TelegramColors.HeaderTitleLight,
-                            )
-                        }
-                        TelegramOnlineDot(online = online, dark = dark)
-                    }
                 }
+            } else {
+                AndroidView(
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    factory = { context -> TelegramActionBarView(context) },
+                    update = { bar ->
+                        bar.bind(
+                            stringResource(R.string.msg_title),
+                            stringResource(if (online) R.string.msg_online else R.string.msg_offline),
+                            dark,
+                            online,
+                            false,
+                            true,
+                            false,
+                            null,
+                            null,
+                            { searchOpen = true },
+                        )
+                    },
+                )
             }
         },
         containerColor = screenBg,
@@ -425,82 +422,22 @@ private fun TelegramConversationRow(
     dark: Boolean,
 ) {
     val name = profile?.displayName?.takeIf { it.isNotEmpty() } ?: conv.peerName
-    val nameColor = if (dark) TelegramColors.DialogNameDark else TelegramColors.DialogNameLight
-    val previewColor = if (dark) TelegramColors.DialogMessageDark else TelegramColors.DialogMessageLight
-    val dateColor = if (conv.unread > 0) TelegramColors.SendButton
-    else if (dark) TelegramColors.DialogDateDark else TelegramColors.DialogDateLight
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .heightIn(min = 70.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PeerAvatar(name = name, photoPath = profile?.photoPath, size = 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = name,
-                    fontWeight = FontWeight.SemiBold,
-                    color = nameColor,
-                    fontSize = 17.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = formatListTime(conv.lastTimestamp),
-                    color = dateColor,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = conv.lastBody,
-                    color = previewColor,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (conv.unread > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (dark) TelegramColors.UnreadBadgeDark
-                                else TelegramColors.UnreadBadgeLight,
-                            )
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = conv.unread.toString().toLocalizedDigits(
-                                androidx.compose.ui.text.intl.Locale.current.platformLocale,
-                            ),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    val timeLabel = formatListTime(conv.lastTimestamp)
+    AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { context -> TelegramConversationCell(context) },
+        update = { cell ->
+            cell.bind(
+                name,
+                conv.lastBody,
+                timeLabel,
+                conv.unread,
+                profile?.photoPath,
+                dark,
+            )
+            cell.setOnClickListener { onClick() }
+        },
+    )
 }
 
 /** Short relative time for the conversation list; digits follow the UI locale. */
