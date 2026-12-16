@@ -167,6 +167,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Initialize only the narrow Telegram UI compatibility layer. These
+        // shims supply density and layout direction; no Telegram account,
+        // notification, network, or storage runtime is started.
+        org.telegram.messenger.AndroidUtilities.initialize(this)
+        org.telegram.messenger.LocaleController.initialize(this)
         openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
         if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
         enableEdgeToEdge()
