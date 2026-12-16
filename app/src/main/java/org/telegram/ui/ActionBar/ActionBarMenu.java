@@ -216,8 +216,11 @@ public class ActionBarMenu extends LinearLayout {
     }
 
     public void onItemClick(int id) {
-        if (itemClickListener != null) itemClickListener.onItemClick(id);
-        if (parentActionBar != null) parentActionBar.onItemClick(id);
+        if (itemClickListener != null) {
+            itemClickListener.onItemClick(id);
+        } else if (parentActionBar != null) {
+            parentActionBar.onItemClick(id);
+        }
     }
 
     public void hideAllPopupMenus() {
