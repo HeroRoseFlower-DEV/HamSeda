@@ -122,3 +122,9 @@ https://github.com/TelegramMessenger/Telegram-Android
 - [ممیزی زنجیره runtime و برنامه انتقال مرحله‌ای](TELEGRAM_ACTIONBAR_RUNTIME_AUDIT.md)
 
 این ممیزی به معنی انتقال یا فعال‌شدن ActionBar اصلی نیست. میزبان فعلی هنوز انتقالی است. انتقال اجرایی فقط زمانی قابل اعلام است که زنجیره لازم بدون واردکردن Telegram account/MTProto/storage به هم‌صدا منتقل و داخل برنامه فعال شده باشد.
+
+## مرحلهٔ متن ActionBar (۱۷ دسامبر ۲۰۲۶)
+
+شاخهٔ ادامهٔ مهاجرت، `SimpleTextView` اقتباسی و helperهای `StaticLayoutEx` و `EmptyStubSpan` را اضافه می‌کند. هستهٔ متن/اندازه‌گیری/RTL/ellipsize/اسکرول حفظ شده و runtime مربوط به custom emoji و spoiler intentionally حذف شده است؛ این قابلیت‌ها برای action-bar title ضروری نیستند و با backend تلگرام گره می‌خورند.
+
+جزئیات و مرزهای این اقتباس در `docs/TELEGRAM_ACTIONBAR_RUNTIME_AUDIT.md` ثبت شده‌اند. این زیرمرحله هنوز منوها یا ActionBar اصلی را فعال نمی‌کند.
