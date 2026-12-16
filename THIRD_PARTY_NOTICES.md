@@ -60,6 +60,24 @@ The original upstream `BackDrawable.java` is copied into `app/src/main/java/org/
 
 The copied source is distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
+## Telegram for Android — adapted typing indicator
+
+- **Upstream project:** Telegram for Android
+- **Repository:** https://github.com/TelegramMessenger/Telegram-Android
+- **Pinned upstream revision:** `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`
+- **Original files:**
+  - `TMessagesProj/src/main/java/org/telegram/ui/Components/StatusDrawable.java`
+  - `TMessagesProj/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java`
+- **Original file URL:** https://github.com/TelegramMessenger/Telegram-Android/tree/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/ui/Components
+- **Original copyright:** Nikolai Kudashov, 2013–2018
+- **Original file license notice:** GNU GPL version 2 or later
+
+The upstream three-dot animation is adapted into `org.telegram.ui.Components.StatusDrawable` and `TypingDotsDrawable`, then mounted by HamSeda's `TelegramTypingDotsView` in the chat action bar.
+
+**Changes made for HamSeda (2026-12-16):** retained the original three-dot scale animation, 150ms stagger, decelerate interpolation, dot positions and chat baseline. Removed Telegram's selected account, NotificationCenter animation lock and Theme paint dependencies. The base drawable now uses Android's own `scheduleSelf`/`unscheduleSelf` callback at approximately 30fps, and the density calls use the narrow `TelegramUiAndroidUtilities` shim. The host starts animation only while the view is attached and the peer is typing, and stops/reset the animation when typing ends or the view detaches.
+
+The adapted copies are distributed under the repository's GPL-2.0-or-later licensing selection, relying on the original source files' explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+
 ## Native Telegram-derived UI bridge
 
 `TelegramActionBarView`, `TelegramConversationCell` and `TelegramBottomNavigationView` are HamSeda-owned native Android View implementations, not copied Telegram source files. They use Telegram-derived layout proportions and interaction patterns and are mounted from the existing Compose navigation host via `AndroidView`. Only the specifically listed adapted Telegram files are represented as copied/derived source. The screens continue to bind to HamSeda state, localized strings, Room-backed conversations and local profile photos.

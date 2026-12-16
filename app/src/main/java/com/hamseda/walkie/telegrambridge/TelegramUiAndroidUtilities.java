@@ -27,6 +27,10 @@ public final class TelegramUiAndroidUtilities {
         return (int) (density * value + 0.5f);
     }
 
+    public static float density() {
+        return density;
+    }
+
     public static float lerp(float start, float end, float amount) {
         return start + (end - start) * amount;
     }

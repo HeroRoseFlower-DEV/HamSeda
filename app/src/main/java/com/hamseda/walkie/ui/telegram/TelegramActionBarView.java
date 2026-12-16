@@ -6,6 +6,8 @@ package com.hamseda.walkie.ui.telegram;
 
 import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
 import org.telegram.ui.ActionBar.BackDrawable;
+import com.hamseda.walkie.ui.telegram.TelegramTypingDotsView;
+import android.text.TextUtils;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -27,6 +29,7 @@ public final class TelegramActionBarView extends LinearLayout {
     private final TextView avatarInitial;
     private final TextView titleView;
     private final TextView subtitleView;
+    private final TelegramTypingDotsView typingDotsView;
     private final SearchIconView searchButton;
     private String currentAvatarPath;
 
@@ -70,22 +73,31 @@ public final class TelegramActionBarView extends LinearLayout {
         titleView.setTextSize(16f);
         titleView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         titleView.setIncludeFontPadding(false);
+        LinearLayout subtitleRow = new LinearLayout(context);
+        subtitleRow.setOrientation(HORIZONTAL);
+        subtitleRow.setGravity(Gravity.CENTER_VERTICAL);
+        subtitleRow.setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
         subtitleView = new TextView(context);
         subtitleView.setSingleLine(true);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
         subtitleView.setTextSize(13f);
         subtitleView.setIncludeFontPadding(false);
+        typingDotsView = new TelegramTypingDotsView(context);
+        typingDotsView.setVisibility(View.GONE);
+        subtitleRow.addView(subtitleView, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        subtitleRow.addView(typingDotsView, new LayoutParams(dp(18), dp(18)));
         LayoutParams textLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         addView(textColumn, textLp);
         textColumn.addView(titleView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         LayoutParams subLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(3);
-        textColumn.addView(subtitleView, subLp);
+        textColumn.addView(subtitleRow, subLp);
 
         searchButton = new SearchIconView(context);
         LayoutParams searchLp = new LayoutParams(dp(44), dp(48));
         searchLp.leftMargin = dp(4);
         addView(searchButton, searchLp);
-        bind("", "", false, false, false, false, false, null, null, null);
+        bind("", "", false, false, false, false, false, false, null, null, null);
     }
 
     public void bind(
@@ -93,6 +105,7 @@ public final class TelegramActionBarView extends LinearLayout {
         String subtitle,
         boolean dark,
         boolean subtitleAccent,
+        boolean typing,
         boolean showBack,
         boolean showSearch,
         boolean showAvatar,
@@ -106,9 +119,14 @@ public final class TelegramActionBarView extends LinearLayout {
         int accentColor = dark ? 0xff70b7f5 : 0xff3390ec;
         setBackgroundColor(surface);
         titleView.setText(title == null ? "" : title);
-        subtitleView.setText(subtitle == null ? "" : subtitle);
+        String subtitleText = subtitle == null ? "" : subtitle;
+        if (typing) {
+            subtitleText = subtitleText.replaceAll("[.…]+\\s*$", "");
+        }
+        subtitleView.setText(subtitleText);
         titleView.setTextColor(titleColor);
         subtitleView.setTextColor(subtitleAccent ? accentColor : secondaryColor);
+        typingDotsView.setActive(typing, accentColor);
 
         backButton.setVisibility(showBack ? View.VISIBLE : View.GONE);
         backButton.setOnClickListener(backListener);

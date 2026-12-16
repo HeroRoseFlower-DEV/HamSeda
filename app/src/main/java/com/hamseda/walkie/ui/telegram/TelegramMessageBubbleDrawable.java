@@ -17,8 +17,9 @@
  *   bounds or shape parameters change.
  * - Kept fill and subtle shadow paints local to this Drawable.
  *
- * The adapted source is distributed under GNU GPL v3.0-only, as allowed by the
- * upstream Android application's "GPL v. 2 or later" license grant. See LICENSE.
+ * This adapted source is distributed under GNU GPL version 2 or later, in
+ * accordance with the upstream Android application's "GPL v. 2 or later"
+ * license grant. See LICENSE.
  */
 package com.hamseda.walkie.ui.telegram;
 

@@ -52,7 +52,16 @@ jobs:
             "$upstream_back" > "$normalized_back"
           diff -u "$normalized_back" "$local_back"
           grep -Fq 'new BackDrawable(false)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
-          echo "Verified Telegram Android UI source at $actual, including the direct BackDrawable port"
+          # The typing animation keeps Telegram's drawing algorithm but must
+          # remain detached from Telegram's account/theme/global scheduler.
+          test -f app/src/main/java/org/telegram/ui/Components/StatusDrawable.java
+          test -f app/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java
+          test -f app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramTypingDotsView.java
+          grep -Fq 'startTimes = new float[] {0, 150, 300}' app/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java
+          grep -Fq 'scheduleSelf(frameInvalidator' app/src/main/java/org/telegram/ui/Components/StatusDrawable.java
+          ! grep -Eq 'NotificationCenter|UserConfig|Theme\\.' app/src/main/java/org/telegram/ui/Components/TypingDotsDrawable.java
+          grep -Fq 'typingDotsView.setActive(typing, accentColor)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java
+          echo "Verified Telegram Android UI source at $actual, including direct BackDrawable and adapted TypingDotsDrawable ports"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

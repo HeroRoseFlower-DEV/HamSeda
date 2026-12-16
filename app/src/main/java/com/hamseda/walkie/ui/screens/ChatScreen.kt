@@ -235,6 +235,7 @@ fun ChatScreen(
                     else -> lastSeenText(peerProfile?.lastSeen ?: 0L)
                 },
                 statusAccent = peerTyping || online,
+                typing = peerTyping,
                 onBack = onBack,
                 dark = dark,
                 backgroundColor = headerBg,
@@ -729,6 +730,7 @@ private fun TelegramChatHeader(
     photoPath: String?,
     status: String,
     statusAccent: Boolean,
+    typing: Boolean,
     onBack: () -> Unit,
     dark: Boolean,
     backgroundColor: Color,
@@ -743,6 +745,7 @@ private fun TelegramChatHeader(
                 status,
                 dark,
                 statusAccent,
+                typing,
                 true,
                 true,
                 true,

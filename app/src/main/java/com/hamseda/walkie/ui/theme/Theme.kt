@@ -45,8 +45,9 @@ object HamSedaColors {
  * HamSeda chat palette and metrics, independently implemented in Compose.
  * The visual language takes inspiration from Telegram Android: quiet
  * incoming/outgoing surfaces, compact metadata, blue actions, grouped
- * message geometry, and high-contrast light/dark variants. No Telegram
- * source code or image assets are bundled in this project.
+ * message geometry, and high-contrast light/dark variants. The UI source
+ * files actually copied or adapted from Telegram are listed separately in
+ * THIRD_PARTY_NOTICES.md; this palette remains HamSeda-owned code.
  */
 object TelegramColors {
     // ---- light ----
