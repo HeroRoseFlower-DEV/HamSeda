@@ -48,7 +48,7 @@ public final class TelegramActionBarView extends LinearLayout {
         avatarInitial = new TextView(context);
         avatarInitial.setGravity(Gravity.CENTER);
         avatarInitial.setTextSize(17f);
-        avatarInitial.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        avatarInitial.setTypeface(android.graphics.Typeface.create("sans-serif-medium", Typeface.NORMAL));
         avatarImage = new ImageView(context);
         avatarImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         avatarImage.setClipToOutline(true);
