@@ -8,6 +8,7 @@ import com.hamseda.walkie.R;
 import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
 import org.telegram.ui.ActionBar.BackDrawable;
 import org.telegram.ui.ActionBar.MenuDrawable;
+import org.telegram.ui.ActionBar.Theme;
 import com.hamseda.walkie.ui.telegram.TelegramTypingDotsView;
 import android.text.TextUtils;
 
@@ -123,10 +124,10 @@ public final class TelegramActionBarView extends LinearLayout {
         View.OnClickListener backListener,
         View.OnClickListener searchListener
     ) {
-        int surface = dark ? 0xff212d3b : 0xffffffff;
-        int titleColor = dark ? 0xfff5f5f5 : 0xff212121;
-        int secondaryColor = dark ? 0xff9ba7b2 : 0xff707579;
-        int accentColor = dark ? 0xff70b7f5 : 0xff3390ec;
+        int surface = Theme.getColor(Theme.key_actionBarDefault);
+        int titleColor = Theme.getColor(Theme.key_actionBarDefaultTitle);
+        int secondaryColor = Theme.getColor(Theme.key_actionBarDefaultSubtitle);
+        int accentColor = Theme.getColor(Theme.key_actionBarAccent);
         setBackgroundColor(surface);
         titleView.setText(title == null ? "" : title);
         String subtitleText = subtitle == null ? "" : subtitle;
