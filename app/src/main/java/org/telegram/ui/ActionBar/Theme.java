@@ -74,6 +74,10 @@ public final class Theme {
     public static final int key_actionBarActionModeDefault = TelegramUiPalette.KEY_ACTION_MODE_BACKGROUND;
     public static final int key_actionBarActionModeDefaultTop = TelegramUiPalette.KEY_ACTION_MODE_TOP;
     public static final int key_windowBackgroundGray = TelegramUiPalette.KEY_WINDOW_BACKGROUND_GRAY;
+    public static final int key_actionBarDefaultSubmenuBackground = TelegramUiPalette.KEY_ACTION_BAR_SUBMENU_BACKGROUND;
+    public static final int key_actionBarDefaultSubmenuItem = TelegramUiPalette.KEY_ACTION_BAR_SUBMENU_ITEM;
+    public static final int key_actionBarDefaultSubmenuItemIcon = TelegramUiPalette.KEY_ACTION_BAR_SUBMENU_ICON;
+    public static final int key_dialogButtonSelector = TelegramUiPalette.KEY_DIALOG_BUTTON_SELECTOR;
 
     public static final int RIPPLE_MASK_CIRCLE_20DP = 1;
     public static final int RIPPLE_MASK_ALL = 2;
