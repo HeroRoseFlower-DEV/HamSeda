@@ -58,3 +58,16 @@ if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TL
 fi
 grep -Fq 'Theme.setDarkTheme(darkTheme)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "App theme state is not connected to the Telegram UI facade."
 grep -Fq 'Theme.getColor(Theme.key_actionBarDefault)' app/src/main/java/com/hamseda/walkie/ui/telegram/TelegramActionBarView.java || fail "Native toolbar is not consuming the shared Theme adapter."
+
+for facade in \
+  "app/src/main/java/org/telegram/messenger/AndroidUtilities.java" \
+  "app/src/main/java/org/telegram/messenger/LocaleController.java" \
+  "app/src/main/java/org/telegram/ui/ActionBar/Theme.java"; do
+  [[ -f "$facade" ]] || fail "Missing Telegram UI compatibility facade: $facade"
+  if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|org\\.telegram\\.tgnet|MTProto|AccountInstance' "$facade"; then
+    fail "UI compatibility facade must not depend on Telegram account/network/storage runtime: $facade"
+  fi
+done
+
+grep -Fq 'org.telegram.messenger.AndroidUtilities.initialize(this)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "AndroidUtilities facade is not initialized."
+grep -Fq 'org.telegram.messenger.LocaleController.initialize(this)' app/src/main/java/com/hamseda/walkie/MainActivity.kt || fail "LocaleController facade is not initialized."
