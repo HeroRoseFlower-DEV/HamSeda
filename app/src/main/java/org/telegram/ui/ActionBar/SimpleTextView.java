@@ -1289,7 +1289,17 @@ public class SimpleTextView extends View implements Drawable.Callback {
     private static final class FixedWidthTextSpan extends ReplacementSpan {
         private final int width;
         FixedWidthTextSpan(int width) { this.width = Math.max(0, width); }
-        @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return width; }
+        @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm == null) {
+                fm = paint.getFontMetricsInt();
+            }
+            if (fm != null) {
+                int height = fm.descent - fm.ascent;
+                fm.bottom = fm.descent = 1 - height;
+                fm.top = fm.ascent = -1;
+            }
+            return width;
+        }
         @Override public void draw(Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
             // The separately managed Drawable paints this reserved slot.
         }
