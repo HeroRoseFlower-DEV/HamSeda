@@ -190,9 +190,9 @@ public class ActionBarPopupWindow extends PopupWindow {
             scrollView.setVerticalScrollBarEnabled(false);
             scrollView.setOverScrollMode(OVER_SCROLL_NEVER);
             scrollView.addView(itemsLayout, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             super.addView(scrollView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
         public ActionBarPopupWindowLayout(Context context, int ignoredDrawableResource,
