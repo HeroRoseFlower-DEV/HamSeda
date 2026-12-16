@@ -236,8 +236,9 @@ fun ChatScreen(
                 dark = dark,
                 backgroundColor = headerBg,
                 onSearch = {
-                    searchOpen = !searchOpen
-                    if (!searchOpen) searchQuery = ""
+                    val openingSearch = !searchOpen
+                    searchOpen = openingSearch
+                    if (!openingSearch) searchQuery = ""
                 },
             )
         },
