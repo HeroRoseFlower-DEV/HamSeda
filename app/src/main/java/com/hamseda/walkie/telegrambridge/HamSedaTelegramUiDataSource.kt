@@ -30,7 +30,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
     private val scope = CoroutineScope(rootJob + dispatcher)
 
     override fun observeConversations(
-        observer: TelegramUiDataSource.Observer<List<TelegramUiConversation>>,
+        observer: TelegramUiDataSource.Observer<MutableList<TelegramUiConversation>>,
     ): TelegramUiDataSource.Subscription {
         val projection = combine(
             engine.conversations,
@@ -47,14 +47,14 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
                     unreadCount = item.unread,
                     online = isOnline && livePeerId == item.peerId,
                 )
-            }
+            }.toMutableList()
         }
         return observe(projection, observer)
     }
 
     override fun observeMessages(
         peerId: String,
-        observer: TelegramUiDataSource.Observer<List<TelegramUiMessage>>,
+        observer: TelegramUiDataSource.Observer<MutableList<TelegramUiMessage>>,
     ): TelegramUiDataSource.Subscription {
         require(peerId.isNotBlank()) { "peer id is empty" }
         val projection = engine.observeMessages(peerId).let { flow ->
@@ -180,7 +180,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
 
     private fun flowToUiMessages(
         source: Flow<List<MessagingEngine.MessageView>>,
-    ): Flow<List<TelegramUiMessage>> =
+    ): Flow<MutableList<TelegramUiMessage>> =
         source.map { messages ->
             messages.map { message ->
                 TelegramUiMessage(
@@ -203,6 +203,6 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
                     attachmentMimeType = message.attachmentMimeType,
                     attachmentSizeBytes = message.attachmentSizeBytes,
                 )
-            }
+            }.toMutableList()
         }
 }
