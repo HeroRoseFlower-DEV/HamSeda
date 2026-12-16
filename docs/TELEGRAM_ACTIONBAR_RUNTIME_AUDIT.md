@@ -136,3 +136,28 @@ CI علاوه بر قفل قبلی، hash هر فایل کپی‌شده را ب�
 در نسخهٔ هم‌صدا، custom animated emoji و spoiler effect از این کلاس حذف شده‌اند؛ چون ActionBar برای عنوان و زیرعنوان به آن‌ها نیاز ندارد و فعال‌سازی آن‌ها زنجیرهٔ سنگین media/account را می‌کشاند. به‌جای وابستگی به `DialogCell.FixedWidthSpan` یک ReplacementSpan محلی برای حفظ فضای Drawable جایگزین شده است.
 
 CI وجود قابلیت‌های اصلی text view و نبود import/reference اجرایی به Emoji, Spoiler, DialogCell و backend پیام‌رسان را کنترل می‌کند. این مرحله هنوز انتقال ActionBarMenu/Popup یا خود ActionBar نیست؛ اما وابستگی اصلی نمایش عنوان و زیرعنوان را فراهم می‌کند.
+
+
+## انتقال لایهٔ منو و popup مربوط به ActionBar (۱۷ دسامبر ۲۰۲۶)
+
+در شاخهٔ `feature/telegram-actionbar-popup-menu-20261217` سه کلاس UI در زیرمسیر `org.telegram.ui.ActionBar` اضافه شده‌اند:
+
+- `ActionBarMenu`: ظرف افقی منو، مدیریت IDها، درج آیتم، lazy item، callback کلیک، اندازه‌گیری عرض و هماهنگی وضعیت جست‌وجو.
+- `ActionBarMenuItem`: نمایش آیکون/متن، آیتم‌های زیرمنو، selector، فیلد جست‌وجو و کنترل IME.
+- `ActionBarPopupWindow`: پنجرهٔ popup بومی اندروید، container اسکرول‌پذیر آیتم‌ها، اندازه‌گیری عرض هماهنگ آیتم‌ها و انیمیشن سبک ورود/خروج.
+
+این مرحله **انتقال کامل byte-for-byte فایل‌های upstream نیست**؛ دو کلاس Menu و MenuItem به‌دلیل حجم زیاد و وابستگی‌های model/media به‌صورت اقتباس سازگار با APIهای اصلی پیاده‌سازی شده‌اند. Popup نیز از قراردادهای اصلی استفاده می‌کند ولی rendering اختصاصی واکنش‌ها، swipe-back و سرویس‌های Blur را حمل نمی‌کند.
+
+### مرزهای عمدی
+
+موارد زیر از dependency closure حذف شده‌اند و در مرحلهٔ منو وارد HamSeda نمی‌شوند:
+- `UserConfig`, `TLRPC`, `ChatObject` و مدل/حساب تلگرام.
+- `FiltersView` و فیلترهای اختصاصی رسانه/گفتگو.
+- `RLottieDrawable`, emoji/reactions، image cache و blur providers.
+- `AnimationNotificationsLocker`, `FileLog` و `PopupSwipeBackLayout`.
+
+به‌جای parent مستقیم `ActionBar`، قرارداد `ActionBarMenu.Host` قرار گرفته است؛ مرحلهٔ بعدی می‌تواند `ActionBar.java` را به آن متصل کند. منو عملیات واقعی را اجرا نمی‌کند: فقط ID رویداد را به میزبان می‌سپارد تا host هم‌صدا آن را به navigation و state خودش متصل کند.
+
+Palette هم‌صدا اکنون color keyهای زیرمنو را برای حالت روشن/تیره ارائه می‌دهد. انیمیشن popup با Android Property Animator پیاده شده و در این مرحله تنها از Viewهای native استفاده می‌کند.
+
+**محدودهٔ خروج:** منو و popup قابل‌کامپایل مستقل در نظر گرفته شده‌اند؛ این مرحله هنوز `ActionBar.java`، `ActionBarLayout` یا Fragment stack را منتقل یا فعال نمی‌کند. معیار پذیرش نهایی، اجرای CI و تست تعاملی روی APIهای پشتیبانی‌شده است.
