@@ -161,7 +161,7 @@ public final class Theme {
             mask.setColor(Color.WHITE);
         } else if (maskType == RIPPLE_MASK_ROUNDRECT_6DP) {
             mask = new GradientDrawable();
-            mask.setCornerRadius(6f);
+            mask.setCornerRadius(com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities.dp(6));
             mask.setColor(Color.WHITE);
         }
         if (Build.VERSION.SDK_INT >= 21) {
