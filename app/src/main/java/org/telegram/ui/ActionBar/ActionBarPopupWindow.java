@@ -243,6 +243,18 @@ public class ActionBarPopupWindow extends PopupWindow {
             return itemsLayout.getChildAt(index);
         }
 
+        public void setupRadialSelectors(int color) {
+            for (int i = 0; i < itemsLayout.getChildCount(); i++) {
+                View child = itemsLayout.getChildAt(i);
+                child.setBackground(Theme.createSelectorDrawable(color,
+                    Theme.RIPPLE_MASK_ROUNDRECT_6DP));
+            }
+        }
+
+        public void updateRadialSelectors() {
+            invalidate();
+        }
+
         public void setFitItems(boolean value) {
             fitItems = value;
             requestLayout();
