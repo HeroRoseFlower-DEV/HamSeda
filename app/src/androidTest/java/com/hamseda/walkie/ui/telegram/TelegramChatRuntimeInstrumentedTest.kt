@@ -1,5 +1,7 @@
 package com.hamseda.walkie.ui.telegram
 
+import android.view.Gravity
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -49,6 +51,9 @@ class TelegramChatRuntimeInstrumentedTest {
                 "Sent: Hello from HamSeda",
                 cell.contentDescription.toString(),
             )
+            val bubbleParams = cell.getChildAt(0).layoutParams as android.widget.FrameLayout.LayoutParams
+            assertTrue("outgoing message bubble must stay on the physical right in RTL and LTR",
+                bubbleParams.gravity and Gravity.RIGHT == Gravity.RIGHT)
         }
     }
 

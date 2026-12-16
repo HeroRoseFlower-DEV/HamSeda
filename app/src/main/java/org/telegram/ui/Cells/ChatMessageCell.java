@@ -134,6 +134,18 @@ public final class ChatMessageCell extends FrameLayout {
             density
         );
         content.setBackground(bubble);
+        content.setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
+        FrameLayout.LayoutParams contentParams =
+            (FrameLayout.LayoutParams) content.getLayoutParams();
+        contentParams.gravity = outgoing ? (Gravity.RIGHT | Gravity.TOP) : (Gravity.LEFT | Gravity.TOP);
+        content.setLayoutParams(contentParams);
+        FrameLayout.LayoutParams reactionsParams =
+            (FrameLayout.LayoutParams) reactionsView.getLayoutParams();
+        reactionsParams.gravity = outgoing
+            ? (Gravity.RIGHT | Gravity.BOTTOM)
+            : (Gravity.LEFT | Gravity.BOTTOM);
+        reactionsView.setLayoutParams(reactionsParams);
+        reactionsView.setGravity(outgoing ? Gravity.RIGHT : Gravity.LEFT);
         content.setMinimumWidth(dp(68));
         int innerMaxWidth = Math.max(dp(98), maxBubbleWidth - dp(22));
         messageView.setMaxWidth(innerMaxWidth);
