@@ -199,6 +199,7 @@ class MainActivity : ComponentActivity() {
                 // Keep system-button contrast in sync with the app's selected
                 // theme, not only the device's system theme.
                 SideEffect {
+                    org.telegram.ui.ActionBar.Theme.setDarkTheme(darkTheme)
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !darkTheme
                         isAppearanceLightNavigationBars = !darkTheme
