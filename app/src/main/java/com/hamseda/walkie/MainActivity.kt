@@ -37,6 +37,8 @@ import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -94,6 +96,7 @@ import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.screens.StartupPermissionGate
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.toLocalizedDigits
+import org.telegram.ui.ChatActivity
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
@@ -103,6 +106,8 @@ class MainActivity : ComponentActivity() {
     private val managerState = mutableStateOf<SessionManager?>(null)
     private val messagingState = mutableStateOf<MessagingEngine?>(null)
     private val openFileRequests = mutableStateOf(false)
+    private var pendingAttachmentChat: ChatActivity? = null
+    private lateinit var attachmentPicker: ActivityResultLauncher<Array<String>>
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -167,6 +172,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) pendingAttachmentChat?.sendAttachment(uri)
+            pendingAttachmentChat = null
+        }
         // Initialize only the narrow Telegram UI compatibility layer. These
         // shims supply density and layout direction; no Telegram account,
         // notification, network, or storage runtime is started.
@@ -235,6 +244,10 @@ class MainActivity : ComponentActivity() {
                                 onLanguageChanged = { recreate() },
                                 openFileRequests = openFileRequests.value,
                                 onOpenFileRequestsHandled = { openFileRequests.value = false },
+                                onPickAttachment = { chat ->
+                                    pendingAttachmentChat = chat
+                                    attachmentPicker.launch(arrayOf("*/*"))
+                                },
                             )
                         }
                     }
@@ -274,6 +287,7 @@ private fun HamSedaRoot(
     onLanguageChanged: () -> Unit,
     openFileRequests: Boolean,
     onOpenFileRequestsHandled: () -> Unit,
+    onPickAttachment: (ChatActivity) -> Unit,
 ) {
     // Saveable: rotating the phone on the Settings screen must not kick the
     // user back to Home.
@@ -471,6 +485,7 @@ private fun HamSedaRoot(
                                 peerId = peerId,
                                 dark = darkTheme,
                                 onBack = { screen = Screen.MESSAGES },
+                                onPickAttachment = onPickAttachment,
                             )
                         }
                     } else {
