@@ -119,7 +119,7 @@ fun MessagesScreen(
                             onValueChange = { searchQuery = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            placeholder = { Text(stringResource(R.string.msg_search_hint)) },
+                            placeholder = { Text(stringResource(R.string.msg_search_conversations)) },
                             shape = CircleShape,
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = headerBg,
