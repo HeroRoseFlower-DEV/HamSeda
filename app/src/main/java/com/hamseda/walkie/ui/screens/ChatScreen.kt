@@ -3,6 +3,7 @@ package com.hamseda.walkie.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -168,10 +169,15 @@ fun ChatScreen(
     // are not hoisted, so jump-button visibility must not reference this later.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
+    val normalizedSearchQuery = remember(searchQuery) { normalizeChatSearch(searchQuery) }
     // A small alpha/scale transition avoids scope-specific AnimatedVisibility
     // overloads and keeps the floating control inexpensive during scroll.
     val jumpButtonProgress by animateFloatAsState(
-        targetValue = if (showJumpToLatest && searchQuery.isBlank() && messages.isNotEmpty()) 1f else 0f,
+        targetValue = if (showJumpToLatest && normalizedSearchQuery.isEmpty() && messages.isNotEmpty()) 1f else 0f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 150),
         label = "jump-to-latest",
     )
@@ -184,17 +190,17 @@ fun ChatScreen(
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
     var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     val replyMessage = messages.firstOrNull { it.id == replyToId }
-    val visibleMessages = remember(messages, searchQuery) {
-        if (searchQuery.isBlank()) messages
+    val visibleMessages = remember(messages, normalizedSearchQuery) {
+        if (normalizedSearchQuery.isEmpty()) messages
         else messages.filter {
-            it.body.contains(searchQuery, ignoreCase = true) ||
-                it.attachmentName.orEmpty().contains(searchQuery, ignoreCase = true)
+            normalizeChatSearch(it.body).contains(normalizedSearchQuery) ||
+                normalizeChatSearch(it.attachmentName.orEmpty()).contains(normalizedSearchQuery)
         }
     }
     // A changed query should show its newest matching message first, not keep
     // the previous search's scroll offset (which could leave a short result
     // set looking blank near its end).
-    LaunchedEffect(searchQuery) {
+    LaunchedEffect(normalizedSearchQuery) {
         listState.scrollToItem(0)
     }
 
@@ -283,7 +289,7 @@ fun ChatScreen(
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_clear_search))
                     }
                 }
-                if (searchQuery.isNotBlank()) {
+                if (normalizedSearchQuery.isNotEmpty()) {
                     Text(
                         text = stringResource(R.string.msg_search_results, visibleMessages.size),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -307,7 +313,7 @@ fun ChatScreen(
                     .fillMaxWidth(),
             ) {
                 ChatWallpaper(dark = dark, modifier = Modifier.matchParentSize())
-                if (searchQuery.isNotBlank() && visibleMessages.isEmpty()) {
+                if (normalizedSearchQuery.isNotEmpty() && visibleMessages.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize().padding(24.dp),
                         contentAlignment = Alignment.Center,
@@ -791,6 +797,13 @@ private fun TelegramOfflineStrip(dark: Boolean) {
         )
     }
 }
+
+/** Normalize common Arabic/Persian variants before local chat search. */
+private fun normalizeChatSearch(value: String): String =
+    value.trim().lowercase(Locale.ROOT)
+        .replace('ي', 'ی')
+        .replace('ى', 'ی')
+        .replace('ك', 'ک')
 
 // ------------------------------------------------------------ date dividers
 
