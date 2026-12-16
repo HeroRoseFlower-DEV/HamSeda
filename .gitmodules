@@ -1,0 +1,3 @@
+[submodule "vendor/Telegram-Android"]
+	path = vendor/Telegram-Android
+	url = https://github.com/TelegramMessenger/Telegram-Android.git

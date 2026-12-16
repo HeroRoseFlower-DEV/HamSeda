@@ -103,6 +103,9 @@ jobs:
       - name: Verify source-backed documentation contracts
         run: bash .github/scripts/verify-consistency.sh
 
+      - name: Verify pinned Telegram Android UI source
+        run: bash .github/scripts/verify-telegram-source.sh
+
       - name: Run unit tests, lint and build debug APK
         run: ./gradlew --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
