@@ -1,5 +1,6 @@
 package com.hamseda.walkie.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +86,10 @@ fun MessagesScreen(
     val knownPeerIds = remember(conversations) { conversations.map { it.peerId }.toSet() }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+    }
     val normalizedQuery = remember(searchQuery) { normalizeConversationSearch(searchQuery) }
     val filteredConversations = remember(conversations, normalizedQuery) {
         if (normalizedQuery.isEmpty()) conversations else conversations.filter { conversation ->
