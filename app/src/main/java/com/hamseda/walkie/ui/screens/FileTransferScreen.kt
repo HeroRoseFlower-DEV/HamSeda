@@ -421,7 +421,7 @@ private fun IncomingFileOfferCard(
 @Composable
 private fun TransferStatusCard(state: FileTransferUiState) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(
@@ -484,7 +484,7 @@ private fun TransferRecordCard(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (received && record.uri != null) Modifier.clickable(onClick = onOpen) else Modifier),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
