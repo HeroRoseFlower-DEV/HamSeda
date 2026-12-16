@@ -65,7 +65,7 @@ The audit is based on the checked-in source tree and build files, not on earlier
 
 - Stage 0: complete for source pinning and engineering boundary documentation. The GPL-2.0 integration/distribution compatibility review remains a prerequisite before packaging imported source.
 - Stage 1: direct imports of the principal navigation, theme, dialogs, chat, composer, message-cell and helper entry points have been inspected; see `TELEGRAM_UI_DEPENDENCY_AUDIT.md`. Five low-coupling upstream source files (`CubicBezierInterpolator`, `EmptyStubSpan`, `CorrectlyMeasuringTextView`, `TextViewSwitcher` and `FadingTextViewLayout`) are compiled in the isolated `:telegram-ui-runtime` Android library. This is a compile proof only, not a connected screen runtime. `ClickableAnimatedTextView` is deferred because its upstream base class `AnimatedTextView` imports Telegram `AndroidUtilities` and `Theme`. The recursive dependency closure for ActionBar/navigation/dialogs/chat remains in progress.
-- Stage 2: not yet implemented; `MainActivity` and all screens still use Compose.
+- Stage 2: partially implemented. `OpenDocument` is registered by `MainActivity` through the native Activity Result API; the selected URI and destination peer survive Activity recreation and are handed to `ChatScreen` once. The Compose root/navigation and screen implementations remain in place, so the native host migration is not complete.
 - Stages 3–9: not yet implemented. Compose remains enabled until screen migration and the Compose-zero gate are complete.
 
 ## Acceptance gates

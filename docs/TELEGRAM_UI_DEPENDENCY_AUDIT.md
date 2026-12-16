@@ -115,3 +115,19 @@ A second source selection added four genuine upstream Android View classes with 
 The five selected classes are compiled by the separate Android library CI task. Their source hashes are enforced individually. They remain source components only; no existing Compose screen has been replaced by this slice yet.
 
 `ClickableAnimatedTextView` has been deferred despite having no direct Telegram imports: it extends `AnimatedTextView` (upstream blob `4903cb5dcf3eff4c900c0ea9d43337f45b589050`, 1,510 lines), which imports both Telegram `AndroidUtilities` and `Theme`. A compile attempt without that base class failed at `:telegram-ui-runtime:compileDebugJavaWithJavac`. The subclass will be reconsidered only after a real dependency closure for `AnimatedTextView`, `AndroidUtilities` and `Theme` exists; no stub controller or placeholder base class will be introduced.
+
+
+## Native Activity Result boundary (PR #84)
+
+The chat attachment picker is now registered by `MainActivity` through Android's
+`registerForActivityResult(OpenDocument())` API. `ChatScreen` no longer creates a
+`rememberLauncherForActivityResult` launcher. The Activity records the destination peer
+when the picker opens, carries that peer with the returned URI, persists the pending target
+and completed selection through Activity state, and acknowledges consumption after the
+matching chat sends the attachment. This prevents a result from being routed to a different
+conversation after navigation or Activity recreation.
+
+This is an incremental native-lifecycle step only: `MainActivity` still calls Compose
+`setContent`, the root navigation remains Compose, and all other screens are still Compose.
+The attachment transfer continues to use the existing HamSeda `ChatViewModel` and
+`MessagingEngine`; no Telegram backend or file-transfer logic has been introduced.

@@ -3,10 +3,12 @@ package com.hamseda.walkie
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -74,6 +76,26 @@ class MainActivity : ComponentActivity() {
     private val managerState = mutableStateOf<SessionManager?>(null)
     private val messagingState = mutableStateOf<MessagingEngine?>(null)
     private val openFileRequests = mutableStateOf(false)
+    private val pickedAttachmentUri = mutableStateOf<Uri?>(null)
+    private val pickedAttachmentPeerId = mutableStateOf<String?>(null)
+    private var pendingAttachmentPeerId: String? = null
+
+    // Register the document picker with the Activity lifecycle rather than
+    // inside a Compose screen. Keep the target peer alongside the result so
+    // a late result can never be delivered to a different conversation.
+    private val attachmentPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val targetPeerId = pendingAttachmentPeerId
+        pendingAttachmentPeerId = null
+        if (uri != null && !targetPeerId.isNullOrBlank()) {
+            pickedAttachmentUri.value = uri
+            pickedAttachmentPeerId.value = targetPeerId
+        } else {
+            pickedAttachmentUri.value = null
+            pickedAttachmentPeerId.value = null
+        }
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -138,6 +160,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingAttachmentPeerId = savedInstanceState?.getString(STATE_PENDING_ATTACHMENT_PEER_ID)
+        val restoredAttachmentPeerId = savedInstanceState?.getString(STATE_PICKED_ATTACHMENT_PEER_ID)
+        val restoredAttachmentUri = savedInstanceState?.getString(STATE_PICKED_ATTACHMENT_URI)
+        if (!restoredAttachmentPeerId.isNullOrBlank() && !restoredAttachmentUri.isNullOrBlank()) {
+            pickedAttachmentPeerId.value = restoredAttachmentPeerId
+            pickedAttachmentUri.value = Uri.parse(restoredAttachmentUri)
+        }
         openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
         if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
         enableEdgeToEdge()
@@ -186,11 +215,38 @@ class MainActivity : ComponentActivity() {
                                 onLanguageChanged = { recreate() },
                                 openFileRequests = openFileRequests.value,
                                 onOpenFileRequestsHandled = { openFileRequests.value = false },
+                                pickedAttachmentUri = pickedAttachmentUri.value,
+                                pickedAttachmentPeerId = pickedAttachmentPeerId.value,
+                                onPickAttachment = { peerId ->
+                                    pendingAttachmentPeerId = peerId
+                                    attachmentPicker.launch(arrayOf("*/*"))
+                                },
+                                onAttachmentConsumed = { peerId, uri ->
+                                    if (pickedAttachmentPeerId.value == peerId &&
+                                        pickedAttachmentUri.value == uri
+                                    ) {
+                                        pickedAttachmentPeerId.value = null
+                                        pickedAttachmentUri.value = null
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingAttachmentPeerId?.let {
+            outState.putString(STATE_PENDING_ATTACHMENT_PEER_ID, it)
+        }
+        pickedAttachmentPeerId.value?.let {
+            outState.putString(STATE_PICKED_ATTACHMENT_PEER_ID, it)
+        }
+        pickedAttachmentUri.value?.let {
+            outState.putString(STATE_PICKED_ATTACHMENT_URI, it.toString())
         }
     }
 
@@ -210,6 +266,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_FILE_REQUESTS = "com.hamseda.walkie.OPEN_FILE_REQUESTS"
+        private const val STATE_PENDING_ATTACHMENT_PEER_ID = "hamseda.pendingAttachment.peer"
+        private const val STATE_PICKED_ATTACHMENT_PEER_ID = "hamseda.pickedAttachment.peer"
+        private const val STATE_PICKED_ATTACHMENT_URI = "hamseda.pickedAttachment.uri"
     }
 }
 
@@ -225,6 +284,10 @@ private fun HamSedaRoot(
     onLanguageChanged: () -> Unit,
     openFileRequests: Boolean,
     onOpenFileRequestsHandled: () -> Unit,
+    pickedAttachmentUri: Uri?,
+    pickedAttachmentPeerId: String?,
+    onPickAttachment: (String) -> Unit,
+    onAttachmentConsumed: (String, Uri) -> Unit,
 ) {
     // Saveable: rotating the phone on the Settings screen must not kick the
     // user back to Home.
@@ -397,6 +460,10 @@ private fun HamSedaRoot(
                                 peerId = peerId,
                                 dark = darkTheme,
                                 onBack = { screen = Screen.MESSAGES },
+                                pickedAttachmentUri = pickedAttachmentUri,
+                                pickedAttachmentPeerId = pickedAttachmentPeerId,
+                                onPickAttachment = onPickAttachment,
+                                onAttachmentConsumed = onAttachmentConsumed,
                             )
                         }
                     } else {

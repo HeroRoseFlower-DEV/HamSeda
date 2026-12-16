@@ -2,9 +2,8 @@ package com.hamseda.walkie.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -115,6 +114,10 @@ fun ChatScreen(
     peerId: String,
     dark: Boolean,
     onBack: () -> Unit,
+    pickedAttachmentUri: Uri?,
+    pickedAttachmentPeerId: String?,
+    onPickAttachment: (String) -> Unit,
+    onAttachmentConsumed: (String, Uri) -> Unit,
     // Keyed by peer: without key=, the ViewModelStore (activity-scoped,
     // class-keyed) would return chat A's VM when opening chat B — rendering
     // A's messages and sending to A. Each conversation gets its own VM.
@@ -152,10 +155,18 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val attachmentPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
-    )
+
+    // The Activity owns the OpenDocument launcher. Deliver a picked URI only
+    // to the peer that opened the picker, then acknowledge consumption so a
+    // recomposition or configuration change cannot send it twice.
+    LaunchedEffect(pickedAttachmentUri, pickedAttachmentPeerId, peerId) {
+        val uri = pickedAttachmentUri ?: return@LaunchedEffect
+        if (pickedAttachmentPeerId == peerId) {
+            vm.sendAttachment(uri)
+            onAttachmentConsumed(peerId, uri)
+        }
+    }
+
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -567,7 +578,7 @@ fun ChatScreen(
                     vm.onTyping(false)
                 },
                 onTyping = { vm.onTyping(it) },
-                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                onAttach = { onPickAttachment(peerId) },
                 attachmentBusy = attachmentSending,
                 dark = dark,
             )
