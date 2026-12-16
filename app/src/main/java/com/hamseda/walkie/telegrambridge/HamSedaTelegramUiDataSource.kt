@@ -180,7 +180,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
 
     private fun flowToUiMessages(
         source: Flow<List<MessagingEngine.MessageView>>,
-    ): Flow<MutableList<TelegramUiMessage>> =
+    ): Flow<List<TelegramUiMessage>> =
         source.map { messages ->
             messages.map { message ->
                 TelegramUiMessage(
