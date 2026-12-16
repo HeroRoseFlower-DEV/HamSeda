@@ -64,7 +64,7 @@ for facade in \
   "app/src/main/java/org/telegram/messenger/LocaleController.java" \
   "app/src/main/java/org/telegram/ui/ActionBar/Theme.java"; do
   [[ -f "$facade" ]] || fail "Missing Telegram UI compatibility facade: $facade"
-  if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|org\\.telegram\\.tgnet|MTProto|AccountInstance' "$facade"; then
+  if grep -Eq 'MessagesController|MessagesStorage|ConnectionsManager|UserConfig|TLRPC|org\.telegram\.tgnet|MTProto|AccountInstance' "$facade"; then
     fail "UI compatibility facade must not depend on Telegram account/network/storage runtime: $facade"
   fi
 done
