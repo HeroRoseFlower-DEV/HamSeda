@@ -57,7 +57,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.PeerAvatar
-import com.hamseda.walkie.ui.telegram.TelegramSourceDivider
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.theme.HamSedaColors
@@ -111,6 +110,10 @@ fun MessagesScreen(
     // override) — not isSystemInDarkTheme().
     val headerBg = if (dark) TelegramColors.InputBarDark else Color.White
     val screenBg = if (dark) TelegramColors.ChatBackgroundDark else HamSedaColors.IvoryBackground
+    val headerTitle = stringResource(R.string.msg_title)
+    val onlineLabel = stringResource(R.string.msg_online)
+    val offlineLabel = stringResource(R.string.msg_offline)
+    val headerStatus = if (online) onlineLabel else offlineLabel
 
     Scaffold(
         topBar = {
@@ -155,8 +158,8 @@ fun MessagesScreen(
                     factory = { context -> TelegramActionBarView(context) },
                     update = { bar ->
                         bar.bind(
-                            stringResource(R.string.msg_title),
-                            stringResource(if (online) R.string.msg_online else R.string.msg_offline),
+                            headerTitle,
+                            headerStatus,
                             dark,
                             online,
                             false,
@@ -235,14 +238,6 @@ fun MessagesScreen(
                             profile = profile,
                             onClick = { onOpenChat(conv.peerId) },
                             dark = dark,
-                        )
-                        TelegramSourceDivider(
-                            modifier = Modifier
-                                .padding(start = 72.dp)
-                                .fillMaxWidth()
-                                .height(1.dp),
-                            color = if (dark) TelegramColors.DividerDark
-                            else TelegramColors.DividerLight,
                         )
                     }
                 }
