@@ -36,12 +36,12 @@ class TelegramChatRuntimeInstrumentedTest {
             )
 
             cell.bind(
-                message = message,
-                dark = false,
-                firstInGroup = true,
-                lastInGroup = true,
-                maxBubbleWidth = (context.resources.displayMetrics.widthPixels * 0.78f).toInt(),
-                replyPreview = null,
+                message,
+                false,
+                true,
+                true,
+                (context.resources.displayMetrics.widthPixels * 0.78f).toInt(),
+                null,
             )
 
             assertTrue("native cell must contain its Telegram-derived bubble content", cell.childCount >= 2)
