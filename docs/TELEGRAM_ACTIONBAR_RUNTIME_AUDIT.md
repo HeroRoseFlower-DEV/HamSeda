@@ -124,3 +124,15 @@ CI علاوه بر قفل قبلی، hash هر فایل کپی‌شده را ب�
 - جایگزینی drawable متحرک ImageView با انیمیشن سبک.
 
 تابع تبدیل فلش به ImageSpan فعلاً متن اصلی را بدون تغییر برمی‌گرداند، چون asset تلگرام هنوز منتقل نشده است. تمام این APIها صرفاً UI هستند و به ApplicationLoader یا backend تلگرام متصل نیستند.
+
+## انتقال زیرساخت متن تلگرام
+
+سه جزء از زنجیرهٔ متن وارد سورس کامپایل‌شونده شدند:
+
+- `org.telegram.ui.ActionBar.SimpleTextView`: نسخهٔ اقتباسی از سورس رسمی تلگرام با حفظ محاسبه و ترسیم متن، alignment/RTL، ellipsize، اسکرول متن‌های بلند، Drawableهای جانبی و دریافت کلیک.
+- `org.telegram.ui.Components.StaticLayoutEx`: سازندهٔ layout چندخطی با حذف فقط branch مربوط به AnimatedEmojiSpan و جایگزینی FileLog با Android Log.
+- `org.telegram.ui.Components.EmptyStubSpan`: فایل upstream بدون تغییر.
+
+در نسخهٔ هم‌صدا، custom animated emoji و spoiler effect از این کلاس حذف شده‌اند؛ چون ActionBar برای عنوان و زیرعنوان به آن‌ها نیاز ندارد و فعال‌سازی آن‌ها زنجیرهٔ سنگین media/account را می‌کشاند. به‌جای وابستگی به `DialogCell.FixedWidthSpan` یک ReplacementSpan محلی برای حفظ فضای Drawable جایگزین شده است.
+
+CI وجود قابلیت‌های اصلی text view و نبود import/reference اجرایی به Emoji, Spoiler, DialogCell و backend پیام‌رسان را کنترل می‌کند. این مرحله هنوز انتقال ActionBarMenu/Popup یا خود ActionBar نیست؛ اما وابستگی اصلی نمایش عنوان و زیرعنوان را فراهم می‌کند.
