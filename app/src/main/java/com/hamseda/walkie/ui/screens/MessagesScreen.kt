@@ -61,7 +61,7 @@ fun MessagesScreen(
                             override fun onOpenDiscovery() = onOpenDiscovery()
                             override fun onOpenSettings() = onOpenSettings()
                         },
-                    ),
+                    ).also { it.setDarkTheme(dark) },
                     false,
                     true,
                 )

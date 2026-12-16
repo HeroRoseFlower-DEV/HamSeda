@@ -22,44 +22,48 @@ class TelegramActionBarLayoutTest {
 
     @Test
     fun pushBackAndDestroyMaintainFragmentStack() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val layout = ActionBarLayout(context)
-        val root = TrackingFragment()
-        val detail = TrackingFragment()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val layout = ActionBarLayout(context)
+            val root = TrackingFragment()
+            val detail = TrackingFragment()
 
-        layout.presentFragment(root, false, true)
-        layout.presentFragment(detail, false, true)
+            layout.presentFragment(root, false, true)
+            layout.presentFragment(detail, false, true)
 
-        assertEquals(2, layout.fragmentStackSize)
-        assertSame(detail, layout.currentFragment)
-        assertTrue(layout.onBackPressed())
-        assertEquals(1, layout.fragmentStackSize)
-        assertSame(root, layout.currentFragment)
-        assertTrue("popped fragment must receive destroy", detail.destroyed)
-        assertFalse("root fragment cannot be popped", layout.onBackPressed())
+            assertEquals(2, layout.fragmentStackSize)
+            assertSame(detail, layout.currentFragment)
+            assertTrue(layout.onBackPressed())
+            assertEquals(1, layout.fragmentStackSize)
+            assertSame(root, layout.currentFragment)
+            assertTrue("popped fragment must receive destroy", detail.destroyed)
+            assertFalse("root fragment cannot be popped", layout.onBackPressed())
 
-        layout.clearFragments()
-        assertTrue("cleared root must receive destroy", root.destroyed)
-        assertEquals(0, layout.fragmentStackSize)
+            layout.clearFragments()
+            assertTrue("cleared root must receive destroy", root.destroyed)
+            assertEquals(0, layout.fragmentStackSize)
+        }
     }
 
     @Test
     fun fragmentCanConsumeBackBeforeStackPop() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val layout = ActionBarLayout(context)
-        val root = TrackingFragment()
-        val detail = TrackingFragment(consumeFirstBack = true)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val layout = ActionBarLayout(context)
+            val root = TrackingFragment()
+            val detail = TrackingFragment(consumeFirstBack = true)
 
-        layout.presentFragment(root, false, true)
-        layout.presentFragment(detail, false, true)
+            layout.presentFragment(root, false, true)
+            layout.presentFragment(detail, false, true)
 
-        assertTrue("first Back is consumed by the active fragment", layout.onBackPressed())
-        assertEquals(2, layout.fragmentStackSize)
-        assertTrue("second Back pops the detail fragment", layout.onBackPressed())
-        assertEquals(1, layout.fragmentStackSize)
-        assertSame(root, layout.currentFragment)
+            assertTrue("first Back is consumed by the active fragment", layout.onBackPressed())
+            assertEquals(2, layout.fragmentStackSize)
+            assertTrue("second Back pops the detail fragment", layout.onBackPressed())
+            assertEquals(1, layout.fragmentStackSize)
+            assertSame(root, layout.currentFragment)
 
-        layout.clearFragments()
+            layout.clearFragments()
+        }
     }
 
     private class TrackingFragment(
