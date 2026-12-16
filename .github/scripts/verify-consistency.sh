@@ -81,3 +81,6 @@ check_table_row_value SECURITY.md '`SessionCrypto.TRANSCRIPT_INFO`' "$TRANSCRIPT
 check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTITY_PROOF_INFO_DOC"
 
 echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION."
+
+# Keep the exact upstream ActionBar dependency source revision stable.
+bash .github/scripts/verify-telegram-actionbar-source-lock.sh
