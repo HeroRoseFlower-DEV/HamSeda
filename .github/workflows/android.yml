@@ -26,6 +26,20 @@ jobs:
       # code into the APK build.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Verify pinned Telegram UI source
+        run: |
+          set -euo pipefail
+          expected="4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7"
+          actual="$(git -C vendor/Telegram-Android rev-parse HEAD)"
+          test "$actual" = "$expected"
+          test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+          test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarLayout.java
+          test -f vendor/Telegram-Android/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+          echo "Verified Telegram Android UI source at $actual"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
