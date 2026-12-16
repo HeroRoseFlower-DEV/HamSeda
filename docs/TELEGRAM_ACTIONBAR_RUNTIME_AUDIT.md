@@ -88,3 +88,16 @@ ActionBarLayout
 اسکریپت `.github/scripts/verify-telegram-actionbar-source-lock.sh` commit و Git blob فایل‌های پایه را با شناسه‌های بالا مقایسه می‌کند. این قفل مانع از آن می‌شود که انتقال مرحله‌ای ناخواسته روی revision متفاوت انجام شود.
 
 **معیار خروج این ممیزی:** سورس و وابستگی‌های واقعی شناسایی و قفل شده‌اند. معیار خروج مرحله انتقال هنوز build موفق، تست‌های واحد/یکپارچگی و فعال‌شدن واقعی در برنامه است؛ این ممیزی به‌تنهایی آن معیار را برآورده نمی‌کند.
+
+## زیرمرحلهٔ پایه‌سازی runtime رابط کاربری (۱۷ دسامبر ۲۰۲۶)
+
+دو وابستگی واقعی از سورس رسمی به‌صورت byte-for-byte وارد سورس کامپایل‌شوندهٔ برنامه شده‌اند:
+
+- `org.telegram.ui.Components.LayoutHelper`: ساخت LayoutParams، تبدیل dp، و محاسبهٔ gravity نسبی/RTL.
+- `org.telegram.ui.Components.CubicBezierInterpolator`: حل‌کنندهٔ اصلی منحنی بیزیر و presetهای انیمیشن تلگرام.
+
+برای اجرای این فایل‌ها، facadeهای محدود `org.telegram.messenger.AndroidUtilities` و `LocaleController` اضافه شده‌اند. این facadeها فقط density و جهت زبان را ارائه می‌کنند و هیچ حساب، کنترلر پیام، شبکه، اعلان یا ذخیره‌سازی تلگرام را راه‌اندازی نمی‌کنند. initialization آن‌ها از `MainActivity` انجام می‌شود.
+
+CI علاوه بر قفل قبلی، hash هر فایل کپی‌شده را با Git blob سورس پین‌شده مقایسه می‌کند؛ بنابراین تغییر ناخواسته یا drift در نسخهٔ کپی‌شده تشخیص داده می‌شود.
+
+این گام، انتقال زیرساخت layout و interpolation است؛ هنوز به‌معنی انتقال کلاس اصلی `ActionBar` یا `ActionBarLayout` و جایگزینی toolbar میزبان فعلی نیست. مرحلهٔ بعدی بر همین primitives، قراردادهای Theme/ResourcesProvider و menu/view dependencies را آماده می‌کند تا بتوان خود ActionBar را بدون وابستگی به runtime حساب تلگرام منتقل کرد.
