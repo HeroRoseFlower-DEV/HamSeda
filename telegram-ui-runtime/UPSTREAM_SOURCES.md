@@ -34,6 +34,12 @@ The module is an isolated source-compilation target. The app does not yet depend
 | `src/main/java/org/telegram/ui/Components/CorrectlyMeasuringTextView.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/CorrectlyMeasuringTextView.java` | `32e43722d08d8bdf474e4da52395cedf4c9ef8a4` | None; byte-identical |
 | `src/main/java/org/telegram/ui/Components/TextViewSwitcher.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/TextViewSwitcher.java` | `1099aa2c98b34ba2dc90d09eaa7be64da0d8d8b8` | None; byte-identical |
 | `src/main/java/org/telegram/ui/Components/FadingTextViewLayout.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/FadingTextViewLayout.java` | `968f5107daaf83892ec20ac81337e6e6e73f666f` | None; byte-identical |
-| `src/main/java/org/telegram/ui/Components/ClickableAnimatedTextView.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/ClickableAnimatedTextView.java` | `faa6bbc9f8e3ea73b4471ede3cb2f126f352647d` | None; byte-identical |
 
 These files have zero direct `org.telegram.*` import declarations at the pinned revision. They are Android View/text components, not Telegram account/network controllers. Their transitive class and resource dependencies are checked by the Android library compile.
+
+
+## Deferred upstream component
+
+`ClickableAnimatedTextView` is intentionally **not** included in the currently compiled slice. Although it has no direct `org.telegram.*` import, it extends upstream `AnimatedTextView` (upstream blob SHA `4903cb5dcf3eff4c900c0ea9d43337f45b589050`, 1,510 lines). That base class imports Telegram `AndroidUtilities` and `Theme`, so compiling the subclass in isolation would require pulling in global Telegram helpers and their transitive application/runtime dependencies.
+
+The subclass source blob is `faa6bbc9f8e3ea73b4471ede3cb2f126f352647d`. It remains available in the pinned upstream submodule, but it is deferred from this module until its base-class dependency closure is separately audited. No stub or imitation of `AnimatedTextView` is permitted.

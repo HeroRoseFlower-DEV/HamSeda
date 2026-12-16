@@ -79,8 +79,8 @@ no partial source import is declared complete by this audit.
 
 - Direct imports for the entry points listed above: inspected.
 - Recursive class/resource/native dependency closure: pending.
-- Compile-isolated upstream UI module: not created yet.
-- No Telegram UI code has been copied into app source by this audit.
+- Compile-isolated upstream UI module: created as `:telegram-ui-runtime`; the five currently selected source classes are compiled by CI as a separate library target.
+- Five genuine upstream Telegram UI source files are copied into that isolated module and verified against their pinned Git blob SHAs. They are not yet runtime dependencies of the app APK.
 
 
 ## Compile-isolated upstream slice (added on PR #84)
@@ -110,6 +110,8 @@ A second source selection added four genuine upstream Android View classes with 
 | `CorrectlyMeasuringTextView` | `32e43722d08d8bdf474e4da52395cedf4c9ef8a4` | 0 |
 | `TextViewSwitcher` | `1099aa2c98b34ba2dc90d09eaa7be64da0d8d8b8` | 0 |
 | `FadingTextViewLayout` | `968f5107daaf83892ec20ac81337e6e6e73f666f` | 0 |
-| `ClickableAnimatedTextView` | `faa6bbc9f8e3ea73b4471ede3cb2f126f352647d` | 0 |
 
-All six imported classes are now compiled by the separate Android library CI task. Their source hashes are enforced individually. They remain source components only; no existing Compose screen has been replaced by this slice yet.
+
+The five selected classes are compiled by the separate Android library CI task. Their source hashes are enforced individually. They remain source components only; no existing Compose screen has been replaced by this slice yet.
+
+`ClickableAnimatedTextView` has been deferred despite having no direct Telegram imports: it extends `AnimatedTextView` (upstream blob `4903cb5dcf3eff4c900c0ea9d43337f45b589050`, 1,510 lines), which imports both Telegram `AndroidUtilities` and `Theme`. A compile attempt without that base class failed at `:telegram-ui-runtime:compileDebugJavaWithJavac`. The subclass will be reconsidered only after a real dependency closure for `AnimatedTextView`, `AndroidUtilities` and `Theme` exists; no stub controller or placeholder base class will be introduced.

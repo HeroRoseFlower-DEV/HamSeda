@@ -51,6 +51,5 @@ verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components
 verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/CorrectlyMeasuringTextView.java" "32e43722d08d8bdf474e4da52395cedf4c9ef8a4"
 verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/TextViewSwitcher.java" "1099aa2c98b34ba2dc90d09eaa7be64da0d8d8b8"
 verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/FadingTextViewLayout.java" "968f5107daaf83892ec20ac81337e6e6e73f666f"
-verify_source_blob "telegram-ui-runtime/src/main/java/org/telegram/ui/Components/ClickableAnimatedTextView.java" "faa6bbc9f8e3ea73b4471ede3cb2f126f352647d"
 
 echo "Verified official Telegram Android source pin: $EXPECTED_SHA"
