@@ -128,3 +128,16 @@ https://github.com/TelegramMessenger/Telegram-Android
 شاخهٔ ادامهٔ مهاجرت، `SimpleTextView` اقتباسی و helperهای `StaticLayoutEx` و `EmptyStubSpan` را اضافه می‌کند. هستهٔ متن/اندازه‌گیری/RTL/ellipsize/اسکرول حفظ شده و runtime مربوط به custom emoji و spoiler intentionally حذف شده است؛ این قابلیت‌ها برای action-bar title ضروری نیستند و با backend تلگرام گره می‌خورند.
 
 جزئیات و مرزهای این اقتباس در `docs/TELEGRAM_ACTIONBAR_RUNTIME_AUDIT.md` ثبت شده‌اند. این زیرمرحله هنوز منوها یا ActionBar اصلی را فعال نمی‌کند.
+
+
+## مرحلهٔ منو و popup نوار بالا (۱۷ دسامبر ۲۰۲۶)
+
+زیرساخت منوی نوار بالا به شاخهٔ بعدی انتقال داده شد:
+- `ActionBarMenu`: مدیریت منوی افقی، شناسهٔ آیتم‌ها، اضافه‌کردن تنبل و callbackهای میزبان.
+- `ActionBarMenuItem`: آیکون/عنوان، زیرمنو و فیلد جست‌وجوی native با کنترل IME.
+- `ActionBarPopupWindow`: پنجرهٔ popup، container اسکرول‌پذیر و transition سبک.
+- Theme و palette: رنگ پس‌زمینه، متن، آیکون و selector زیرمنو در تم روشن/تیره.
+
+این کد، نسخهٔ کامل upstream نیست؛ بخش‌هایی که به اکانت، مدل پیام، فیلترهای تلگرام، RLottie، emoji، reactions، image cache و blur وابسته‌اند عمداً در آداپتور هم‌صدا وارد نشده‌اند. رویدادهای منو از طریق `ActionBarMenu.Host` به صفحهٔ میزبان تحویل داده می‌شوند.
+
+این مرحله هنوز ActionBar اصلی تلگرام را به MainActivity متصل نمی‌کند. مرحلهٔ بعدی، اقتباس/انتقال `ActionBar.java` و اتصال آن به `SimpleTextView`، `ActionBarMenu` و Theme هم‌صدا است؛ پس از آن سراغ BaseFragment و navigation stack می‌رویم.
