@@ -106,6 +106,9 @@ jobs:
       - name: Verify pinned Telegram Android UI source
         run: bash .github/scripts/verify-telegram-source.sh
 
+      - name: Verify Telegram UI/backend boundary
+        run: bash .github/scripts/verify-telegram-ui-boundary.sh
+
       - name: Run unit tests, lint and build debug APK
         run: ./gradlew --stacktrace :telegram-ui-runtime:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 

@@ -131,3 +131,57 @@ This is an incremental native-lifecycle step only: `MainActivity` still calls Co
 `setContent`, the root navigation remains Compose, and all other screens are still Compose.
 The attachment transfer continues to use the existing HamSeda `ChatViewModel` and
 `MessagingEngine`; no Telegram backend or file-transfer logic has been introduced.
+
+
+---
+
+## Navigation dependency closure review (2026-12-17)
+
+This section supersedes earlier statements that described the dependency work as a direct-import-only inspection. The following source sizes and imports were measured from the exact pinned upstream commit `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7`. Import counts are direct declarations only; they are not counts of the recursive transitive graph.
+
+### Core navigation and presentation services
+
+| Upstream class | Source size | Lines | Direct imports | Direct `org.telegram.*` imports | Main finding |
+|---|---:|---:|---:|---:|---|
+| `ui/ActionBar/ActionBarLayout.java` | 169 KB | 3,743 | 80 | 26 | Owns transitions and stack, but also integrates app activities, stories, bot sheets, chat attachments and global app state |
+| `ui/ActionBar/INavigationLayout.java` | 16 KB | 468 | 15 | 1 | Not an independent replacement: its method contract references `BaseFragment`, `ActionBar`, `DrawerLayoutContainer`, `NavigationParams`, `ThemeAnimationSettings`, `MessageDrawable`; its static factory constructs `ActionBarLayout` |
+| `ui/ActionBar/BaseFragment.java` | 61 KB | 1,771 | 70 | 35 | Direct dependency on Telegram account/session, storage, send, media, files and notification services |
+| `ui/ActionBar/ActionBar.java` | 115 KB | 2,778 | 68 | 20 | Depends on Telegram global notification/configuration state, visual subsystems and `me.vkryl.android.animator` |
+| `ui/ActionBar/Theme.java` | 554 KB | 9,974 | 135 | 54 | Global theme service depends on `TLRPC`, account/configuration, storage/media, wallpapers and Telegram app screens |
+| `messenger/AndroidUtilities.java` | 288 KB | 7,162 | 228 | 43 | Broad system helper with direct TL/network, account, media, activity and UI dependencies; not safe to import as a generic utility |
+| `ui/Components/AnimatedTextView.java` | 61 KB | 1,510 | 44 | 2 | Imports both Telegram `AndroidUtilities` and `Theme`; this is the missing base dependency that caused `ClickableAnimatedTextView` to fail compilation |
+
+### Additional ActionBar surface
+
+| Upstream class | Direct imports | Specific concern |
+|---|---:|---|
+| `ActionBarMenu.java` | 18 | Uses filters, RLottie and Telegram utilities |
+| `ActionBarMenuItem.java` | 81 | Directly imports `UserConfig`, `TLRPC`, animated emoji, image and reaction components |
+| `ActionBarPopupWindow.java` | 46 | Direct `UserConfig` and Telegram view-helper dependencies |
+
+### Dependency edges that block a direct drop-in
+
+**`ActionBarLayout`** directly imports or references `LaunchActivity`, `ChatActivity`, `MainTabsActivity`, `StoryViewer`, `BotWebViewSheet`, `AttachSheetDialog`, `ChatAttachAlert`, `GroupCallPip`, `Bulletin`, `MessagesController`, `ImageLoader` and `SharedConfig`. The navigation class is therefore also a host for Telegram application features; it is not just a generic fragment stack.
+
+**`BaseFragment`** imports `AccountInstance`, `UserConfig`, `MessagesController`, `MessagesStorage`, `ConnectionsManager`, `SendMessagesHelper`, `MediaController`, `FileLoader`, `NotificationCenter`, `NotificationsController`, `ContactsController`, `DownloadController` and `SecretChatHelper`, among other screen/media classes. Its default account field is initialized from `UserConfig.selectedAccount`. Copying it unchanged would implicitly introduce the Telegram account model into HamSeda.
+
+**`Theme`** is not a color-constant file. It has direct imports for `TLRPC`, `TL_account`, `TL_keyboard`, `UserConfig`, `SharedConfig`, `MessagesController`, `FileLoader`, `NotificationCenter`, wallpaper loaders/stores and Telegram activities. The pinned source references `TLRPC` throughout its implementation. Importing it as a shortcut for the Telegram look would pull a significant part of Telegram's application runtime into the UI module.
+
+**`INavigationLayout`** is useful as a contract to study, but not as a ready-made host. Its apparent small import surface hides references to concrete Telegram fragment, theme, drawer, message-drawable and transition types; its factory method instantiates the high-coupling `ActionBarLayout`.
+
+### Engineering decision
+
+1. Do not copy `ActionBarLayout`, `BaseFragment`, `ActionBar` or `Theme` into the isolated module until every required method and resource path is classified.
+2. Do not satisfy any of those references with fake Telegram controllers, empty classes or classes that merely copy Telegram names.
+3. For each UI operation retained, define a typed bridge to a real HamSeda capability: lifecycle/activity host, navigation result, local profile, conversation/message query, local media access, local notification/event delivery or existing file-transfer/messaging service.
+4. Remove Telegram-only branches only through small, recorded upstream patches. Preserve the upstream View drawing, measurement, transition and touch code wherever its behavior is required.
+5. Decompose `AndroidUtilities` and `Theme` by actual call sites of the selected UI components. Do not import either monolithic helper wholesale.
+6. Keep the current five-file AAR compile-only. It is not yet a runtime dependency of the app and is not packaged into the APK.
+
+### CI enforcement added in this stage
+
+`.github/scripts/verify-telegram-ui-boundary.sh` now rejects direct imports of Telegram account/network/messaging/storage/media controllers, Telegram app entry screens, and Compose inside `:telegram-ui-runtime`. It also rejects adding the AAR to the app Gradle dependencies before the GPL-2.0 integration review. This is intentionally a **direct-import boundary check**, not a claim that the full transitive dependency graph is complete.
+
+### Stage 1 exit status
+
+Stage 1 remains **in progress**. The principal entry-point surface and the first recursive base-class edge (`ClickableAnimatedTextView` → `AnimatedTextView` → `AndroidUtilities` + `Theme`) have been traced. Resource/drawable/font/native-library closure and method-by-method HamSeda adapter mapping for the navigation spine remain open. No Telegram navigation class is claimed to be integrated at this point.
