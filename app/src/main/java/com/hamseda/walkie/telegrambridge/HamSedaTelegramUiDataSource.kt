@@ -60,7 +60,9 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
         observer: TelegramUiDataSource.Observer<TelegramUiPeerProfileState>,
     ): TelegramUiDataSource.Subscription {
         require(peerId.isNotBlank()) { "peer id is empty" }
-        val projection = engine.observePeerProfile(peerId).map(TelegramUiModelMapper::peerProfile)
+        val projection = engine.observePeerProfile(peerId).map { profile ->
+            TelegramUiPeerProfileState(TelegramUiModelMapper.peerProfile(profile))
+        }
         return observe(projection, observer)
     }
 

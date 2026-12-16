@@ -65,7 +65,7 @@ public final class TelegramActionBarView extends LinearLayout {
         titleView = new TextView(context);
         titleView.setSingleLine(true);
         titleView.setTextSize(16f);
-        titleView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        titleView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         titleView.setIncludeFontPadding(false);
         subtitleView = new TextView(context);
         subtitleView.setSingleLine(true);

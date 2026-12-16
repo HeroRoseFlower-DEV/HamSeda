@@ -122,7 +122,7 @@ public final class TelegramBottomNavigationView extends LinearLayout {
             label.setText(text);
             label.setTextColor(selected ? active : muted);
             label.setTypeface(android.graphics.Typeface.create(
-                "sans-serif" + (selected ? "-medium" : ""), selected ? 0 : 0
+                "sans-serif" + (selected ? "-medium" : ""), android.graphics.Typeface.NORMAL
             ));
             icon.setColor(selected ? active : muted);
             if (unread != null && !unread.isEmpty()) {
