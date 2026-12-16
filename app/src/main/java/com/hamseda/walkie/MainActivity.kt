@@ -2,6 +2,7 @@ package com.hamseda.walkie
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
@@ -475,6 +476,13 @@ private fun MainBottomBar(
     // Material 3 NavigationBar owns the system navigation inset. Its surface
     // fills the full width while the items remain above Samsung's 3-button
     // and gesture navigation areas.
+    val itemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        indicatorColor = Color.Transparent,
+    )
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
@@ -491,6 +499,7 @@ private fun MainBottomBar(
             },
             label = { Text(stringResource(R.string.tab_walkie)) },
             alwaysShowLabel = true,
+            colors = itemColors,
         )
         NavigationBarItem(
             selected = screen == Screen.MESSAGES,
@@ -522,6 +531,7 @@ private fun MainBottomBar(
             },
             label = { Text(stringResource(R.string.tab_messages)) },
             alwaysShowLabel = true,
+            colors = itemColors,
         )
         NavigationBarItem(
             selected = screen == Screen.FILES,
@@ -534,6 +544,7 @@ private fun MainBottomBar(
             },
             label = { Text(stringResource(R.string.tab_files)) },
             alwaysShowLabel = true,
+            colors = itemColors,
         )
     }
 }
