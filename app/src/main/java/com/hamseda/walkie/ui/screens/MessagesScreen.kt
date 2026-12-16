@@ -162,6 +162,7 @@ fun MessagesScreen(
                             headerStatus,
                             dark,
                             online,
+                            false, // typing indicator is only shown inside a conversation
                             false,
                             true,
                             false,
