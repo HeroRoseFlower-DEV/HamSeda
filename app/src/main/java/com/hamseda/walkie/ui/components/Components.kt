@@ -64,6 +64,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -283,10 +284,18 @@ fun PttButton(
                     // a labeled graphic alone gives a TalkBack user no
                     // way to transmit at all.
                     role = Role.Button
-                    customActions = listOf(
-                        CustomAccessibilityAction(a11yStart) { onPressDown(); true },
-                        CustomAccessibilityAction(a11yStop) { onRelease(); true },
-                    )
+                    if (!enabled) disabled()
+                    customActions = buildList {
+                        // Do not expose a start action while the outgoing
+                        // Home screen is disabled during a route transition.
+                        if (enabled && !transmitting) {
+                            add(CustomAccessibilityAction(a11yStart) { onPressDown(); true })
+                        }
+                        // Always keep an accessible release path while live.
+                        if (transmitting) {
+                            add(CustomAccessibilityAction(a11yStop) { onRelease(); true })
+                        }
+                    }
                 }
                 .pointerInput(enabled) {
                     detectTapGestures(
