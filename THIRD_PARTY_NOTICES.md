@@ -54,11 +54,11 @@ The adapted copy is distributed under GNU GPL version 3.0 only, relying on the o
 - **Original copyright:** Nikolai Kudashov, 2013–2018
 - **Original file license notice:** GNU GPL version 2 or later
 
-The original upstream `BackDrawable.java` is now copied into `app/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java` and is used directly by HamSeda's native action bar. The only portability changes are replacing the two `AndroidUtilities.dp/lerp` calls with the minimal `TelegramUiAndroidUtilities` shim and removing the unused `Utilities` import. The drawable's geometry, animation timing, interpolation and Canvas drawing are otherwise retained from the pinned upstream file.
+The original upstream `BackDrawable.java` is copied into `app/src/main/java/org/telegram/ui/ActionBar/BackDrawable.java` and used directly by HamSeda's native action bar. The only portability changes are redirecting the two `AndroidUtilities.dp/lerp` calls to the narrow `TelegramUiAndroidUtilities` shim and removing the unused `Utilities` import. The drawable's geometry, animation timing, interpolation, public methods and Canvas drawing are otherwise retained from the pinned upstream file. The previously adapted duplicate `TelegramBackDrawable.java` was removed when this upstream source was activated.
 
-**Changes made for HamSeda (2026-12-16):** replaced Telegram's global `AndroidUtilities.dp` and `AndroidUtilities.lerp` calls with context-injected density and local interpolation; removed the Telegram-only `Utilities` dependency; retained the Drawable-based animated navigation glyph and exposed a context-aware constructor. The original source's copyright and GPL notice are preserved in the file header.
+**Changes made for HamSeda (2026-12-16):** added the `TelegramUiAndroidUtilities` shim, initialized from the host view's density, and switched the action bar's ImageView to the upstream `BackDrawable`. The original source's copyright and GPL notice are preserved in the file header.
 
-The adapted copy is distributed under GNU GPL version 3.0 only, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
+The copied source is distributed under the repository's GPL-3.0-only licensing selection, relying on the original source file's explicit “version 2 or later” grant. The full license text is in [LICENSE](LICENSE).
 
 ## Native Telegram-derived UI bridge
 
