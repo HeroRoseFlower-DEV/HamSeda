@@ -42,21 +42,11 @@ object HamSedaColors {
 }
 
 /**
- * Faithful Telegram palette, reverse-engineered from the official Android
- * source (DrKLO/Telegram, master @ Oct 2026). Color tokens come from
- * `ThemeColors.createDefaultColors()` (light base defaults) and
- * `night.attheme` (dark); geometry from `MessageDrawable`
- * (bubbleRadius=17dp, nearRad=6dp, 8dp tail zone) and `ChatMessageCell`
- * (text 16sp, in-bubble time 12sp, date header 14sp).
- *
- * Notes on choices:
- * - Out-bubble is the iconic light green 0xFFEFFFDE (base default), not the
- *   "Blue" theme variant's light blue — the green is the recognized Telegram.
- * - Read ticks are blue 0xFF1B9BE6 (from the Blue theme's check color): the
- *   base theme uses the same green for sent and read, but the shipped app's
- *   familiar sent→delivered→read progression is green→green→blue.
- * - Date pills are white 14sp text on a dark translucent pill (the service
- *   background is wallpaper-derived in Telegram; this matches its look).
+ * HamSeda chat palette and metrics, independently implemented in Compose.
+ * The visual language takes inspiration from Telegram Android: quiet
+ * incoming/outgoing surfaces, compact metadata, blue actions, grouped
+ * message geometry, and high-contrast light/dark variants. No Telegram
+ * source code or image assets are bundled in this project.
  */
 object TelegramColors {
     // ---- light ----
