@@ -7,8 +7,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +38,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -473,9 +479,11 @@ private fun MainBottomBar(
     unreadTotal: Int,
     onSelect: (Screen) -> Unit,
 ) {
-    // Material 3 NavigationBar owns the system navigation inset. Its surface
-    // fills the full width while the items remain above Samsung's 3-button
-    // and gesture navigation areas.
+    // Keep the navigation surface behind Android's system controls while
+    // laying out every tab above them. Material NavigationBar normally owns
+    // this inset, but splitting it into an explicit bottom spacer avoids
+    // Samsung three-button/gesture-navigation edge cases and makes the
+    // content height deterministic (80dp row + one system inset).
     val itemColors = NavigationBarItemDefaults.colors(
         selectedIconColor = MaterialTheme.colorScheme.primary,
         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -483,69 +491,89 @@ private fun MainBottomBar(
         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
         indicatorColor = Color.Transparent,
     )
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        windowInsets = WindowInsets.navigationBars,
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 1.dp,
     ) {
-        NavigationBarItem(
-            selected = screen == Screen.HOME,
-            onClick = { onSelect(Screen.HOME) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = stringResource(R.string.tab_walkie),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
+                ),
+        ) {
+            NavigationBar(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = Color.Transparent,
+                tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
+                NavigationBarItem(
+                    selected = screen == Screen.HOME,
+                    onClick = { onSelect(Screen.HOME) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = stringResource(R.string.tab_walkie),
+                        )
+                    },
+                    label = { Text(stringResource(R.string.tab_walkie)) },
+                    alwaysShowLabel = true,
+                    colors = itemColors,
                 )
-            },
-            label = { Text(stringResource(R.string.tab_walkie)) },
-            alwaysShowLabel = true,
-            colors = itemColors,
-        )
-        NavigationBarItem(
-            selected = screen == Screen.MESSAGES,
-            onClick = { onSelect(Screen.MESSAGES) },
-            icon = {
-                if (unreadTotal > 0) {
-                    BadgedBox(
-                        badge = {
-                            Badge {
-                                Text(
-                                    text = unreadTotal.coerceAtMost(99).toString().toLocalizedDigits(
-                                        androidx.compose.ui.text.intl.Locale.current.platformLocale,
-                                    ),
+                NavigationBarItem(
+                    selected = screen == Screen.MESSAGES,
+                    onClick = { onSelect(Screen.MESSAGES) },
+                    icon = {
+                        if (unreadTotal > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge {
+                                        Text(
+                                            text = unreadTotal.coerceAtMost(99).toString().toLocalizedDigits(
+                                                androidx.compose.ui.text.intl.Locale.current.platformLocale,
+                                            ),
+                                        )
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = stringResource(R.string.tab_messages),
                                 )
                             }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Chat,
-                            contentDescription = stringResource(R.string.tab_messages),
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = stringResource(R.string.tab_messages),
-                    )
-                }
-            },
-            label = { Text(stringResource(R.string.tab_messages)) },
-            alwaysShowLabel = true,
-            colors = itemColors,
-        )
-        NavigationBarItem(
-            selected = screen == Screen.FILES,
-            onClick = { onSelect(Screen.FILES) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.FolderOpen,
-                    contentDescription = stringResource(R.string.tab_files),
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = stringResource(R.string.tab_messages),
+                            )
+                        }
+                    },
+                    label = { Text(stringResource(R.string.tab_messages)) },
+                    alwaysShowLabel = true,
+                    colors = itemColors,
                 )
-            },
-            label = { Text(stringResource(R.string.tab_files)) },
-            alwaysShowLabel = true,
-            colors = itemColors,
-        )
+                NavigationBarItem(
+                    selected = screen == Screen.FILES,
+                    onClick = { onSelect(Screen.FILES) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.FolderOpen,
+                            contentDescription = stringResource(R.string.tab_files),
+                        )
+                    },
+                    label = { Text(stringResource(R.string.tab_files)) },
+                    alwaysShowLabel = true,
+                    colors = itemColors,
+                )
+            }
+            // Deliberately outside NavigationBar: the Surface paints the
+            // system-navigation region, but tab hit targets never enter it.
+            Spacer(
+                Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars),
+            )
+        }
     }
 }
 

@@ -96,7 +96,6 @@ fun HomeScreen(
     val transportType by vm.transportType.collectAsStateWithLifecycle()
     val transmitting by vm.isTransmitting.collectAsStateWithLifecycle()
     val floorHolder by vm.floorHolder.collectAsStateWithLifecycle()
-    val level by vm.voiceLevel.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -203,21 +202,11 @@ fun HomeScreen(
                         stringResource(R.string.floor_free), StatusTone.INFO,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                VoiceLevelBars(level = level, transmitting = transmitting || floorHolder == FloorController.Holder.PEER)
-                if (floorHolder == FloorController.Holder.PEER) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.receiving_label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
-                PttButton(
+                HomeAudioControls(
+                    voiceLevel = vm.voiceLevel,
                     transmitting = transmitting,
-                    enabled = screenActive,
-                    level = level,
+                    floorHolder = floorHolder,
+                    screenActive = screenActive,
                     onPressDown = {
                         pttHeld = true
                         val granted = ContextCompat.checkSelfPermission(
@@ -253,6 +242,45 @@ fun HomeScreen(
         }
         }
     }
+}
+
+/**
+ * Isolates the microphone level stream from the rest of the Home screen.
+ * Voice level updates arrive about eight times per second while transmitting;
+ * only this small visual subtree should recompose for those samples.
+ */
+@Composable
+private fun HomeAudioControls(
+    voiceLevel: kotlinx.coroutines.flow.StateFlow<Float>,
+    transmitting: Boolean,
+    floorHolder: FloorController.Holder,
+    screenActive: Boolean,
+    onPressDown: () -> Unit,
+    onRelease: () -> Unit,
+) {
+    val level by voiceLevel.collectAsStateWithLifecycle()
+
+    Spacer(Modifier.height(12.dp))
+    VoiceLevelBars(
+        level = level,
+        transmitting = transmitting || floorHolder == FloorController.Holder.PEER,
+    )
+    if (floorHolder == FloorController.Holder.PEER) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.receiving_label),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(20.dp))
+    PttButton(
+        transmitting = transmitting,
+        enabled = screenActive,
+        level = level,
+        onPressDown = onPressDown,
+        onRelease = onRelease,
+    )
 }
 
 @Composable
