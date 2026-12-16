@@ -99,3 +99,17 @@ The classes are genuine upstream source from the pinned commit, not reimplementa
 ### Remaining Stage 1 work
 
 This slice proves that the project can compile pinned Telegram UI source in an Android library without importing Telegram account/network controllers. It does **not** close the dependency graph for ActionBar, Theme, fragments, RecyclerListView, dialogs, chat, composer or message cells. Those remain blocked on recursive resource/class dependency tracing and explicit HamSeda data/operation adapters.
+
+
+## Additional low-coupling native views
+
+A second source selection added four genuine upstream Android View classes with zero direct Telegram package imports:
+
+| Class | Upstream blob SHA | Direct Telegram imports |
+|---|---|---:|
+| `CorrectlyMeasuringTextView` | `32e43722d08d8bdf474e4da52395cedf4c9ef8a4` | 0 |
+| `TextViewSwitcher` | `1099aa2c98b34ba2dc90d09eaa7be64da0d8d8b8` | 0 |
+| `FadingTextViewLayout` | `968f5107daaf83892ec20ac81337e6e6e73f666f` | 0 |
+| `ClickableAnimatedTextView` | `faa6bbc9f8e3ea73b4471ede3cb2f126f352647d` | 0 |
+
+All six imported classes are now compiled by the separate Android library CI task. Their source hashes are enforced individually. They remain source components only; no existing Compose screen has been replaced by this slice yet.

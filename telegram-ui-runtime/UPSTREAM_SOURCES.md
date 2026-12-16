@@ -25,3 +25,15 @@ The module is an isolated source-compilation target. The app does not yet depend
 - `CubicBezierInterpolator` imports Android framework classes plus `androidx.core.graphics.PathParser`; no Telegram account, messaging, storage, network or global-controller package is imported.
 - `EmptyStubSpan` imports Android text/graphics classes plus AndroidX annotations; no Telegram package is imported.
 - Neither class is a page, navigation controller, Theme service or chat/dialog runtime. They are only the first low-coupling building blocks.
+
+
+## Additional low-coupling native views
+
+| Local path | Upstream path | Upstream Git blob SHA | Local modifications |
+|---|---|---|---|
+| `src/main/java/org/telegram/ui/Components/CorrectlyMeasuringTextView.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/CorrectlyMeasuringTextView.java` | `32e43722d08d8bdf474e4da52395cedf4c9ef8a4` | None; byte-identical |
+| `src/main/java/org/telegram/ui/Components/TextViewSwitcher.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/TextViewSwitcher.java` | `1099aa2c98b34ba2dc90d09eaa7be64da0d8d8b8` | None; byte-identical |
+| `src/main/java/org/telegram/ui/Components/FadingTextViewLayout.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/FadingTextViewLayout.java` | `968f5107daaf83892ec20ac81337e6e6e73f666f` | None; byte-identical |
+| `src/main/java/org/telegram/ui/Components/ClickableAnimatedTextView.java` | `TMessagesProj/src/main/java/org/telegram/ui/Components/ClickableAnimatedTextView.java` | `faa6bbc9f8e3ea73b4471ede3cb2f126f352647d` | None; byte-identical |
+
+These files have zero direct `org.telegram.*` import declarations at the pinned revision. They are Android View/text components, not Telegram account/network controllers. Their transitive class and resource dependencies are checked by the Android library compile.
