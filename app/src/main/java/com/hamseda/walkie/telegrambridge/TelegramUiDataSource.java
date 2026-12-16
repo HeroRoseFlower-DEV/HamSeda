@@ -41,7 +41,7 @@ public interface TelegramUiDataSource extends AutoCloseable {
 
     Subscription observePeerProfile(
         String peerId,
-        Observer<@Nullable TelegramUiPeerProfile> observer
+        Observer<TelegramUiPeerProfileState> observer
     );
 
     Subscription observeUnreadTotal(Observer<Integer> observer);

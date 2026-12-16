@@ -44,3 +44,8 @@ data class TelegramUiPeerProfile(
     val online: Boolean,
     val lastSeen: Long,
 )
+
+/** Non-null Java observer payload whose profile may be absent until the peer is known. */
+data class TelegramUiPeerProfileState(
+    val profile: TelegramUiPeerProfile?,
+)
