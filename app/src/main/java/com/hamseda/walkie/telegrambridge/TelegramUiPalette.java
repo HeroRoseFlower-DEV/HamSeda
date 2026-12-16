@@ -15,6 +15,10 @@ public final class TelegramUiPalette {
     public static final int KEY_ACTION_MODE_BACKGROUND = 0x710006;
     public static final int KEY_ACTION_MODE_TOP = 0x710007;
     public static final int KEY_WINDOW_BACKGROUND_GRAY = 0x710008;
+    public static final int KEY_ACTION_BAR_SUBMENU_BACKGROUND = 0x710009;
+    public static final int KEY_ACTION_BAR_SUBMENU_ITEM = 0x71000a;
+    public static final int KEY_ACTION_BAR_SUBMENU_ICON = 0x71000b;
+    public static final int KEY_DIALOG_BUTTON_SELECTOR = 0x71000c;
 
     public static int colorForKey(int key, boolean dark) {
         switch (key) {
@@ -33,6 +37,14 @@ public final class TelegramUiPalette {
                 return dark ? 0xff212d3b : 0xfff4f4f5;
             case KEY_WINDOW_BACKGROUND_GRAY:
                 return dark ? 0xff17212b : 0xfff4f4f5;
+            case KEY_ACTION_BAR_SUBMENU_BACKGROUND:
+                return dark ? 0xff242f3d : 0xffffffff;
+            case KEY_ACTION_BAR_SUBMENU_ITEM:
+                return dark ? 0xfff0f2f4 : 0xff222222;
+            case KEY_ACTION_BAR_SUBMENU_ICON:
+                return dark ? 0xffaeb9c4 : 0xff707579;
+            case KEY_DIALOG_BUTTON_SELECTOR:
+                return dark ? 0x26ffffff : 0x18000000;
             default:
                 return dark ? 0xff212d3b : 0xffffffff;
         }
