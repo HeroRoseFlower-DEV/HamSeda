@@ -124,3 +124,9 @@ The source is copied unchanged to `app/src/main/java/org/telegram/ui/Components/
 ## HamSeda-owned Telegram Theme compatibility facade
 
 `app/src/main/java/org/telegram/ui/ActionBar/Theme.java` and `com/hamseda/walkie/telegrambridge/TelegramUiPalette.java` are newly authored HamSeda compatibility code, not copied Telegram source. They provide the small `Theme.ResourcesProvider` / `Theme.Colorable` surface needed by the upcoming ActionBar port and map Telegram action-bar color keys to HamSeda's existing light/dark palette. Selector drawables and color alpha helpers are implemented locally. Holiday, remote-theme, wallpaper, animation-service and account-bound Theme features are deliberately unavailable and return safe neutral values; these classes do not load Telegram theme files or Telegram account/runtime services.
+
+## HamSeda-owned AndroidUtilities and LocaleController facades
+
+`app/src/main/java/org/telegram/messenger/AndroidUtilities.java` and `LocaleController.java` are HamSeda-authored compatibility facades, not copied upstream files. The supported UI-only surface includes density conversion, layout direction, display metrics, tablet detection, main-thread callbacks, IME show/hide, status-bar icon appearance, and small drawing/animation helpers used by the ActionBar dependency closure.
+
+The arrow-to-drawable text helper intentionally returns the original localized text unchanged because Telegram's drawable resource pack is not part of this stage. No Telegram `ApplicationLoader`, account, NotificationCenter, messages, file, storage or network runtime is introduced.
