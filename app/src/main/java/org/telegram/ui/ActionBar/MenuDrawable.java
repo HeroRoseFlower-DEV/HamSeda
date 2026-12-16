@@ -22,7 +22,6 @@ import android.view.animation.DecelerateInterpolator;
 
 import com.hamseda.walkie.telegrambridge.TelegramUiAndroidUtilities;
 
-
 public class MenuDrawable extends Drawable {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
