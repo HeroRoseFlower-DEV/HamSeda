@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -29,7 +30,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
     private val scope = CoroutineScope(rootJob + dispatcher)
 
     override fun observeConversations(
-        observer: TelegramUiDataSource.Observer<MutableList<TelegramUiConversation>>,
+        observer: TelegramUiDataSource.Observer<List<TelegramUiConversation>>,
     ): TelegramUiDataSource.Subscription {
         val projection = combine(
             engine.conversations,
@@ -46,14 +47,14 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
                     unreadCount = item.unread,
                     online = isOnline && livePeerId == item.peerId,
                 )
-            }.toMutableList()
+            }
         }
         return observe(projection, observer)
     }
 
     override fun observeMessages(
         peerId: String,
-        observer: TelegramUiDataSource.Observer<MutableList<TelegramUiMessage>>,
+        observer: TelegramUiDataSource.Observer<List<TelegramUiMessage>>,
     ): TelegramUiDataSource.Subscription {
         require(peerId.isNotBlank()) { "peer id is empty" }
         val projection = engine.observeMessages(peerId).let { flow ->
@@ -64,11 +65,10 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
 
     override fun observePeerProfile(
         peerId: String,
-        observer: TelegramUiDataSource.Observer<TelegramUiPeerProfile>,
+        observer: TelegramUiDataSource.Observer<TelegramUiPeerProfile?>,
     ): TelegramUiDataSource.Subscription {
         require(peerId.isNotBlank()) { "peer id is empty" }
-        val projection = engine.observePeerProfile(peerId).let { flow ->
-            kotlinx.coroutines.flow.map(flow) { profile ->
+        val projection = engine.observePeerProfile(peerId).map { profile ->
                 profile?.let {
                     TelegramUiPeerProfile(
                         fingerprint = it.fingerprint,
@@ -78,7 +78,6 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
                         lastSeen = it.lastSeen,
                     )
                 }
-            }
         }
         return observe(projection, observer)
     }
@@ -182,7 +181,7 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
     private fun flowToUiMessages(
         source: Flow<List<MessagingEngine.MessageView>>,
     ): Flow<MutableList<TelegramUiMessage>> =
-        kotlinx.coroutines.flow.map(source) { messages ->
+        source.map { messages ->
             messages.map { message ->
                 TelegramUiMessage(
                     id = message.id,
@@ -204,6 +203,6 @@ class HamSedaTelegramUiDataSource @JvmOverloads constructor(
                     attachmentMimeType = message.attachmentMimeType,
                     attachmentSizeBytes = message.attachmentSizeBytes,
                 )
-            }.toMutableList()
+            }
         }
 }
