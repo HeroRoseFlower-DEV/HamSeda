@@ -48,14 +48,17 @@ Opus is subject to the royalty-free patent licenses specified at:
 - Project: https://github.com/rastikerdar/vazirmatn
 - Google Fonts family metadata (version 16): https://fonts.google.com/specimen/Vazirmatn
 - Upstream source release: https://github.com/rastikerdar/vazirmatn/releases/tag/v33.003
-- Upstream SHA-256 manifest: https://tug.ctan.org/fonts/vazirmatn/manifest.json
-- Regular TTF SHA-256: `b69fd4c680b8f3f225feabcc655a2c585d97627b8f5f5c0f9985e894069f3a56`
-- Bold TTF SHA-256: `f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723`
+- Pinned Google Fonts v16 regular TTF: https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklWgzOReZ72DF_QY.ttf
+- Pinned Google Fonts v16 bold TTF: https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklY80OReZ72DF_QY.ttf
+- Regular CDN file SHA-256: `443e920a022a89a93d4764a06e853342b9008fba880eb827d814160f1e459c05`
+- Bold CDN file SHA-256: `214a28e6c3a8283e30c60cd17d31470709e2f85da6fb547dc29c56e524ea1046`
 - Copyright 2015 The Vazirmatn Project Authors.
 - License: SIL Open Font License 1.1; the full license is included in
   `app/src/main/assets/fonts/vazirmatn/OFL.txt`.
 
 The app packages the regular and bold TTF files locally. The Gradle build
-fetches the pinned Google Fonts v16 files, verifies each against the original
-upstream SHA-256 value, and places them in generated Android font resources;
-no network request for fonts is made at app runtime.
+fetches the pinned Google Fonts v16 files, verifies each against the SHA-256
+of that exact CDN response, and places them in generated Android font resources.
+These CDN hashes intentionally differ from the upstream source-release TTF hashes
+because Google Fonts serves derived binary files. No network request for fonts
+is made at app runtime.
