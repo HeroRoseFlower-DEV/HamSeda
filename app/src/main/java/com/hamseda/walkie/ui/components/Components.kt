@@ -82,6 +82,8 @@ fun StatusHeader(
     peerTrusted: Boolean = false,
     /** Stored peer profile photo (PROFILE exchange); null when unknown. */
     peerAvatarPath: String? = null,
+    /** Per-peer profile revision used to refresh a replaced photo in-place. */
+    peerAvatarRevision: Long = 0L,
 ) {
     val (text, color) = when (phase) {
         SessionManager.Phase.IDLE -> stringResource(R.string.status_idle) to HamSedaColors.NavySoft
@@ -139,6 +141,7 @@ fun StatusHeader(
                 PeerAvatar(
                     name = peerName,
                     photoPath = peerAvatarPath,
+                    photoRevision = peerAvatarRevision,
                     size = 46.dp,
                 )
                 Spacer(Modifier.width(10.dp))

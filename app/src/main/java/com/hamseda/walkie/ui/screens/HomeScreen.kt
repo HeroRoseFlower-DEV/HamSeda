@@ -154,6 +154,7 @@ fun HomeScreen(
                 peerFingerprint = peerFingerprint,
                 peerTrusted = peerTrusted,
                 peerAvatarPath = livePeerProfile?.photoPath,
+                peerAvatarRevision = livePeerProfile?.lastSeen ?: 0L,
             )
 
             Spacer(Modifier.height(16.dp))
