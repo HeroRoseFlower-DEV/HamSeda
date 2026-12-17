@@ -37,5 +37,6 @@ target_compile_features(hamseda_opus_jni PRIVATE cxx_std_17)
 target_include_directories(hamseda_opus_jni PRIVATE "${opus_SOURCE_DIR}/include")
 target_link_libraries(hamseda_opus_jni PRIVATE opus)
 
-# Explicit 16 KiB ELF segment alignment for Android 15+ devices using 16 KiB pages.
+# NDK r28+ emits 16 KiB-compatible ELF alignment by default. Keep an explicit
+# max-page-size guard for the HamSeda JNI shared library as defense in depth.
 target_link_options(hamseda_opus_jni PRIVATE "-Wl,-z,max-page-size=16384")
