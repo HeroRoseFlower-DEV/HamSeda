@@ -53,7 +53,9 @@ COMMIT_INFO="$(extract_one 'SessionCrypto.COMMIT_INFO' app/src/main/java/com/ham
 TRANSCRIPT_INFO="$(extract_one 'SessionCrypto.TRANSCRIPT_INFO' app/src/main/java/com/hamseda/walkie/crypto/SessionCrypto.kt '^[[:space:]]*private const val TRANSCRIPT_INFO = "([^"]+)".*$')"
 IDENTITY_PROOF_INFO="$(extract_one 'SessionCrypto.IDENTITY_PROOF_INFO' app/src/main/java/com/hamseda/walkie/crypto/SessionCrypto.kt '^[[:space:]]*private const val IDENTITY_PROOF_INFO = "([^"]+)".*$')"
 AGP_VERSION="$(extract_one 'Android Gradle Plugin version' gradle/libs.versions.toml '^[[:space:]]*agp = "([^"]+)".*$')"
-GRADLE_VERSION="$(extract_one 'Gradle wrapper version' gradle/wrapper/gradle-wrapper.properties '^[[:space:]]*distributionUrl=.*gradle-([^/-]+)-bin\.zip.*
+GRADLE_VERSION="$(extract_one 'Gradle wrapper version' gradle/wrapper/gradle-wrapper.properties '^[[:space:]]*distributionUrl=.*gradle-([^/-]+)-bin\.zip.*$')"
+NDK_VERSION="$(extract_one 'Android NDK version' app/build.gradle.kts '^[[:space:]]*ndkVersion = "([^"]+)".*$')"
+CMAKE_VERSION="$(extract_one 'CMake version' app/build.gradle.kts '^[[:space:]]*version = "([^"]+)".*$')"
 
 printf -v APP_VERSION_DOC '\x60%s\x60' "$APP_VERSION"
 printf -v APP_CODE_DOC '\x60%s\x60' "$APP_CODE"
