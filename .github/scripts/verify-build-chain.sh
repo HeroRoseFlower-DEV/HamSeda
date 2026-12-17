@@ -103,7 +103,7 @@ for workflow in sorted(Path(".github/workflows").glob("*.yml")):
         if reference.startswith("./") or reference.startswith("docker://"):
             continue
         checked += 1
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}", reference):
+        if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+@[0-9a-f]{40}", reference):
             bad.append(f"{workflow}:{number}: {reference}")
 if bad:
     print("::error::Unpinned or non-immutable GitHub Action references:", file=sys.stderr)
