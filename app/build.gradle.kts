@@ -43,10 +43,14 @@ val hamSedaFontSha256 = mapOf(
     "vazirmatn_bold.ttf" to "f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723",
 )
 val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
-    inputs.properties(hamSedaFontUrls + hamSedaFontSha256)
+    inputs.properties(
+        hamSedaFontUrls.mapKeys { (name, _) -> "url.$name" } +
+            hamSedaFontSha256.mapKeys { (name, _) -> "sha256.$name" }
+    )
     outputs.dir(generatedHamSedaRes)
-    // Verify cached/generated files on every invocation; this task is intentionally cheap.
+    // Always execute the cheap digest check; do not restore unverified font outputs from build cache.
     outputs.upToDateWhen { false }
+    outputs.cacheIf("Font integrity must be checked on every build") { false }
     doLast {
         val fontDir = generatedHamSedaRes.get().dir("font").asFile
         fontDir.mkdirs()
