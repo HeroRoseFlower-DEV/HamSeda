@@ -1,5 +1,8 @@
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
@@ -33,24 +36,69 @@ val hamSedaFontUrls = mapOf(
     "vazirmatn_regular.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklWgzOReZ72DF_QY.ttf",
     "vazirmatn_bold.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklY80OReZ72DF_QY.ttf",
 )
+// SHA-256 values from the upstream Vazirmatn v33.003 release manifest.
+// These are the exact regular and bold source files served by the pinned Google Fonts v16 URLs.
+val hamSedaFontSha256 = mapOf(
+    "vazirmatn_regular.ttf" to "b69fd4c680b8f3f225feabcc655a2c585d97627b8f5f5c0f9985e894069f3a56",
+    "vazirmatn_bold.ttf" to "f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723",
+)
 val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
-    inputs.properties(hamSedaFontUrls)
+    inputs.properties(hamSedaFontUrls + hamSedaFontSha256)
     outputs.dir(generatedHamSedaRes)
+    // Verify cached/generated files on every invocation; this task is intentionally cheap.
+    outputs.upToDateWhen { false }
     doLast {
         val fontDir = generatedHamSedaRes.get().dir("font").asFile
         fontDir.mkdirs()
+
+        fun sha256(file: java.io.File): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(file.readBytes())
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+
         hamSedaFontUrls.forEach { (fileName, sourceUrl) ->
             val destination = fontDir.resolve(fileName)
-            if (!destination.exists() || destination.length() == 0L) {
+            val expectedSha256 = hamSedaFontSha256.getValue(fileName)
+            val existingIsValid = destination.isFile &&
+                destination.length() > 1_024L &&
+                sha256(destination).equals(expectedSha256, ignoreCase = true)
+
+            if (!existingIsValid) {
+                val temporary = fontDir.resolve("$fileName.download")
+                temporary.delete()
                 val connection = URL(sourceUrl).openConnection() as HttpURLConnection
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 30_000
-                connection.inputStream.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
+                connection.instanceFollowRedirects = true
+                try {
+                    connection.connect()
+                    check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+                        "Font download failed for $fileName: HTTP ${connection.responseCode}"
+                    }
+                    connection.inputStream.use { input ->
+                        temporary.outputStream().use { output -> input.copyTo(output) }
+                    }
+                } finally {
+                    connection.disconnect()
                 }
+
+                check(temporary.length() > 1_024L) {
+                    "Downloaded UI font is missing or incomplete: $fileName"
+                }
+                val downloadedSha256 = sha256(temporary)
+                check(downloadedSha256.equals(expectedSha256, ignoreCase = true)) {
+                    "SHA-256 mismatch for $fileName: expected $expectedSha256, got $downloadedSha256"
+                }
+                Files.move(
+                    temporary.toPath(),
+                    destination.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
             }
-            check(destination.length() > 1_024L) {
-                "Downloaded UI font is missing or incomplete: $fileName"
+
+            val actualSha256 = sha256(destination)
+            check(actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                "Cached UI font failed SHA-256 verification: $fileName (expected $expectedSha256, got $actualSha256)"
             }
         }
     }
@@ -59,7 +107,7 @@ val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
 android {
     namespace = "com.hamseda.walkie"
     compileSdk = 37
-    // Compose BOM 2026.11 requires Android API 37.1 metadata.
+    // Compose BOM 2026.12 requires Android API 37.1 metadata.
     compileSdkMinor = 1
     ndkVersion = "30.0.16248370"
     sourceSets.getByName("main").res.srcDir(generatedHamSedaRes.get().asFile)
