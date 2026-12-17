@@ -1,0 +1,68 @@
+{
+  "baseline_name": "Phase 1 verified build (Android CI, CMake 3.31.6)",
+  "commit": "13a5f2e61b3a4ec938ee77db7dd21ee8147a47ab",
+  "workflow_run_id": 49940740934,
+  "cmake": "3.31.6",
+  "ndk": "30.0.16248370",
+  "apk": {
+    "file_name": "app-debug.apk",
+    "size_bytes": 24993492,
+    "sha256": "fb093a3915dc87e2258a5dcffabdacbe769949bf361980f436cae96f311ff89c"
+  },
+  "native_library_count": 12,
+  "native_total_bytes": 2351888,
+  "abis": {
+    "arm64-v8a": {
+      "jni_bytes": 591000,
+      "all_native_bytes": 611328,
+      "libraries": {
+        "libandroidx.graphics.path.so": 9952,
+        "libdatastore_shared_counter.so": 10376,
+        "libhamseda_opus_jni.so": 591000
+      }
+    },
+    "armeabi-v7a": {
+      "jni_bytes": 447392,
+      "all_native_bytes": 460476,
+      "libraries": {
+        "libandroidx.graphics.path.so": 7224,
+        "libdatastore_shared_counter.so": 5860,
+        "libhamseda_opus_jni.so": 447392
+      }
+    },
+    "x86": {
+      "jni_bytes": 623344,
+      "all_native_bytes": 638076,
+      "libraries": {
+        "libandroidx.graphics.path.so": 8312,
+        "libdatastore_shared_counter.so": 6420,
+        "libhamseda_opus_jni.so": 623344
+      }
+    },
+    "x86_64": {
+      "jni_bytes": 624488,
+      "all_native_bytes": 642008,
+      "libraries": {
+        "libandroidx.graphics.path.so": 10104,
+        "libdatastore_shared_counter.so": 7416,
+        "libhamseda_opus_jni.so": 624488
+      }
+    }
+  },
+  "opus_benchmark": {
+    "api": 35,
+    "runtime": "sdk_gphone64_x86_64 emulator (ranchu)",
+    "libopus": "libopus 1.6.1",
+    "frame_duration_ms": 20,
+    "synthetic_frames_per_complexity": 120,
+    "results": [
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 4, "frames": 120, "cpu_p50_ms": 0.650, "cpu_p95_ms": 1.014, "wall_p50_ms": 0.738, "wall_p95_ms": 5.049, "average_packet_bytes": 81.7},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 5, "frames": 120, "cpu_p50_ms": 0.607, "cpu_p95_ms": 0.799, "wall_p50_ms": 0.679, "wall_p95_ms": 8.494, "average_packet_bytes": 81.7},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 6, "frames": 120, "cpu_p50_ms": 0.833, "cpu_p95_ms": 1.263, "wall_p50_ms": 1.169, "wall_p95_ms": 18.502, "average_packet_bytes": 81.7},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 7, "frames": 120, "cpu_p50_ms": 0.751, "cpu_p95_ms": 1.148, "wall_p50_ms": 0.821, "wall_p95_ms": 3.852, "average_packet_bytes": 80.4},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 8, "frames": 120, "cpu_p50_ms": 1.025, "cpu_p95_ms": 1.560, "wall_p50_ms": 1.505, "wall_p95_ms": 28.881, "average_packet_bytes": 80.9},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 9, "frames": 120, "cpu_p50_ms": 1.046, "cpu_p95_ms": 1.542, "wall_p50_ms": 4.392, "wall_p95_ms": 30.794, "average_packet_bytes": 80.9},
+      {"api": 35, "libopus": "libopus 1.6.1", "complexity": 10, "frames": 120, "cpu_p50_ms": 1.049, "cpu_p95_ms": 1.535, "wall_p50_ms": 1.478, "wall_p95_ms": 16.657, "average_packet_bytes": 80.9}
+    ]
+  }
+}

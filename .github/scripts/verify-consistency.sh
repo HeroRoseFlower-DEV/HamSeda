@@ -54,6 +54,8 @@ TRANSCRIPT_INFO="$(extract_one 'SessionCrypto.TRANSCRIPT_INFO' app/src/main/java
 IDENTITY_PROOF_INFO="$(extract_one 'SessionCrypto.IDENTITY_PROOF_INFO' app/src/main/java/com/hamseda/walkie/crypto/SessionCrypto.kt '^[[:space:]]*private const val IDENTITY_PROOF_INFO = "([^"]+)".*$')"
 AGP_VERSION="$(extract_one 'Android Gradle Plugin version' gradle/libs.versions.toml '^[[:space:]]*agp = "([^"]+)".*$')"
 GRADLE_VERSION="$(extract_one 'Gradle wrapper version' gradle/wrapper/gradle-wrapper.properties '^[[:space:]]*distributionUrl=.*gradle-([^/-]+)-bin\.zip.*$')"
+NDK_VERSION="$(extract_one 'Android NDK version' app/build.gradle.kts '^[[:space:]]*ndkVersion = "([^"]+)".*$')"
+CMAKE_VERSION="$(extract_one 'CMake version' app/build.gradle.kts '^[[:space:]]*version = "([^"]+)".*$')"
 
 printf -v APP_VERSION_DOC '\x60%s\x60' "$APP_VERSION"
 printf -v APP_CODE_DOC '\x60%s\x60' "$APP_CODE"
@@ -66,6 +68,8 @@ printf -v TRANSCRIPT_INFO_DOC '\x60%s\x60' "$TRANSCRIPT_INFO"
 printf -v IDENTITY_PROOF_INFO_DOC '\x60%s\x60' "$IDENTITY_PROOF_INFO"
 printf -v AGP_VERSION_DOC '\x60%s\x60' "$AGP_VERSION"
 printf -v GRADLE_VERSION_DOC '\x60%s\x60' "$GRADLE_VERSION"
+printf -v NDK_VERSION_DOC '\x60%s\x60' "$NDK_VERSION"
+printf -v CMAKE_VERSION_DOC '\x60%s\x60' "$CMAKE_VERSION"
 
 check_table_row_value docs/BUILD_METADATA.md 'نسخهٔ نمایشی برنامه (`versionName`)' "$APP_VERSION_DOC"
 check_table_row_value docs/BUILD_METADATA.md 'کد نسخه (`versionCode`)' "$APP_CODE_DOC"
@@ -73,6 +77,8 @@ check_table_row_value docs/BUILD_METADATA.md 'پروتکل ارتباطی سیم
 check_table_row_value docs/BUILD_METADATA.md 'نرخ هدف Opus (`DEFAULT_BITRATE_BPS`)' "$BITRATE_DOC"
 check_table_row_value docs/BUILD_METADATA.md "Android Gradle Plugin" "$AGP_VERSION_DOC"
 check_table_row_value docs/BUILD_METADATA.md "Gradle Wrapper" "$GRADLE_VERSION_DOC"
+check_table_row_value docs/BUILD_METADATA.md "Android NDK" "$NDK_VERSION_DOC"
+check_table_row_value docs/BUILD_METADATA.md "CMake" "$CMAKE_VERSION_DOC"
 
 check_table_row_value SECURITY.md '`SessionCrypto.INFO`' "$KEY_INFO_DOC"
 check_table_row_value SECURITY.md '`SessionCrypto.SAS_INFO`' "$SAS_INFO_DOC"
@@ -80,4 +86,4 @@ check_table_row_value SECURITY.md '`SessionCrypto.COMMIT_INFO`' "$COMMIT_INFO_DO
 check_table_row_value SECURITY.md '`SessionCrypto.TRANSCRIPT_INFO`' "$TRANSCRIPT_INFO_DOC"
 check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTITY_PROOF_INFO_DOC"
 
-echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION."
+echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION, NDK=$NDK_VERSION, CMake=$CMAKE_VERSION."
