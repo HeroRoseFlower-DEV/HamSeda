@@ -294,4 +294,18 @@
     <string name="settings_choose_folder">Choose folder</string>
     <string name="settings_reset_folder">Use Downloads</string>
 
+    <string name="profile_remove_photo_title">Remove profile photo?</string>
+    <string name="profile_remove_photo_message">Your profile photo will be removed from this device. The change will be shared with peers the next time you connect.</string>
+    <string name="profile_remove_photo_confirm">Remove photo</string>
+    <string name="settings_forget_peer_title">Forget this trusted device?</string>
+    <string name="settings_forget_peer_message">The saved trust for this device will be removed. You will need to compare the security code the next time you connect.</string>
+    <string name="settings_forget_peer_confirm">Forget device</string>
+    <string name="diag_clear_title">Clear diagnostics?</string>
+    <string name="diag_clear_message">All current diagnostic entries will be deleted from this device.</string>
+    <string name="diag_clear_confirm">Clear logs</string>
+    <string name="msg_delete_local_title">Delete this message?</string>
+    <string name="msg_delete_local_message">This removes the message and its local attachment from this device only. It does not delete the copy on the other phone.</string>
+    <string name="msg_delete_local_confirm">Delete</string>
+    <string name="file_transfer_picker_permission_failed">Android did not grant lasting access to every selected file. Please choose the files again.</string>
+    <string name="settings_folder_access_failed">The selected folder could not be saved for future access. Please choose another folder.</string>
 </resources>

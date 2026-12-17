@@ -41,10 +41,12 @@ object AppLog {
     /** Prevents attacker-controlled newlines/control bytes from forging log entries. */
     private val CONTROL_RE = Regex("[\\r\\n\\u0000-\\u001F\\u007F]+")
 
-    data class Entry(val time: String, val tag: String, val message: String)
+    data class Entry(val id: Long, val time: String, val tag: String, val message: String)
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val buffer = ArrayDeque<Entry>()
+    // Never reset on clear: LazyColumn keys remain unique when new events arrive.
+    private var nextEntryId = 0L
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
     val entries: StateFlow<List<Entry>> = _entries.asStateFlow()
 
@@ -75,7 +77,7 @@ object AppLog {
             redacted.take(MAX_MESSAGE_CHARS - "[truncated]".length) + "[truncated]"
         } else redacted
         val safeTag = CONTROL_RE.replace(tag, " ").take(MAX_TAG_CHARS)
-        val e = Entry(timeFmt.format(Date()), safeTag, safeMessage)
+        val e = Entry(++nextEntryId, timeFmt.format(Date()), safeTag, safeMessage)
         buffer.addLast(e)
         while (buffer.size > MAX_ENTRIES) buffer.removeFirst()
         _entries.value = buffer.toList()

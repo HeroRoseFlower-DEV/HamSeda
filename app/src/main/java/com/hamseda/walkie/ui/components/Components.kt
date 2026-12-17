@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -204,6 +205,10 @@ fun PttButton(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    // Keep pointerInput alive while reading current callbacks and availability.
+    val currentOnPressDown by rememberUpdatedState(onPressDown)
+    val currentOnRelease by rememberUpdatedState(onRelease)
+    val currentEnabled by rememberUpdatedState(enabled)
     val scale by animateFloatAsState(
         targetValue = if (transmitting) 1.08f else 1f,
         label = "ptt-scale",
@@ -240,16 +245,21 @@ fun PttButton(
                     // way to transmit at all.
                     role = Role.Button
                     customActions = listOf(
-                        CustomAccessibilityAction(a11yStart) { onPressDown(); true },
-                        CustomAccessibilityAction(a11yStop) { onRelease(); true },
+                        CustomAccessibilityAction(a11yStart) {
+                            if (!currentEnabled) false else { currentOnPressDown(); true }
+                        },
+                        CustomAccessibilityAction(a11yStop) {
+                            currentOnRelease()
+                            true
+                        },
                     )
                 }
                 .pointerInput(enabled) {
                     detectTapGestures(
                         onPress = {
-                            if (!enabled) return@detectTapGestures
+                            if (!currentEnabled) return@detectTapGestures
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onPressDown()
+                            currentOnPressDown()
                             try {
                                 tryAwaitRelease()
                             } finally {
@@ -260,7 +270,7 @@ fun PttButton(
                                 // tryAwaitRelease() throws and a plain
                                 // trailing call would never run, latching
                                 // the microphone open with no finger down.
-                                onRelease()
+                                currentOnRelease()
                             }
                         },
                     )

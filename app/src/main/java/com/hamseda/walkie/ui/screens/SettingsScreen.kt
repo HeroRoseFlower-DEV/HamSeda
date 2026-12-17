@@ -3,6 +3,8 @@
 package com.hamseda.walkie.ui.screens
 
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -32,9 +35,13 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,20 +86,48 @@ fun SettingsScreen(
     val language by vm.language.collectAsStateWithLifecycle()
     val downloadTreeUri by vm.downloadTreeUri.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val folderAccessFailedMessage = stringResource(R.string.settings_folder_access_failed)
+    var previousFolderUriToRelease by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingForgetPeerId by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
-                .onSuccess { vm.setDownloadTreeUri(uri.toString()) }
-                .onFailure { android.util.Log.w("SettingsScreen", "could not retain download folder access", it) }
+                .onSuccess {
+                    val selected = uri.toString()
+                    if (downloadTreeUri != selected) {
+                        previousFolderUriToRelease = downloadTreeUri
+                        vm.setDownloadTreeUri(selected)
+                    }
+                }
+                .onFailure {
+                    android.util.Log.w("SettingsScreen", "could not retain download folder access", it)
+                    Toast.makeText(context, folderAccessFailedMessage, Toast.LENGTH_LONG).show()
+                }
         }
     }
     val trustedPeers by vm.trustedPeers.collectAsStateWithLifecycle()
     val profileName by vm.profileName.collectAsStateWithLifecycle()
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
     val profilePhotoRevision by vm.profilePhotoRevision.collectAsStateWithLifecycle()
+
+    // Release the previous tree grant only after DataStore publishes its replacement.
+    LaunchedEffect(downloadTreeUri, previousFolderUriToRelease) {
+        val previous = previousFolderUriToRelease
+        if (previous != null && previous != downloadTreeUri) {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(previous),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }.onFailure {
+                android.util.Log.w("SettingsScreen", "could not release previous download folder access", it)
+            }
+            previousFolderUriToRelease = null
+        }
+    }
 
     // Refresh photo & pinned peers both on Compose navigation back into Settings
     // (Activity never pauses during in-app screen switches) and on Activity resume.
@@ -191,7 +226,10 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_choose_folder))
                     }
                     if (!downloadTreeUri.isNullOrBlank()) {
-                        OutlinedButton(onClick = { vm.setDownloadTreeUri(null) }) {
+                        OutlinedButton(onClick = {
+                            previousFolderUriToRelease = downloadTreeUri
+                            vm.setDownloadTreeUri(null)
+                        }) {
                             Text(stringResource(R.string.settings_reset_folder))
                         }
                     }
@@ -337,7 +375,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             enabled = phase == SessionManager.Phase.IDLE,
                             onClick = {
-                                vm.forgetPeer(peer.identityIdHex)
+                                pendingForgetPeerId = peer.identityIdHex
                             },
                         ) {
                             Text(stringResource(R.string.settings_trusted_forget))
@@ -380,6 +418,28 @@ fun SettingsScreen(
             Spacer(Modifier.height(16.dp))
         }
     }
+
+    pendingForgetPeerId?.let { identityId ->
+        AlertDialog(
+            onDismissRequest = { pendingForgetPeerId = null },
+            title = { Text(stringResource(R.string.settings_forget_peer_title)) },
+            text = { Text(stringResource(R.string.settings_forget_peer_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingForgetPeerId = null
+                    vm.forgetPeer(identityId)
+                }) {
+                    Text(stringResource(R.string.settings_forget_peer_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingForgetPeerId = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
 }
 
 @Composable

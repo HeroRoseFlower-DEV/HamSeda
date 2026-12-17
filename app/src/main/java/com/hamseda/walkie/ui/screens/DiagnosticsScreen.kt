@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,9 +31,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -62,12 +67,14 @@ fun DiagnosticsScreen(
     // Resolve localized text in composition so configuration changes update it safely.
     val copiedToastMessage = stringResource(R.string.diag_copied)
     val entries by AppLog.entries.collectAsStateWithLifecycle()
+    val latestEntryId = entries.lastOrNull()?.id
     val listState = rememberLazyListState()
+    var showClearConfirmation by rememberSaveable { mutableStateOf(false) }
 
     // Keep the view pinned to the newest entries — but only if the user was
     // already at the bottom. Hijacking the scroll while they read older
     // entries is hostile.
-    LaunchedEffect(entries.size) {
+    LaunchedEffect(latestEntryId) {
         if (entries.isNotEmpty()) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
             if (lastVisible == null || lastVisible >= entries.size - 2) {
@@ -112,7 +119,7 @@ fun DiagnosticsScreen(
                     Text(stringResource(R.string.diag_copy))
                 }
                 OutlinedButton(
-                    onClick = { AppLog.clear() },
+                    onClick = { showClearConfirmation = true },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),
                 ) {
@@ -154,10 +161,8 @@ fun DiagnosticsScreen(
                     ) {
                         itemsIndexed(
                             entries,
-                            // Stable per-entry key: the log is append-only, so
-                            // index + content hash uniquely identifies a row
-                            // even when two entries share a timestamp.
-                            key = { index, e -> "$index|${e.time}|${e.tag}|${e.message.hashCode()}" },
+                            // Monotonic IDs remain stable when the bounded ring buffer evicts old rows.
+                            key = { _, e -> e.id },
                         ) { _, e ->
                             Text(
                                 text = "${e.time} [${e.tag}] ${e.message}",
@@ -172,4 +177,26 @@ fun DiagnosticsScreen(
             Spacer(Modifier.height(16.dp))
         }
     }
+
+    if (showClearConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmation = false },
+            title = { Text(stringResource(R.string.diag_clear_title)) },
+            text = { Text(stringResource(R.string.diag_clear_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppLog.clear()
+                    showClearConfirmation = false
+                }) {
+                    Text(stringResource(R.string.diag_clear_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmation = false }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
 }

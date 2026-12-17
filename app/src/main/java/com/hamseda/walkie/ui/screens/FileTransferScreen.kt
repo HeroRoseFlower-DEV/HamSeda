@@ -39,6 +39,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +62,16 @@ import com.hamseda.walkie.util.AppLog
 import com.hamseda.walkie.util.PermissionHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private val stringSetSaver = listSaver<Set<String>, String>(
+    save = { it.sorted() },
+    restore = { it.toSet() },
+)
+
+private val legacyStorageApprovalSaver = listSaver<Pair<String, Set<String>>?, String>(
+    save = { value -> value?.let { listOf(it.first) + it.second.sorted() } ?: emptyList() },
+    restore = { saved -> saved.firstOrNull()?.let { offerId -> offerId to saved.drop(1).toSet() } },
+)
 
 @Composable
 fun FileTransferScreen(
@@ -86,7 +98,8 @@ fun FileTransferScreen(
     val openWithLabel = stringResource(R.string.file_transfer_open_with)
     val expiredOfferMessage = stringResource(R.string.file_transfer_offer_expired)
     val legacyStorageDeniedMessage = stringResource(R.string.file_transfer_legacy_storage_denied)
-    var pendingLegacyStorageApproval by remember {
+    val pickerPermissionFailedMessage = stringResource(R.string.file_transfer_picker_permission_failed)
+    var pendingLegacyStorageApproval by rememberSaveable(stateSaver = legacyStorageApprovalSaver) {
         mutableStateOf<Pair<String, Set<String>>?>(null)
     }
 
@@ -147,15 +160,41 @@ fun FileTransferScreen(
         if (selected.isNotEmpty()) {
             android.util.Log.i("FileTransferScreen", "document picker returned ${selected.size} item(s)")
             AppLog.log("HamSedaFileTransfer", "document picker returned ${selected.size} item(s)")
-            selected.forEach { uri ->
+            val retainedUris = mutableListOf<Uri>()
+            var permissionFailure: Exception? = null
+            for (uri in selected) {
+                if (permissionFailure != null) break
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
+                }.onSuccess {
+                    retainedUris += uri
+                }.onFailure { error ->
+                    permissionFailure = error
                 }
             }
-            scope.launch { engine.sendFiles(selected) }
+            if (permissionFailure != null) {
+                retainedUris.forEach { uri ->
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+                android.util.Log.w("FileTransferScreen", "could not retain selected document access", permissionFailure)
+                AppLog.log("HamSedaFileTransfer", "document picker access could not be retained; batch not started")
+                android.widget.Toast.makeText(
+                    context,
+                    pickerPermissionFailedMessage,
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                // The engine owns this job, so leaving/recreating the screen cannot cancel the upload.
+                engine.sendFilesInBackground(selected)
+            }
         }
     }
 
@@ -299,7 +338,7 @@ private fun IncomingFileOfferCard(
     onAccept: (Set<String>) -> Unit,
     onReject: () -> Unit,
 ) {
-    var selectedFileIds by remember(offer.id) {
+    var selectedFileIds by rememberSaveable(offer.id, stateSaver = stringSetSaver) {
         mutableStateOf(offer.files.map { it.id }.toSet())
     }
     val deviceDetails = listOfNotNull(

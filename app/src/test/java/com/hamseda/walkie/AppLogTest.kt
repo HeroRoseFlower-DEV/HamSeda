@@ -3,6 +3,7 @@ package com.hamseda.walkie
 import com.hamseda.walkie.util.AppLog
 import org.junit.After
 import org.junit.Test
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
@@ -91,6 +92,29 @@ class AppLogTest {
         assertFalse(message.any { it.code < 0x20 || it.code == 0x7F })
         assertTrue(message.length <= 1024)
         assertTrue(message.endsWith("[truncated]"))
+    }
+
+    @Test
+    fun `diagnostic entry ids remain unique and ordered after ring buffer wraps`() {
+        AppLog.clear()
+        repeat(350) { index -> AppLog.log("test", "event-$index") }
+        val entries = AppLog.entries.value
+        val ids = entries.map { it.id }
+        assertEquals(300, entries.size)
+        assertEquals(300, ids.toSet().size)
+        assertTrue(ids.zipWithNext().all { (previous, next) -> previous < next })
+        assertEquals(299L, entries.last().id - entries.first().id)
+    }
+
+    @Test
+    fun `clearing diagnostics never reuses a previous entry id`() {
+        AppLog.clear()
+        AppLog.log("test", "before-clear")
+        val firstId = AppLog.entries.value.single().id
+        AppLog.clear()
+        AppLog.log("test", "after-clear")
+        val nextId = AppLog.entries.value.single().id
+        assertTrue(nextId > firstId)
     }
 
     @Test

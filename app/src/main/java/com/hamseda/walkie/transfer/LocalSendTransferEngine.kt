@@ -306,6 +306,28 @@ class LocalSendTransferEngine internal constructor(
         android.util.Log.w(TAG, "secure LocalSend startup failed", error)
     }
 
+    /**
+     * Starts a batch on the long-lived MessagingEngine scope rather than a screen scope.
+     * Rotation or navigation away from the Files page therefore cannot cancel an upload.
+     * Persistable SAF grants are released after the batch finishes or is cancelled.
+     */
+    fun sendFilesInBackground(uris: List<Uri>) {
+        scope.launch {
+            try {
+                sendFiles(uris)
+            } finally {
+                uris.forEach { uri ->
+                    runCatching {
+                        appContext.contentResolver.releasePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun sendFiles(uris: List<Uri>) {
         val session = manager
         val endpoint = peerEndpoint

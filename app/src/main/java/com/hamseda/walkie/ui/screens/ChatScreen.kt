@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -162,7 +164,9 @@ fun ChatScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
-    var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Popup visibility is transient; do not restore an open menu after recreation.
+    var menuMessageId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteMessageId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Only index messages that are actually referenced by a reply, plus the
     // currently selected composer target. Visible reply rows used to scan the
@@ -523,8 +527,7 @@ fun ChatScreen(
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.msg_action_delete_local), color = MaterialTheme.colorScheme.error) },
                                                 onClick = {
-                                                    vm.deleteMessageLocally(msg.id)
-                                                    if (replyToId == msg.id) replyToId = null
+                                                    pendingDeleteMessageId = msg.id
                                                     menuMessageId = null
                                                 },
                                             )
@@ -607,6 +610,28 @@ fun ChatScreen(
             )
         }
     }
+    pendingDeleteMessageId?.let { messageId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMessageId = null },
+            title = { Text(stringResource(R.string.msg_delete_local_title)) },
+            text = { Text(stringResource(R.string.msg_delete_local_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMessageLocally(messageId)
+                    if (replyToId == messageId) replyToId = null
+                    pendingDeleteMessageId = null
+                }) {
+                    Text(stringResource(R.string.msg_delete_local_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMessageId = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
 }
 
 
