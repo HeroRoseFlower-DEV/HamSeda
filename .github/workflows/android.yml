@@ -366,16 +366,22 @@ jobs:
             kill "$(cat "$RUNNER_TEMP/hamseda-api26-emulator.pid")" 2>/dev/null || true
           fi
 
-      - name: Verify APK native ABIs and compute SHA-256
+      - name: Verify APK native ABIs, signature and SHA-256
         id: apk
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
-          echo "APK: $APK"
+          APK_DIR="app/build/outputs/apk/debug"
+          APK="$APK_DIR/app-debug.apk"
           test -s "$APK"
+          echo "APK: $APK"
           ls -lh "$APK"
 
-                    python3 .github/scripts/verify-native-apk.py \
+          # Verify the generated debug APK is a valid, signed installable package.
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+
+          python3 .github/scripts/verify-native-apk.py \
             --apk "$APK" \
             --baseline docs/NATIVE_BUILD_BASELINE.json \
             --cmake 4.5.1 \
@@ -383,18 +389,22 @@ jobs:
             --report "$RUNNER_TEMP/native-apk-report.json"
 
           SHA=$(sha256sum "$APK" | cut -d' ' -f1)
-          echo "SHA-256: $SHA"
-          echo "$SHA  $(basename "$APK")" > "$APK.sha256"
-          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          ARTIFACT_DIR="$RUNNER_TEMP/hamseda-debug-artifact"
+          mkdir -p "$ARTIFACT_DIR"
+          cp "$APK" "$ARTIFACT_DIR/HamSeda-debug.apk"
+          echo "$SHA  HamSeda-debug.apk" > "$ARTIFACT_DIR/HamSeda-debug.apk.sha256"
+          cp "$RUNNER_TEMP/native-apk-report.json" "$ARTIFACT_DIR/native-apk-report.json"
+          (
+            cd "$ARTIFACT_DIR"
+            sha256sum --check HamSeda-debug.apk.sha256
+          )
+          echo "apk_path=$ARTIFACT_DIR/HamSeda-debug.apk" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: HamSeda-debug-apk
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/debug/*.apk.sha256
-            ${{ runner.temp }}/native-apk-report.json
+          path: ${{ runner.temp }}/hamseda-debug-artifact/*
           retention-days: 30
           if-no-files-found: error
