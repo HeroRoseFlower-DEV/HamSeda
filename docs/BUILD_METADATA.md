@@ -35,12 +35,13 @@ checks each value against the build files and workflows.
 | Kitware CMake 4.5.1 archive | SHA-256 `83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d` |
 | Google Fonts v16 binaries | SHA-256 pinned individually in `app/build.gradle.kts` |
 | Gradle dependencies and plugin artifacts | SHA-256 checked by `gradle/verification-metadata.xml` |
-| Resolved project dependency versions | Locked in root and app `gradle.lockfile` files |
+| Resolved application dependency versions | Locked in `app/gradle.lockfile` |
 | GitHub Actions | Each external action pinned to a full 40-character commit SHA |
 
 Exact direct dependency and plugin coordinates live in
 `gradle/libs.versions.toml`. Transitive project dependency versions are
-captured in the committed lockfiles. The verification metadata protects
+captured in the committed app lockfile; the root project has no application
+dependency configurations requiring a separate lockfile. The verification metadata protects
 downloaded artifact bytes (including plugin artifacts and repository metadata);
 the lockfiles protect the resolved project module versions. Neither replaces
 the other.
