@@ -15,10 +15,14 @@ bootstrap command therefore also runs unit-test, lint, debug/release build,
 and `:app:assembleAndroidTest` tasks so those configurations are locked
 through their normal consumers. The resulting lock state is committed as:
 
-- `gradle.lockfile` — root project configurations.
-- `app/gradle.lockfile` — Android application configurations.
+- `app/gradle.lockfile` — Android application dependency configurations.
+  
+The root project has no project dependency configurations, so Gradle does not
+generate a separate root `gradle.lockfile`. Plugin artifact bytes remain
+covered by `gradle/verification-metadata.xml`.
 
-Strict lock mode is enabled for normal builds. If a configuration has no
+Once the generated app lockfile is committed, strict lock mode is enabled for
+normal builds. If a configuration has no
 recorded lock state, or its resolved module versions change, dependency
 resolution fails. Plugin versions declared through the Gradle plugins DSL
 are explicitly versioned in `gradle/libs.versions.toml`; their downloaded
