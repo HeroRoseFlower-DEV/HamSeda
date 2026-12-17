@@ -19,6 +19,7 @@ plugins {
 allprojects {
     dependencyLocking {
         lockAllConfigurations()
+        lockMode.set(org.gradle.api.artifacts.dsl.LockMode.STRICT)
     }
 
     // Each project resolves its own configurations in its own task context.
