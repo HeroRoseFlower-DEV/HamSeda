@@ -160,7 +160,28 @@ fun ChatScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
     var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
-    val replyMessage = messages.firstOrNull { it.id == replyToId }
+
+    // Only index messages that are actually referenced by a reply, plus the
+    // currently selected composer target. Visible reply rows used to scan the
+    // entire conversation separately (O(history size) per visible row).
+    val replyMessagesById = remember(messages, replyToId) {
+        val referencedIds = HashSet<String>()
+        messages.forEach { message ->
+            message.replyToMessageId?.let(referencedIds::add)
+        }
+        replyToId?.let(referencedIds::add)
+
+        if (referencedIds.isEmpty()) {
+            emptyMap<String, MessagingEngine.MessageView>()
+        } else {
+            val indexed = HashMap<String, MessagingEngine.MessageView>(referencedIds.size)
+            messages.forEach { message ->
+                if (message.id in referencedIds) indexed[message.id] = message
+            }
+            indexed
+        }
+    }
+    val replyMessage = replyToId?.let(replyMessagesById::get)
     val visibleMessages = remember(messages, searchQuery) {
         if (searchQuery.isBlank()) messages
         else messages.filter {
@@ -379,7 +400,7 @@ fun ChatScreen(
                                         )
                                     }
                                     msg.replyToMessageId?.let { replyId ->
-                                        val quoted = messages.firstOrNull { it.id == replyId }
+                                        val quoted = replyMessagesById[replyId]
                                         Surface(
                                             color = if (dark) TelegramColors.DatePillBgDark else Color(0xFFEAF1F2),
                                             shape = RoundedCornerShape(10.dp),
@@ -787,53 +808,88 @@ internal fun withDateDividers(
     locale: Locale,
 ): List<ChatItem> {
     // messages arrive oldest-first; reverse for the reversed LazyColumn.
-    val reversed = messages.reversed()
+    val reversed = messages.asReversed()
     val out = ArrayList<ChatItem>(reversed.size + 4)
-    // Grouping is computed in chronological order (oldest-first).
     val chrono = messages
+
+    // Resolve each calendar day once. The previous implementation called
+    // Calendar.getInstance() repeatedly for the same adjacent timestamps
+    // while determining both grouping and divider placement.
+    val dayCalendar = Calendar.getInstance()
+    val dayKeys = IntArray(chrono.size) { index ->
+        dayCalendar.timeInMillis = chrono[index].timestamp
+        dayCalendar.get(Calendar.YEAR) * 1_000 + dayCalendar.get(Calendar.DAY_OF_YEAR)
+    }
+    val todayCalendar = Calendar.getInstance()
+    val todayKey = todayCalendar.get(Calendar.YEAR) * 1_000 +
+        todayCalendar.get(Calendar.DAY_OF_YEAR)
+    val yesterdayCalendar = (todayCalendar.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_YEAR, -1)
+    }
+    val yesterdayKey = yesterdayCalendar.get(Calendar.YEAR) * 1_000 +
+        yesterdayCalendar.get(Calendar.DAY_OF_YEAR)
+
+    // Grouping is computed in chronological order (oldest-first) using the
+    // precomputed day keys, so each adjacent comparison is allocation-free.
     val firstInRun = BooleanArray(chrono.size)
     val lastInRun = BooleanArray(chrono.size)
     for (i in chrono.indices) {
-        val m = chrono[i]
-        val prev = chrono.getOrNull(i - 1)
-        val next = chrono.getOrNull(i + 1)
-        val sameDayPrev = prev != null && dayKey(prev.timestamp) == dayKey(m.timestamp)
-        val sameDayNext = next != null && dayKey(next.timestamp) == dayKey(m.timestamp)
-        firstInRun[i] = prev == null || prev.isFromMe != m.isFromMe || !sameDayPrev
-        lastInRun[i] = next == null || next.isFromMe != m.isFromMe || !sameDayNext
+        val message = chrono[i]
+        val previous = i > 0
+        val next = i < chrono.lastIndex
+        val sameDayAsPrevious = previous && dayKeys[i - 1] == dayKeys[i]
+        val sameDayAsNext = next && dayKeys[i + 1] == dayKeys[i]
+        firstInRun[i] = !previous ||
+            chrono[i - 1].isFromMe != message.isFromMe || !sameDayAsPrevious
+        lastInRun[i] = !next ||
+            chrono[i + 1].isFromMe != message.isFromMe || !sameDayAsNext
     }
+
     // Map chronological index -> reversed position.
     // The list is newest-first for the reversed LazyColumn (index 0 renders
     // at the bottom). A day's divider is appended AFTER its messages in
     // this order, so visually it renders ABOVE (before) them.
-    for ((revIdx, m) in reversed.withIndex()) {
+    for ((revIdx, message) in reversed.withIndex()) {
         val chronoIdx = chrono.size - 1 - revIdx
-        val day = dayKey(m.timestamp)
-        out.add(ChatItem.Msg(m, firstInRun[chronoIdx], lastInRun[chronoIdx]))
-        val next = reversed.getOrNull(revIdx + 1)
-        if (next == null || dayKey(next.timestamp) != day) {
-            out.add(ChatItem.Divider(day, dayLabel(m.timestamp, todayLabel, yesterdayLabel, locale)))
+        val day = dayKeys[chronoIdx]
+        out.add(ChatItem.Msg(message, firstInRun[chronoIdx], lastInRun[chronoIdx]))
+
+        // The next item in reversed order is the preceding chronological day.
+        val nextDay = if (chronoIdx > 0) dayKeys[chronoIdx - 1] else null
+        if (nextDay == null || nextDay != day) {
+            out.add(
+                ChatItem.Divider(
+                    day.toString(),
+                    dayLabel(
+                        timestamp = message.timestamp,
+                        dayKey = day,
+                        todayKey = todayKey,
+                        yesterdayKey = yesterdayKey,
+                        todayLabel = todayLabel,
+                        yesterdayLabel = yesterdayLabel,
+                        locale = locale,
+                    ),
+                ),
+            )
         }
     }
     return out
 }
 
-private fun dayKey(ts: Long): String {
-    val c = Calendar.getInstance().apply { timeInMillis = ts }
-    return "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
-}
-
-private fun dayLabel(ts: Long, todayLabel: String, yesterdayLabel: String, locale: Locale): String {
-    val now = Calendar.getInstance()
-    val then = Calendar.getInstance().apply { timeInMillis = ts }
-    val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
-        now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
-    if (sameDay) return todayLabel
-    val y = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    val yesterday = y.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
-        y.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
-    if (yesterday) return yesterdayLabel
-    return SimpleDateFormat("d MMMM", locale).format(Date(ts)).toLocalizedDigits(locale)
+private fun dayLabel(
+    timestamp: Long,
+    dayKey: Int,
+    todayKey: Int,
+    yesterdayKey: Int,
+    todayLabel: String,
+    yesterdayLabel: String,
+    locale: Locale,
+): String {
+    if (dayKey == todayKey) return todayLabel
+    if (dayKey == yesterdayKey) return yesterdayLabel
+    return SimpleDateFormat("d MMMM", locale)
+        .format(Date(timestamp))
+        .toLocalizedDigits(locale)
 }
 
 /** Date pill: 14sp white text on a dark translucent pill (Telegram service). */
