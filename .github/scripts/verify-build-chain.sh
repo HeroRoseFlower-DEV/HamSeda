@@ -11,7 +11,6 @@ fail() {
 
 for required in \
   gradle/verification-metadata.xml \
-  gradle.lockfile \
   app/gradle.lockfile \
   gradle/wrapper/gradle-wrapper.properties \
   gradle/wrapper/gradle-wrapper.jar; do
@@ -73,7 +72,9 @@ for key, value in catalog.get("versions", {}).items():
     ):
         fail(f"Dynamic dependency/plugin version is not allowed: {key}={version}")
 
-for lock_path in (Path("gradle.lockfile"), Path("app/gradle.lockfile")):
+# The root build has no project dependency configurations; Gradle correctly
+# emits only the app lockfile. Plugin artifacts are covered by verification metadata.
+for lock_path in (Path("app/gradle.lockfile"),):
     content = lock_path.read_text(encoding="utf-8")
     if not content.strip():
         fail(f"Gradle lockfile is empty: {lock_path}")
@@ -82,7 +83,7 @@ for lock_path in (Path("gradle.lockfile"), Path("app/gradle.lockfile")):
 
 print(
     f"Gradle dependency controls valid: {sha256_count} SHA-256 entries; "
-    "root/app lockfiles present; catalog versions are fixed."
+    "app lockfile present; catalog versions are fixed."
 )
 PY
 
