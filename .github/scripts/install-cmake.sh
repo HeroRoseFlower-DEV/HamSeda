@@ -10,6 +10,7 @@ readonly CMAKE_ARCHIVE="$RUNNER_TEMP/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
 readonly CMAKE_HOME="$RUNNER_TEMP/cmake-${CMAKE_VERSION}-linux-x86_64"
 readonly CMAKE_URL="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
 readonly SDK_NINJA="$ANDROID_HOME/cmake/3.31.6/bin/ninja"
+readonly EXPECTED_NINJA_VERSION="1.12.1"
 
 echo "Downloading official Kitware CMake ${CMAKE_VERSION}."
 curl --fail --location --retry 3 --retry-all-errors "$CMAKE_URL" --output "$CMAKE_ARCHIVE"
@@ -20,7 +21,12 @@ test -x "$CMAKE_HOME/bin/cmake"
 test -x "$SDK_NINJA"
 "$CMAKE_HOME/bin/cmake" --version
 echo "Ninja supplied by the pinned Android SDK CMake package:"
-"$SDK_NINJA" --version
+NINJA_VERSION="$("$SDK_NINJA" --version)"
+echo "$NINJA_VERSION"
+if [[ "$NINJA_VERSION" != "$EXPECTED_NINJA_VERSION" ]]; then
+  echo "::error::Unexpected Ninja version: expected $EXPECTED_NINJA_VERSION, got $NINJA_VERSION."
+  exit 1
+fi
 
 # AGP's cmake.dir property selects the custom Kitware installation. Ninja is
 # kept on PATH from the SDK package; CMake itself is not sourced from that package.

@@ -6,10 +6,61 @@
 //   JDK 17 (Eclipse Temurin), compileSdk 37.1, targetSdk 37, minSdk 26.
 //   Compose BOM 2026.12.00; AndroidX Core 1.20.0; Lifecycle 2.11.1.
 //   NDK 30.0.16248370 and CMake 4.5.1.
-// Exact versions are maintained in gradle/libs.versions.toml and
-// synchronized build metadata is recorded in docs/BUILD_METADATA.md.
+// Exact plugin/library versions are maintained in gradle/libs.versions.toml.
+// Resolved app dependencies are recorded in the committed app lockfile;
+// downloaded artifacts and plugin artifacts are checked by verification-metadata.xml.
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.ksp) apply false
+}
+
+// Lock every resolvable configuration in the root project and all subprojects.
+allprojects {
+    dependencyLocking {
+        lockAllConfigurations()
+        lockMode.set(org.gradle.api.artifacts.dsl.LockMode.STRICT)
+    }
+
+    // Each project resolves its own configurations in its own task context.
+    // Gradle 9 rejects resolving another project's configuration from a
+    // root-project task because that bypasses the target project's exclusive lock.
+    tasks.register("resolveAndLockProjectDependencies") {
+        group = "verification"
+        description = "Resolve all resolvable dependency configurations for this project."
+        notCompatibleWithConfigurationCache(
+            "The task enumerates this project's configurations during execution."
+        )
+        doLast {
+            val targetProject = project
+            targetProject.configurations
+                .filter {
+                    it.isCanBeResolved &&
+                        // Test and Lint configurations can require AGP variant-aware artifact
+                        // selection; the real test/lint tasks must resolve them.
+                        !it.name.contains("Test") &&
+                        !it.name.contains("Lint")
+                }
+                .sortedBy { it.name }
+                .forEach { configuration ->
+                    targetProject.logger.lifecycle(
+                        "Resolving ${targetProject.path}:${configuration.name}"
+                    )
+                    configuration.resolve()
+                }
+        }
+    }
+}
+
+// Aggregate the project-local resolution tasks without resolving another
+// project's configurations from the root task itself.
+tasks.register("resolveAndLockAll") {
+    group = "verification"
+    description = "Resolve safe project configurations directly; real build tasks resolve test and lint classpaths."
+    dependsOn(
+        allprojects.map { targetProject ->
+            val projectPath = targetProject.path.takeIf { it != ":" }.orEmpty()
+            "$projectPath:resolveAndLockProjectDependencies"
+        }
+    )
 }

@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Least privilege: the debug build only reads the repository.
+# Keep workflow token permissions read-only by default.
 permissions:
   contents: read
 
@@ -103,6 +103,9 @@ jobs:
           set -e
           echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check --strict
           ./gradlew --version
+
+      - name: Verify build and release supply chain
+        run: bash .github/scripts/verify-build-chain.sh
 
       - name: Verify source-backed documentation contracts
         run: bash .github/scripts/verify-consistency.sh

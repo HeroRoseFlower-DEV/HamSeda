@@ -215,9 +215,31 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ## 6. Build toolchain (REVIEWED 2026-12-17)
 
-- Android Gradle Plugin 9.5.3 (AGP's built-in Kotlin support; `org.jetbrains.kotlin.android` is not applied separately), Kotlin 2.5.0 with the matching Compose compiler plugin, Gradle Wrapper 9.9.4, and JDK 17.
-- Compose BOM 2026.12.00, AndroidX Core 1.20.0, Lifecycle 2.11.1, Activity Compose 1.13.0, DataStore 1.3.0, Room 2.8.5, and Kotlin Coroutines 1.11.0.
-- compileSdk 37.1, targetSdk 37, minSdk 26 (Android 8.0), and NDK 30.0.16248370.
-- CMake 4.5.1 from the official Kitware Linux x86_64 archive (SHA-256 pinned); the Android SDK CMake 3.31.6 package supplies Ninja on PATH.
-- The Gradle wrapper JAR and distribution ZIP are SHA-256 checked; GitHub Actions are pinned to full commit SHAs. The Gradle setup action is v6.5.0.
-- Exact dependency declarations: `gradle/libs.versions.toml`. Synchronized build metadata: `docs/BUILD_METADATA.md`.
+The complete, single-source version matrix and integrity pins are maintained
+in [docs/BUILD_METADATA.md](BUILD_METADATA.md). CI checks that document against
+the actual Gradle catalog, wrapper properties, Android build configuration,
+and workflow package declarations.
+
+- Android Gradle Plugin 9.5.3, Gradle Wrapper 9.9.4, Kotlin 2.5.0, and JDK 17.
+  AGP's built-in Kotlin support is used; `org.jetbrains.kotlin.android` is
+  not applied separately.
+- Compose BOM 2026.12.00 and explicitly versioned AndroidX / Kotlin libraries
+  are declared in `gradle/libs.versions.toml`; resolved transitive project
+  modules are kept in `app/gradle.lockfile`; the root project has no app
+dependency configurations that require a separate lockfile.
+- Gradle dependency verification uses SHA-256 checksums in
+  `gradle/verification-metadata.xml`. It covers downloaded artifacts,
+  repository metadata, and Gradle plugin artifacts.
+- compileSdk 37.1, targetSdk 37, minSdk 26, Android Build Tools 37.0.0,
+  Android NDK 30.0.16248370, and Kitware CMake 4.5.1. The SDK CMake 3.31.6
+  package provides Ninja; the exact Ninja and archive hashes are recorded in
+  the build metadata and native build guide.
+- The Gradle wrapper JAR and distribution ZIP are SHA-256 checked. All
+  third-party GitHub Actions are pinned to full commit SHAs.
+- Build and release responsibilities, permissions, signing flow, lock
+  regeneration, and dependency-verification updates are documented in
+  `docs/BUILD_SECURITY.md`.
+
+Avoid copying individual version numbers into other decision records. Update
+the source-of-truth metadata and its CI consistency checks together whenever
+the toolchain changes.
