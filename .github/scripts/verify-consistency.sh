@@ -73,6 +73,8 @@ check_table_row_value docs/BUILD_METADATA.md 'پروتکل ارتباطی سیم
 check_table_row_value docs/BUILD_METADATA.md 'نرخ هدف Opus (`DEFAULT_BITRATE_BPS`)' "$BITRATE_DOC"
 check_table_row_value docs/BUILD_METADATA.md "Android Gradle Plugin" "$AGP_VERSION_DOC"
 check_table_row_value docs/BUILD_METADATA.md "Gradle Wrapper" "$GRADLE_VERSION_DOC"
+check_table_row_value docs/BUILD_METADATA.md "Android NDK" "$NDK_VERSION_DOC"
+check_table_row_value docs/BUILD_METADATA.md "CMake" "$CMAKE_VERSION_DOC"
 
 check_table_row_value SECURITY.md '`SessionCrypto.INFO`' "$KEY_INFO_DOC"
 check_table_row_value SECURITY.md '`SessionCrypto.SAS_INFO`' "$SAS_INFO_DOC"
@@ -80,4 +82,4 @@ check_table_row_value SECURITY.md '`SessionCrypto.COMMIT_INFO`' "$COMMIT_INFO_DO
 check_table_row_value SECURITY.md '`SessionCrypto.TRANSCRIPT_INFO`' "$TRANSCRIPT_INFO_DOC"
 check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTITY_PROOF_INFO_DOC"
 
-echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION."
+echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION, NDK=$NDK_VERSION, CMake=$CMAKE_VERSION."
