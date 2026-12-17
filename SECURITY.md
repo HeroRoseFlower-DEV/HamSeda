@@ -167,7 +167,7 @@ separator is intentionally changed.
 - Opus packets are bounded to the local encoder's maximum at both the authenticated session-validation and decoder boundaries.
 - The SAS screen blocks screenshots/recent-task snapshots while visible and disables confirmation until a code has actually been generated. BLUETOOTH_ADVERTISE is not requested at startup; it is requested only for the explicit Bluetooth-listen role. Outbound queue payloads, decrypted session buffers, jitter-queue entries, decoded playback scratch, AES-GCM nonce/ciphertext scratch buffers, and ECDH/HKDF temporary material are cleared on their applicable consume/drop/teardown paths.
 - Diagnostic text is capped before normalization and address-redaction regexes run.
-- The checked-in Gradle Wrapper JAR is SHA-256 checked in CI against the pinned Gradle 9.8.1 checksum (`3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98`). The wrapper distribution is pinned to Gradle 9.8.1 and its ZIP checksum is recorded in `gradle/wrapper/gradle-wrapper.properties` (`dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f`). CI verifies the JAR checksum and validates the pinned distribution before building. Dependabot monitors Gradle and GitHub Actions updates.
+- The checked-in Gradle Wrapper JAR is SHA-256 checked in CI against the upstream Gradle 9.9.4 wrapper binary (`621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`). The Gradle 9.9.4 distribution ZIP is SHA-256 pinned in `gradle/wrapper/gradle-wrapper.properties` (`b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b`). CI verifies both before building. Dependabot monitors Gradle and GitHub Actions updates.
 
 ## Trust-on-first-use (TOFU) identity pinning
 

@@ -1,7 +1,7 @@
 # HamSeda Technology Decisions
 
 Decision record for the connectivity, audio, and platform APIs HamSeda uses.
-Last reviewed: 2026-12-09. Each section states what the code actually does
+Last reviewed: 2026-12-17. Each section states what the code actually does
 — not what the phone hardware might support — with official sources and the
 reason the alternative was not chosen.
 
@@ -213,8 +213,10 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 ---
 
-## 6. Build toolchain (ADOPTED 2026-10-15)
+## 6. Build toolchain (REVIEWED 2026-12-17)
 
-- Android Gradle Plugin 9.5.2 (built-in Kotlin; `org.jetbrains.kotlin.android` removed), Kotlin 2.4.21, Gradle Wrapper 9.9.2, JDK 17, Compose BOM 2026.11.01, compileSdk 37.1, targetSdk 37, minSdk 26, NDK 30.0.16248370 and CMake 3.31.6.
-  The wrapper distribution, wrapper JAR, and GitHub Actions dependencies are pinned and verified by the current CI workflow.
-- Full version matrix with sources: README "Build matrix".
+- Android Gradle Plugin 9.5.3 (AGP's built-in Kotlin support; `org.jetbrains.kotlin.android` is not applied separately), Kotlin 2.5.0 with the matching Compose compiler plugin, Gradle Wrapper 9.9.4, and JDK 17.
+- Compose BOM 2026.12.00, AndroidX Core 1.20.0, Lifecycle 2.11.1, Activity Compose 1.13.0, DataStore 1.3.0, Room 2.8.5, and Kotlin Coroutines 1.11.0.
+- compileSdk 37.1, targetSdk 37, minSdk 26 (Android 8.0), NDK 30.0.16248370, and CMake 3.31.6.
+- The Gradle wrapper JAR and distribution ZIP are SHA-256 checked; GitHub Actions are pinned to full commit SHAs. The Gradle setup action is v6.5.0.
+- Exact dependency declarations: `gradle/libs.versions.toml`. Synchronized build metadata: `docs/BUILD_METADATA.md`.
