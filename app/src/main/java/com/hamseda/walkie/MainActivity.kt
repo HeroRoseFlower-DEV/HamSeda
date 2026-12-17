@@ -10,6 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,6 +25,8 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -321,6 +326,24 @@ private fun HamSedaRoot(
         }
     }
 
+    // Animate only the incoming page. Unlike AnimatedContent/Crossfade this
+    // does not keep the previous screen composed during the transition, so
+    // screen-owned work (notably PTT and discovery) is disposed immediately.
+    // The animation is a single graphics-layer translation: no extra bitmap,
+    // cross-screen composition, or per-frame recomposition is required.
+    val enterProgress = remember { Animatable(1f) }
+    val enterOffsetPx = with(LocalDensity.current) { 12.dp.toPx() }
+    LaunchedEffect(screen) {
+        enterProgress.snapTo(0f)
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 160,
+                easing = FastOutSlowInEasing,
+            ),
+        )
+    }
+
     Scaffold(
         bottomBar = {
             if (screen == Screen.HOME || screen == Screen.MESSAGES || screen == Screen.FILES) {
@@ -349,7 +372,10 @@ private fun HamSedaRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(appliedPadding)
-                .consumeWindowInsets(appliedPadding),
+                .consumeWindowInsets(appliedPadding)
+                .graphicsLayer {
+                    translationY = enterOffsetPx * (1f - enterProgress.value)
+                },
         ) {
             when (screen) {
                 Screen.LOADING -> Box(

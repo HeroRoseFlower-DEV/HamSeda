@@ -14,10 +14,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
@@ -165,92 +165,110 @@ fun FileTransferScreen(
             HamSedaTopBar(title = stringResource(R.string.file_transfer_title))
         },
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = responsiveContentPadding())
-                .verticalScroll(rememberScrollState()),
+                .padding(horizontal = responsiveContentPadding()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Spacer(Modifier.height(4.dp))
-            TransferStatusCard(state)
+            item { Spacer(Modifier.height(4.dp)) }
+            item { TransferStatusCard(state) }
+
             if (Build.VERSION.SDK_INT >= 33 && !notificationsGranted) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
-                        Text(
-                            text = stringResource(R.string.file_transfer_notifications_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(stringResource(R.string.file_transfer_enable_notifications))
+                            Text(
+                                text = stringResource(R.string.file_transfer_notifications_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.file_transfer_enable_notifications))
+                            }
                         }
                     }
                 }
             }
+
             pendingOffer?.let { offer ->
-                IncomingFileOfferCard(
-                    offer = offer,
-                    onAccept = { selectedFileIds ->
-                        acceptIncomingOffer(offer.id, selectedFileIds)
-                    },
-                    onReject = {
-                        if (!engine.rejectIncomingOffer(offer.id)) {
-                            android.widget.Toast.makeText(
-                                context,
-                                expiredOfferMessage,
-                                android.widget.Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    },
+                item(key = "incoming-offer-" + offer.id) {
+                    IncomingFileOfferCard(
+                        offer = offer,
+                        onAccept = { selectedFileIds ->
+                            acceptIncomingOffer(offer.id, selectedFileIds)
+                        },
+                        onReject = {
+                            if (!engine.rejectIncomingOffer(offer.id)) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    expiredOfferMessage,
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        },
+                    )
+                }
+            }
+
+            item {
+                Button(
+                    onClick = { picker.launch(arrayOf("*/*")) },
+                    enabled = state.canSend,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.UploadFile, contentDescription = null)
+                    Text(
+                        text = stringResource(R.string.file_transfer_choose),
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            item {
+                Text(
+                    text = stringResource(R.string.file_transfer_receive_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Button(
-                onClick = { picker.launch(arrayOf("*/*")) },
-                enabled = state.canSend,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Filled.UploadFile, contentDescription = null)
-                Text(
-                    text = stringResource(R.string.file_transfer_choose),
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
-            Text(
-                text = stringResource(R.string.file_transfer_receive_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text(
-                    text = stringResource(R.string.file_transfer_history),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = stringResource(R.string.file_transfer_history),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
             }
             if (records.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.file_transfer_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 18.dp),
-                )
+                item {
+                    Text(
+                        text = stringResource(R.string.file_transfer_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 18.dp),
+                    )
+                }
             } else {
-                records.forEach { record ->
+                items(
+                    items = records,
+                    key = { record -> record.id },
+                    contentType = { "transfer-record" },
+                ) { record ->
                     TransferRecordCard(
                         record = record,
                         onOpen = {
@@ -270,7 +288,7 @@ fun FileTransferScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
