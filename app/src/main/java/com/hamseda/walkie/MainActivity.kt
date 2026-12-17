@@ -10,15 +10,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Mic
@@ -35,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +163,17 @@ class MainActivity : ComponentActivity() {
                 SettingsRepository.ThemeMode.SYSTEM ->
                     androidx.compose.foundation.isSystemInDarkTheme()
             }
+            // The Activity's edge-to-edge defaults follow the device theme.
+            // HamSeda also supports an app-only light/dark override, so keep
+            // status/navigation icon contrast synchronized with the rendered
+            // app surfaces rather than the system-wide theme.
+            val view = LocalView.current
+            SideEffect {
+                val insetsController = WindowCompat.getInsetsController(window, view)
+                insetsController.isAppearanceLightStatusBars = !darkTheme
+                insetsController.isAppearanceLightNavigationBars = !darkTheme
+            }
+
             HamSedaTheme(darkTheme = darkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -416,11 +435,18 @@ private fun MainBottomBar(
     dark: Boolean,
     onSelect: (Screen) -> Unit,
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 2.dp,
-    ) {
+    MainNavigationBarContainer {
+        NavigationBar(
+            modifier = Modifier.fillMaxWidth(),
+            // The parent owns and paints the complete system-navigation safe
+            // area. Disable NavigationBar's implicit inset handling here so
+            // the system inset is applied exactly once and stays predictable
+            // across Material 3 versions and gesture / three-button modes.
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 2.dp,
+        ) {
         NavigationBarItem(
             selected = screen == Screen.HOME,
             onClick = { onSelect(Screen.HOME) },
@@ -462,5 +488,30 @@ private fun MainBottomBar(
             },
             label = { Text(stringResource(R.string.tab_files)) },
         )
+        }
+    }
+}
+
+/**
+ * Owns the system navigation safe area for the app's bottom navigation.
+ *
+ * The background is deliberately outside windowInsetsPadding so it continues
+ * behind transparent Android navigation controls while the interactive
+ * NavigationBar content is measured above them. This is shared with the
+ * Compose UI test to verify inset placement independently of device mode.
+ */
+@Composable
+internal fun MainNavigationBarContainer(
+    modifier: Modifier = Modifier,
+    windowInsets: WindowInsets = WindowInsets.navigationBars,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .windowInsetsPadding(windowInsets),
+    ) {
+        content()
     }
 }
