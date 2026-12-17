@@ -225,7 +225,8 @@ and workflow package declarations.
   not applied separately.
 - Compose BOM 2026.12.00 and explicitly versioned AndroidX / Kotlin libraries
   are declared in `gradle/libs.versions.toml`; resolved transitive project
-  modules are kept in root and app `gradle.lockfile` files.
+  modules are kept in `app/gradle.lockfile`; the root project has no app
+dependency configurations that require a separate lockfile.
 - Gradle dependency verification uses SHA-256 checksums in
   `gradle/verification-metadata.xml`. It covers downloaded artifacts,
   repository metadata, and Gradle plugin artifacts.
