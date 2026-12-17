@@ -26,7 +26,7 @@ version change and its compatibility notes. Then regenerate both lock and
 verification state:
 
 \`\`\`bash
-./gradlew resolveAndLockAll --write-locks --write-verification-metadata sha256
+./gradlew resolveAndLockAll :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleAndroidTest :app:lintRelease :app:assembleRelease :app:bundleRelease --write-locks --write-verification-metadata sha256
 \`\`\`
 
 Review the complete lockfile and verification-metadata diffs before
