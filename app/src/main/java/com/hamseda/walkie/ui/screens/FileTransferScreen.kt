@@ -161,7 +161,7 @@ fun FileTransferScreen(
             android.util.Log.i("FileTransferScreen", "document picker returned ${selected.size} item(s)")
             AppLog.log("HamSedaFileTransfer", "document picker returned ${selected.size} item(s)")
             val retainedUris = mutableListOf<Uri>()
-            var permissionFailure: Exception? = null
+            var permissionFailure: Throwable? = null
             for (uri in selected) {
                 if (permissionFailure != null) break
                 runCatching {
