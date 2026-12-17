@@ -33,7 +33,13 @@ allprojects {
         doLast {
             val targetProject = project
             targetProject.configurations
-                .filter { it.isCanBeResolved }
+                .filter {
+                    it.isCanBeResolved &&
+                        // AndroidTestCompileClasspath is an AGP variant-aware
+                        // configuration; resolving its raw files bypasses the
+                        // artifact attributes selected by the real build task.
+                        !it.name.endsWith("AndroidTestCompileClasspath")
+                }
                 .sortedBy { it.name }
                 .forEach { configuration ->
                     targetProject.logger.lifecycle(
@@ -49,6 +55,6 @@ allprojects {
 // project's configurations from the root task itself.
 tasks.register("resolveAndLockAll") {
     group = "verification"
-    description = "Resolve every project's configurations to verify or write dependency locks."
+    description = "Resolve project configurations with safe direct variant selection; build tasks resolve AndroidTest classpaths."
     dependsOn(allprojects.map { "${it.path}:resolveAndLockProjectDependencies" })
 }
