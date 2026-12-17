@@ -7,27 +7,31 @@ enforced by the repository workflows. Version values are maintained in
 ## 1. Dependency locking
 
 The root Gradle build enables locking for every resolvable configuration in
-the root project and all subprojects. The \`resolveAndLockAll\` verification
-task visits every such configuration, including runtime, test, Android-test,
-KSP and plugin-created project configurations. The resulting lock state is
-committed as:
+the root project and all subprojects. The `resolveAndLockAll` task resolves
+directly resolvable configurations in each project's own task context. It
+intentionally excludes AGP's variant-aware Android Test and Lint Checks
+configurations: resolving their raw files bypasses artifact attributes
+selected by the real Android Test and Lint tasks. The bootstrap command
+therefore also runs unit-test, lint, debug/release build, and
+`:app:assembleAndroidTest` tasks so those configurations are locked
+through their normal consumers. The resulting lock state is committed as:
 
-- \`gradle.lockfile\` — root project configurations.
-- \`app/gradle.lockfile\` — Android application configurations.
+- `gradle.lockfile` — root project configurations.
+- `app/gradle.lockfile` — Android application configurations.
 
 Strict lock mode is enabled for normal builds. If a configuration has no
 recorded lock state, or its resolved module versions change, dependency
 resolution fails. Plugin versions declared through the Gradle plugins DSL
-are explicitly versioned in \`gradle/libs.versions.toml\`; their downloaded
+are explicitly versioned in `gradle/libs.versions.toml`; their downloaded
 artifacts are covered by dependency verification.
 
 To intentionally update dependencies, first review the requested direct
 version change and its compatibility notes. Then regenerate both lock and
 verification state:
 
-\`\`\`bash
+```bash
 ./gradlew resolveAndLockAll :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleAndroidTest :app:lintRelease :app:assembleRelease :app:bundleRelease --write-locks --write-verification-metadata sha256
-\`\`\`
+```
 
 Review the complete lockfile and verification-metadata diffs before
 committing. Do not regenerate these files automatically in ordinary CI,
@@ -35,10 +39,10 @@ and do not treat a newly generated checksum as proof of upstream identity.
 
 ## 2. Gradle dependency verification
 
-\`gradle/verification-metadata.xml\` enables SHA-256 verification globally.
+`gradle/verification-metadata.xml` enables SHA-256 verification globally.
 Gradle verifies downloaded dependency artifacts, repository metadata and
 plugin artifacts. The file is generated from every resolvable project
-configuration by the same \`resolveAndLockAll\` task.
+configuration by the same `resolveAndLockAll` task.
 
 The checksum file is committed and reviewed. If an artifact's bytes change
 without a corresponding reviewed metadata update, Gradle fails resolution
@@ -78,7 +82,7 @@ The release workflow follows a separate gated path:
    app versionName/versionCode and version-code progression are validated.
 4. Signing secrets are checked before the temporary keystore is created.
    The keystore is written under the runner temporary directory with
-   restrictive permissions and is removed by an \`always()\` cleanup step.
+   restrictive permissions and is removed by an `always()` cleanup step.
 5. Unit tests, release lint, source/documentation consistency checks, signed
    release APK assembly and AAB assembly run on the exact release source.
 6. The APK signature is verified with apksigner; the AAB must contain a
@@ -92,7 +96,7 @@ keystore is not committed to Git.
 
 ## 5. Remaining operational considerations
 
-- \`HAMSEDA_CERT_SHA256\` enables release-certificate fingerprint pinning.
+- `HAMSEDA_CERT_SHA256` enables release-certificate fingerprint pinning.
   At present the workflow warns and continues when this optional secret is
   absent. Configure this secret to make the expected release-certificate
   identity mandatory for publication; the current behavior is not equivalent
