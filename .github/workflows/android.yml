@@ -6,7 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Least privilege: the debug build only reads the repository.
+# Default token permissions are read-only. The temporary Phase 3 bootstrap
+# job grants narrowly scoped write permissions only while committing generated
+# dependency metadata to its dedicated PR branch.
 permissions:
   contents: read
 
@@ -120,7 +122,6 @@ jobs:
           name: HamSeda-dependency-metadata-bootstrap
           path: |
             gradle/verification-metadata.xml
-            gradle.lockfile
             app/gradle.lockfile
           retention-days: 1
           if-no-files-found: error
