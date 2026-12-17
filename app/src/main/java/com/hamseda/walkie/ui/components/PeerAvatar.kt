@@ -1,6 +1,8 @@
 package com.hamseda.walkie.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -40,36 +42,67 @@ fun PeerAvatar(
     modifier: Modifier = Modifier,
     photoRevision: Long = 0L,
 ) {
-    var bitmap by remember(photoPath, photoRevision) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(photoPath, photoRevision) { mutableStateOf<Bitmap?>(null) }
+
     LaunchedEffect(photoPath, photoRevision) {
-        // Clear BEFORE the async decode (round-7 L14): until the new
-        // result lands, the previous bitmap would otherwise keep
-        // rendering — including for a peer/path with no photo at all.
+        // Clear immediately so a previous peer's photo is never shown while
+        // the next file is being resolved or decoded.
         bitmap = null
         bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                val f = photoPath?.let { File(it) } ?: return@runCatching null
-                if (!f.exists() || f.length() == 0L) return@runCatching null
-                // Downsample: an avatar never needs more than ~2x its dp size.
+            val file = photoPath?.let(::File) ?: return@withContext null
+            if (!file.isFile || !file.canRead() || file.length() == 0L) {
+                return@withContext null
+            }
+
+            // Metadata in the key invalidates the cache when a profile photo
+            // is replaced in-place, even if its path and revision are stable.
+            val cacheKey = buildString {
+                append(file.absolutePath)
+                append('#')
+                append(photoRevision)
+                append('#')
+                append(file.lastModified())
+                append('#')
+                append(file.length())
+            }
+            PeerAvatarBitmapCache.get(cacheKey)?.let { return@withContext it }
+
+            try {
+                // A fixed 256px ceiling keeps avatar decode cost bounded on
+                // high-resolution source photos and is ample for UI scaling.
                 val targetPx = 256
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@withContext null
+                }
+
                 var sample = 1
-                while (bounds.outWidth / sample > targetPx || bounds.outHeight / sample > targetPx) {
+                while (
+                    bounds.outWidth / sample > targetPx ||
+                    bounds.outHeight / sample > targetPx
+                ) {
                     sample *= 2
                 }
-                BitmapFactory.decodeFile(
-                    f.absolutePath,
+
+                val decoded = BitmapFactory.decodeFile(
+                    file.absolutePath,
                     BitmapFactory.Options().apply { inSampleSize = sample },
-                )
-            }.getOrNull()
+                ) ?: return@withContext null
+
+                PeerAvatarBitmapCache.put(cacheKey, decoded)
+                decoded
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
     val bmp = bitmap
-    if (bmp != null) {
+    val imageBitmap = remember(bmp) { bmp?.asImageBitmap() }
+    if (imageBitmap != null) {
         Image(
-            bitmap = bmp.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = null,
             modifier = modifier
                 .size(size)
@@ -92,6 +125,28 @@ fun PeerAvatar(
                 fontSize = (size.value * 0.42).sp,
             )
         }
+    }
+}
+
+/**
+ * Small process-wide avatar cache. Its budget is capped at 4 MiB and scales
+ * down on low-heap devices, preventing repeated disk decoding while keeping
+ * this optimization from competing aggressively with the chat message list.
+ */
+private object PeerAvatarBitmapCache {
+    private val maxSizeKb = (Runtime.getRuntime().maxMemory() / 1024L / 32L)
+        .coerceIn(1024L, 4L * 1024L)
+        .toInt()
+
+    private val cache = object : LruCache<String, Bitmap>(maxSizeKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
     }
 }
 
