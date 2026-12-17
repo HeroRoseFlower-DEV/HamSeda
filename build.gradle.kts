@@ -55,7 +55,7 @@ allprojects {
 // project's configurations from the root task itself.
 tasks.register("resolveAndLockAll") {
     group = "verification"
-    description = "Resolve project configurations with safe direct variant selection; build tasks resolve AndroidTest classpaths."
+    description = "Resolve safe project configurations directly; real build tasks resolve test and lint classpaths."
     dependsOn(
         allprojects.map { targetProject ->
             val projectPath = targetProject.path.takeIf { it != ":" }.orEmpty()
