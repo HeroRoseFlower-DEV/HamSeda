@@ -107,7 +107,7 @@ jobs:
       # Temporary one-time bootstrap: the generated files are downloaded
       # from this run, reviewed, and committed. Normal CI must never write them.
       - name: Bootstrap Gradle lock and verification metadata
-        run: ./gradlew resolveAndLockAll --write-locks --write-verification-metadata sha256 --stacktrace
+        run: ./gradlew resolveAndLockAll :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleAndroidTest :app:lintRelease :app:assembleRelease :app:bundleRelease --write-locks --write-verification-metadata sha256 --stacktrace
 
       - name: Upload generated dependency security metadata
         if: success()
