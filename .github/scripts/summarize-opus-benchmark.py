@@ -23,15 +23,18 @@ def fail(message: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--log", required=True, type=Path)
+    parser.add_argument("--log-dir", required=True, type=Path)
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
-    if not args.log.is_file():
-        fail(f"Emulator log does not exist: {args.log}")
+    if not args.log_dir.is_dir():
+        fail(f"Instrumentation log directory does not exist: {args.log_dir}")
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
     rows = {}
-    for line in args.log.read_text(encoding="utf-8", errors="replace").splitlines():
+    log_files = sorted(args.log_dir.rglob("logcat-*benchmarksEncoderComplexitiesFourThroughTenOnThisDevice*.txt"))
+    if len(log_files) != 1:
+        fail(f"Expected one Opus benchmark instrumentation log, found {len(log_files)}: {log_files}")
+    for line in log_files[0].read_text(encoding="utf-8", errors="replace").splitlines():
         match = PATTERN.search(line)
         if not match:
             continue
@@ -73,6 +76,7 @@ def main() -> None:
 
     lines = [
         "### Native Opus encoder benchmark",
+        f"- Source log: `{log_files[0].name}`.",
         f"- Runtime: Android API {report['api']}, x86_64 emulator; libopus 1.6.1.",
         "- Method: 120 deterministic speech-like 48 kHz mono frames at each complexity (4–10).",
         "- CPU time is the primary real-time metric; wall P95 can include emulator scheduling pauses.",
