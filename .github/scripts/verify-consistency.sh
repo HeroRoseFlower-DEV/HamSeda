@@ -70,18 +70,18 @@ printf -v AGP_VERSION_DOC '\x60%s\x60' "$AGP_VERSION"
 printf -v GRADLE_VERSION_DOC '\x60%s\x60' "$GRADLE_VERSION"
 printf -v NDK_VERSION_DOC '\x60%s\x60' "$NDK_VERSION"
 printf -v CMAKE_VERSION_DOC '\x60%s\x60' "$CMAKE_VERSION"
-printf -v KOTLIN_VERSION_DOC '\\x60%s\\x60' "$KOTLIN_VERSION"
-printf -v COMPOSE_BOM_VERSION_DOC '\\x60%s\\x60' "$COMPOSE_BOM_VERSION"
-printf -v MIN_SDK_DOC 'API \\x60%s\\x60 (Android 8.0)' "$MIN_SDK"
-printf -v TARGET_SDK_DOC '\\x60%s\\x60' "$TARGET_SDK"
-printf -v COMPILE_SDK_DOC '\\x60%s.%s\\x60' "$COMPILE_SDK" "$COMPILE_SDK_MINOR"
-printf -v BUILD_TOOLS_VERSION_DOC '\\x60%s\\x60' "$BUILD_TOOLS_VERSION"
-printf -v JDK_VERSION_DOC 'Eclipse Temurin \\x60%s\\x60' "$JDK_VERSION"
-printf -v SDK_CMAKE_VERSION_DOC '\\x60%s\\x60' "$SDK_CMAKE_VERSION"
-printf -v NINJA_VERSION_DOC '\\x60%s\\x60' "$NINJA_VERSION"
-printf -v WRAPPER_JAR_SHA_DOC 'SHA-256 \\x60%s\\x60' "$WRAPPER_JAR_SHA"
-printf -v GRADLE_DISTRIBUTION_SHA_DOC 'SHA-256 \\x60%s\\x60' "$GRADLE_DISTRIBUTION_SHA"
-printf -v CMAKE_ARCHIVE_SHA_DOC 'SHA-256 \\x60%s\\x60' "$CMAKE_ARCHIVE_SHA"
+printf -v KOTLIN_VERSION_DOC '\x60%s\x60' "$KOTLIN_VERSION"
+printf -v COMPOSE_BOM_VERSION_DOC '\x60%s\x60' "$COMPOSE_BOM_VERSION"
+printf -v MIN_SDK_DOC 'API \x60%s\x60 (Android 8.0)' "$MIN_SDK"
+printf -v TARGET_SDK_DOC '\x60%s\x60' "$TARGET_SDK"
+printf -v COMPILE_SDK_DOC '\x60%s.%s\x60' "$COMPILE_SDK" "$COMPILE_SDK_MINOR"
+printf -v BUILD_TOOLS_VERSION_DOC '\x60%s\x60' "$BUILD_TOOLS_VERSION"
+printf -v JDK_VERSION_DOC 'Eclipse Temurin \x60%s\x60' "$JDK_VERSION"
+printf -v SDK_CMAKE_VERSION_DOC '\x60%s\x60' "$SDK_CMAKE_VERSION"
+printf -v NINJA_VERSION_DOC '\x60%s\x60' "$NINJA_VERSION"
+printf -v WRAPPER_JAR_SHA_DOC 'SHA-256 \x60%s\x60' "$WRAPPER_JAR_SHA"
+printf -v GRADLE_DISTRIBUTION_SHA_DOC 'SHA-256 \x60%s\x60' "$GRADLE_DISTRIBUTION_SHA"
+printf -v CMAKE_ARCHIVE_SHA_DOC 'SHA-256 \x60%s\x60' "$CMAKE_ARCHIVE_SHA"
 
 check_table_row_value docs/BUILD_METADATA.md 'نسخهٔ نمایشی برنامه (`versionName`)' "$APP_VERSION_DOC"
 check_table_row_value docs/BUILD_METADATA.md 'کد نسخه (`versionCode`)' "$APP_CODE_DOC"
@@ -343,7 +343,7 @@ check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTI
 
 echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION, NDK=$NDK_VERSION, CMake=$CMAKE_VERSION."
 )"
-BUILD_TOOLS_VERSION="$(extract_one 'Android Build Tools version' .github/workflows/android.yml '.*build-tools;([^\"]+).*
+BUILD_TOOLS_VERSION="$(extract_one 'Android Build Tools version' .github/workflows/android.yml '.*build-tools;([0-9.]+).*$')"
 
 printf -v APP_VERSION_DOC '\x60%s\x60' "$APP_VERSION"
 printf -v APP_CODE_DOC '\x60%s\x60' "$APP_CODE"
@@ -376,7 +376,7 @@ check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTI
 
 echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION, NDK=$NDK_VERSION, CMake=$CMAKE_VERSION."
 )"
-SDK_CMAKE_VERSION="$(extract_one 'SDK CMake version' .github/workflows/android.yml '.*cmake;([^\"]+).*
+SDK_CMAKE_VERSION="$(extract_one 'SDK CMake version' .github/workflows/android.yml '.*cmake;([0-9.]+).*$')"
 
 printf -v APP_VERSION_DOC '\x60%s\x60' "$APP_VERSION"
 printf -v APP_CODE_DOC '\x60%s\x60' "$APP_CODE"
@@ -409,7 +409,7 @@ check_table_row_value SECURITY.md '`SessionCrypto.IDENTITY_PROOF_INFO`' "$IDENTI
 
 echo "Consistency checks passed: versionName=$APP_VERSION, versionCode=$APP_CODE, wireVersion=$WIRE_VERSION, opusBitrateBps=$BITRATE_BPS, AGP=$AGP_VERSION, Gradle=$GRADLE_VERSION, NDK=$NDK_VERSION, CMake=$CMAKE_VERSION."
 )"
-RELEASE_SDK_CMAKE_VERSION="$(extract_one 'release SDK CMake version' .github/workflows/release.yml '.*cmake;([^\"]+).*
+RELEASE_SDK_CMAKE_VERSION="$(extract_one 'release SDK CMake version' .github/workflows/release.yml '.*cmake;([0-9.]+).*$')"
 
 printf -v APP_VERSION_DOC '\x60%s\x60' "$APP_VERSION"
 printf -v APP_CODE_DOC '\x60%s\x60' "$APP_CODE"
