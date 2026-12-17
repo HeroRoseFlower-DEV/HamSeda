@@ -2,7 +2,9 @@ package com.hamseda.walkie.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -98,6 +100,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -609,31 +612,125 @@ fun ChatScreen(
 
 @Composable
 private fun AttachmentImagePreview(path: String?, modifier: Modifier = Modifier) {
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(
         initialValue = null,
         key1 = path,
     ) {
         value = withContext(Dispatchers.IO) {
-            val file = path?.let { File(it) }?.takeIf { it.isFile } ?: return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
-            BitmapFactory.decodeFile(
-                file.absolutePath,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            )?.asImageBitmap()
+            try {
+                val rawPath = path ?: return@withContext null
+                val attachmentsRoot = File(context.filesDir, "attachments").canonicalFile
+                val file = File(rawPath).canonicalFile
+                // Only render completed attachments from the app-private store.
+                // This mirrors openChatAttachment's path boundary check.
+                if (!file.isFile ||
+                    !file.path.startsWith(attachmentsRoot.path + File.separator) ||
+                    file.length() <= 0L
+                ) {
+                    return@withContext null
+                }
+
+                val fileLength = file.length()
+                val modifiedAt = file.lastModified()
+                val cacheKey = buildString {
+                    append(file.path)
+                    append('#')
+                    append(fileLength)
+                    append('#')
+                    append(modifiedAt)
+                    append('#')
+                    append(ATTACHMENT_PREVIEW_MAX_EDGE_PX)
+                }
+                ChatAttachmentPreviewCache.get(cacheKey)?.let {
+                    return@withContext it
+                }
+
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@withContext null
+                }
+
+                val sample = attachmentPreviewSampleSize(
+                    width = bounds.outWidth,
+                    height = bounds.outHeight,
+                )
+                val decoded = BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return@withContext null
+
+                // Attachments are published atomically and then immutable. The
+                // metadata check also avoids caching a file replaced mid-decode.
+                if (!file.isFile ||
+                    file.length() != fileLength ||
+                    file.lastModified() != modifiedAt
+                ) {
+                    decoded.recycle()
+                    return@withContext null
+                }
+
+                ChatAttachmentPreviewCache.put(cacheKey, decoded)
+                decoded
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
     }
-    if (bitmap != null) {
+    // asImageBitmap() is a lightweight wrapper, but memoize it so scrolling
+    // and unrelated chat-state updates do not repeatedly create wrappers.
+    val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    if (imageBitmap != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = imageBitmap,
             contentDescription = stringResource(R.string.msg_image_attachment),
             contentScale = ContentScale.Crop,
             modifier = modifier.sizeIn(maxWidth = 210.dp, maxHeight = 180.dp),
         )
     }
+}
+
+private const val ATTACHMENT_PREVIEW_MAX_EDGE_PX = 512
+
+/**
+ * Decoded attachment previews are reused as lazy-list rows leave and re-enter
+ * the viewport. The cache stays small (1/64 of the app heap, clamped to
+ * 1–4 MiB) so thumbnails do not compete aggressively with audio/chat memory.
+ */
+private object ChatAttachmentPreviewCache {
+    private val maxSizeKb = (Runtime.getRuntime().maxMemory() / 1024L / 64L)
+        .coerceIn(1024L, 4L * 1024L)
+        .toInt()
+
+    private val cache = object : LruCache<String, Bitmap>(maxSizeKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+}
+
+/** Selects a power-of-two decode sample without exceeding the preview edge. */
+internal fun attachmentPreviewSampleSize(
+    width: Int,
+    height: Int,
+    maxDimension: Int = ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+): Int {
+    if (width <= 0 || height <= 0 || maxDimension <= 0) return 1
+
+    val longestEdge = maxOf(width, height)
+    var sample = 1
+    while (longestEdge / sample > maxDimension && sample <= Int.MAX_VALUE / 2) {
+        sample *= 2
+    }
+    return sample
 }
 
 private fun formatAttachmentSize(bytes: Long): String = when {
