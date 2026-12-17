@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${ANDROID_HOME:=/usr/local/lib/android/sdk}"
-: "${RUNNER_TEMP:=$(mktemp -d)}"
+export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export RUNNER_TEMP="${RUNNER_TEMP:-$(mktemp -d)}"
 
 readonly CMAKE_VERSION="4.5.1"
 readonly CMAKE_SHA256="83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d"
