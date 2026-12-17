@@ -36,11 +36,11 @@ val hamSedaFontUrls = mapOf(
     "vazirmatn_regular.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklWgzOReZ72DF_QY.ttf",
     "vazirmatn_bold.ttf" to "https://fonts.gstatic.com/s/vazirmatn/v16/Dxx78j6PP2D_kU2muijPEe1n2vVbfJRklY80OReZ72DF_QY.ttf",
 )
-// SHA-256 values from the upstream Vazirmatn v33.003 release manifest.
-// These are the exact regular and bold source files served by the pinned Google Fonts v16 URLs.
+// SHA-256 values are for the exact binary responses served by the pinned Google Fonts v16 TTF URLs.
+// Google Fonts serves derived files; do not substitute hashes from the upstream source-release TTFs.
 val hamSedaFontSha256 = mapOf(
     "vazirmatn_regular.ttf" to "443e920a022a89a93d4764a06e853342b9008fba880eb827d814160f1e459c05",
-    "vazirmatn_bold.ttf" to "f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723",
+    "vazirmatn_bold.ttf" to "214a28e6c3a8283e30c60cd17d31470709e2f85da6fb547dc29c56e524ea1046",
 )
 val downloadHamSedaFonts = tasks.register("downloadHamSedaFonts") {
     inputs.properties(
