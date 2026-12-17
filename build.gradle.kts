@@ -7,7 +7,7 @@
 //   Compose BOM 2026.12.00; AndroidX Core 1.20.0; Lifecycle 2.11.1.
 //   NDK 30.0.16248370 and CMake 4.5.1.
 // Exact plugin/library versions are maintained in gradle/libs.versions.toml.
-// Resolved project dependencies are recorded in committed Gradle lockfiles;
+// Resolved app dependencies are recorded in the committed app lockfile;
 // downloaded artifacts and plugin artifacts are checked by verification-metadata.xml.
 plugins {
     alias(libs.plugins.android.application) apply false
