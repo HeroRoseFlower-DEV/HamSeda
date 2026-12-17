@@ -127,6 +127,15 @@ jobs:
 
       - name: Install SHA-256-pinned CMake 4.5.1
         run: bash .github/scripts/install-cmake.sh
+
+      - name: Verify build and release supply chain
+        run: bash .github/scripts/verify-build-chain.sh
+
+      - name: Verify all locked and checksummed dependencies
+        run: ./gradlew resolveAndLockAll --stacktrace
+
+      - name: Verify source-backed documentation contracts
+        run: bash .github/scripts/verify-consistency.sh
       - name: Validate signing secrets
         shell: bash
         env:
