@@ -104,6 +104,26 @@ jobs:
           echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check --strict
           ./gradlew --version
 
+      # Temporary one-time bootstrap: the generated files are downloaded
+      # from this run, reviewed, and committed. Normal CI must never write them.
+      - name: Bootstrap Gradle lock and verification metadata
+        run: ./gradlew resolveAndLockAll --write-locks --write-verification-metadata sha256 --stacktrace
+
+      - name: Upload generated dependency security metadata
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HamSeda-dependency-metadata-bootstrap
+          path: |
+            gradle/verification-metadata.xml
+            gradle.lockfile
+            app/gradle.lockfile
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Verify build and release supply chain
+        run: bash .github/scripts/verify-build-chain.sh
+
       - name: Verify source-backed documentation contracts
         run: bash .github/scripts/verify-consistency.sh
 
