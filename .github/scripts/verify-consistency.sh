@@ -75,7 +75,7 @@ fi
 printf -v APP_VERSION_DOC '%s%s%s' "$BACKTICK" "$APP_VERSION" "$BACKTICK"
 printf -v APP_CODE_DOC '%s%s%s' "$BACKTICK" "$APP_CODE" "$BACKTICK"
 printf -v WIRE_VERSION_DOC '%s%s%s' "$BACKTICK" "$WIRE_VERSION" "$BACKTICK"
-printf -v BITRATE_DOC '%s%s bps%s' "$BACKTICK" "$BITRATE_BPS" "$BACKTICK"
+printf -v BITRATE_DOC '%s bps' "$BITRATE_BPS"
 printf -v KEY_INFO_DOC '%s%s%s' "$BACKTICK" "$KEY_INFO" "$BACKTICK"
 printf -v SAS_INFO_DOC '%s%s%s' "$BACKTICK" "$SAS_INFO" "$BACKTICK"
 printf -v COMMIT_INFO_DOC '%s%s%s' "$BACKTICK" "$COMMIT_INFO" "$BACKTICK"
