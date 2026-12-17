@@ -16,36 +16,39 @@ plugins {
 }
 
 // Lock every resolvable configuration in the root project and all subprojects.
-// Dependency versions (including transitives) cannot drift between builds.
 allprojects {
     dependencyLocking {
         lockAllConfigurations()
     }
+
+    // Each project resolves its own configurations in its own task context.
+    // Gradle 9 rejects resolving another project's configuration from a
+    // root-project task because that bypasses the target project's exclusive lock.
+    tasks.register("resolveAndLockProjectDependencies") {
+        group = "verification"
+        description = "Resolve all resolvable dependency configurations for this project."
+        notCompatibleWithConfigurationCache(
+            "The task enumerates this project's configurations during execution."
+        )
+        doLast {
+            val targetProject = project
+            targetProject.configurations
+                .filter { it.isCanBeResolved }
+                .sortedBy { it.name }
+                .forEach { configuration ->
+                    targetProject.logger.lifecycle(
+                        "Resolving ${targetProject.path}:${configuration.name}"
+                    )
+                    configuration.resolve()
+                }
+        }
+    }
 }
 
-// Resolve every resolvable configuration so a single command can validate or
-// regenerate all project lock states and bootstrap dependency verification.
-// This is intentionally not configuration-cache compatible: it inspects all
-// projects' configurations during task execution.
+// Aggregate the project-local resolution tasks without resolving another
+// project's configurations from the root task itself.
 tasks.register("resolveAndLockAll") {
     group = "verification"
-    description = "Resolve every project configuration to verify or write dependency locks."
-    notCompatibleWithConfigurationCache(
-        "The task enumerates all project configurations during execution."
-    )
-    doLast {
-        allprojects
-            .sortedBy { it.path }
-            .forEach { targetProject ->
-                targetProject.configurations
-                    .filter { it.isCanBeResolved }
-                    .sortedBy { it.name }
-                    .forEach { configuration ->
-                        targetProject.logger.lifecycle(
-                            "Resolving ${targetProject.path}:${configuration.name}"
-                        )
-                        configuration.resolve()
-                    }
-            }
-    }
+    description = "Resolve every project's configurations to verify or write dependency locks."
+    dependsOn(allprojects.map { "${it.path}:resolveAndLockProjectDependencies" })
 }
