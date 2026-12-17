@@ -35,10 +35,11 @@ allprojects {
             targetProject.configurations
                 .filter {
                     it.isCanBeResolved &&
-                        // AndroidTestCompileClasspath is an AGP variant-aware
-                        // configuration; resolving its raw files bypasses the
-                        // artifact attributes selected by the real build task.
-                        !it.name.endsWith("AndroidTestCompileClasspath")
+                        // Android Test and Lint Checks configurations are AGP variant-aware;
+                        // resolving their raw files bypasses the artifact
+                        // attributes selected by the real build tasks.
+                        !it.name.contains("AndroidTest") &&
+                        !it.name.contains("LintChecks")
                 }
                 .sortedBy { it.name }
                 .forEach { configuration ->
