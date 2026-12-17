@@ -461,10 +461,12 @@ jobs:
 
           test -s "$extract/app/gradle.lockfile"
           test -s "$extract/gradle/verification-metadata.xml"
-          python3 - <<'PY'
+          python3 - "$extract" <<'PY'
+          import sys
           import xml.etree.ElementTree as ET
           from pathlib import Path
-          root = ET.parse(Path("$extract/gradle/verification-metadata.xml")).getroot()
+          root_dir = Path(sys.argv[1])
+          root = ET.parse(root_dir / "gradle/verification-metadata.xml").getroot()
           namespace = "{https://schema.gradle.org/dependency-verification}"
           configuration = root.find(namespace + "configuration")
           assert configuration is not None
@@ -474,7 +476,7 @@ jobs:
           assert components is not None and len(components) > 0
           checksums = list(root.iter(namespace + "sha256"))
           assert checksums, "verification metadata contains no SHA-256 checksums"
-          lock = Path("$extract/app/gradle.lockfile").read_text(encoding="utf-8")
+          lock = (root_dir / "app/gradle.lockfile").read_text(encoding="utf-8")
           assert "This is a Gradle generated file" in lock
           assert any(line.strip() and not line.startswith("#") for line in lock.splitlines())
           print(f"Validated {len(components)} components and {len(checksums)} SHA-256 checksums.")
