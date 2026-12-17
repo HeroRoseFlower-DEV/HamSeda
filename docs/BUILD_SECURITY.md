@@ -9,11 +9,10 @@ enforced by the repository workflows. Version values are maintained in
 The root Gradle build enables locking for every resolvable configuration in
 the root project and all subprojects. The `resolveAndLockAll` task resolves
 directly resolvable configurations in each project's own task context. It
-intentionally excludes AGP's variant-aware Android Test and Lint Checks
-configurations: resolving their raw files bypasses artifact attributes
-selected by the real Android Test and Lint tasks. The bootstrap command
-therefore also runs unit-test, lint, debug/release build, and
-`:app:assembleAndroidTest` tasks so those configurations are locked
+intentionally excludes Test- and Lint-related configurations from raw
+resolution because AGP may require variant-aware artifact selection. The
+bootstrap command therefore also runs unit-test, lint, debug/release build,
+and `:app:assembleAndroidTest` tasks so those configurations are locked
 through their normal consumers. The resulting lock state is committed as:
 
 - `gradle.lockfile` — root project configurations.
