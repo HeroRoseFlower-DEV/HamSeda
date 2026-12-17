@@ -125,6 +125,7 @@ fun MessagesScreen(
                 TelegramNewChatCard(
                     peerName = liveProfile?.displayName?.takeIf { it.isNotEmpty() } ?: livePeerName,
                     photoPath = liveProfile?.photoPath,
+                    photoRevision = liveProfile?.lastSeen ?: 0L,
                     onClick = { onOpenChat(livePeerId) },
                     dark = dark,
                 )
@@ -266,6 +267,7 @@ private fun TelegramEmptyConversations(
 private fun TelegramNewChatCard(
     peerName: String,
     photoPath: String?,
+    photoRevision: Long,
     onClick: () -> Unit,
     dark: Boolean,
 ) {
@@ -277,7 +279,12 @@ private fun TelegramNewChatCard(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PeerAvatar(name = peerName, photoPath = photoPath, size = 56.dp)
+        PeerAvatar(
+            name = peerName,
+            photoPath = photoPath,
+            photoRevision = photoRevision,
+            size = 56.dp,
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -319,7 +326,12 @@ private fun TelegramConversationRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PeerAvatar(name = name, photoPath = profile?.photoPath, size = 56.dp)
+        PeerAvatar(
+            name = name,
+            photoPath = profile?.photoPath,
+            photoRevision = profile?.lastSeen ?: 0L,
+            size = 56.dp,
+        )
         Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier.weight(1f),

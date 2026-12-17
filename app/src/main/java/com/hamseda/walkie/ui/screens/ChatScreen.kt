@@ -197,6 +197,7 @@ fun ChatScreen(
             TelegramChatHeader(
                 name = displayName,
                 photoPath = peerProfile?.photoPath,
+                photoRevision = peerProfile?.lastSeen ?: 0L,
                 status = when {
                     peerTyping -> stringResource(R.string.msg_typing_full)
                     online -> stringResource(R.string.msg_online)
@@ -663,6 +664,7 @@ private fun lastSeenText(lastSeen: Long): String {
 private fun TelegramChatHeader(
     name: String,
     photoPath: String?,
+    photoRevision: Long,
     status: String,
     statusAccent: Boolean,
     onBack: () -> Unit,
@@ -687,7 +689,12 @@ private fun TelegramChatHeader(
                     tint = if (dark) TelegramColors.HeaderTitleDark else Color(0xFF222222),
                 )
             }
-            PeerAvatar(name = name, photoPath = photoPath, size = 42.dp)
+            PeerAvatar(
+                name = name,
+                photoPath = photoPath,
+                photoRevision = photoRevision,
+                size = 42.dp,
+            )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
