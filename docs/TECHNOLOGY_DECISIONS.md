@@ -217,6 +217,7 @@ one-to-one push-to-talk, APK built by GitHub Actions.
 
 - Android Gradle Plugin 9.5.3 (AGP's built-in Kotlin support; `org.jetbrains.kotlin.android` is not applied separately), Kotlin 2.5.0 with the matching Compose compiler plugin, Gradle Wrapper 9.9.4, and JDK 17.
 - Compose BOM 2026.12.00, AndroidX Core 1.20.0, Lifecycle 2.11.1, Activity Compose 1.13.0, DataStore 1.3.0, Room 2.8.5, and Kotlin Coroutines 1.11.0.
-- compileSdk 37.1, targetSdk 37, minSdk 26 (Android 8.0), NDK 30.0.16248370, and CMake 3.31.6.
+- compileSdk 37.1, targetSdk 37, minSdk 26 (Android 8.0), and NDK 30.0.16248370.
+- CMake 4.5.1 from the official Kitware Linux x86_64 archive (SHA-256 pinned); the Android SDK CMake 3.31.6 package supplies Ninja on PATH.
 - The Gradle wrapper JAR and distribution ZIP are SHA-256 checked; GitHub Actions are pinned to full commit SHAs. The Gradle setup action is v6.5.0.
 - Exact dependency declarations: `gradle/libs.versions.toml`. Synchronized build metadata: `docs/BUILD_METADATA.md`.
