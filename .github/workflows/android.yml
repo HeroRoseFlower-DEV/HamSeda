@@ -370,6 +370,7 @@ jobs:
         id: apk
         run: |
           set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           APK_DIR="app/build/outputs/apk/debug"
           APK="$APK_DIR/app-debug.apk"
           test -s "$APK"
