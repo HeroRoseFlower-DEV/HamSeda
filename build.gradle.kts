@@ -56,5 +56,10 @@ allprojects {
 tasks.register("resolveAndLockAll") {
     group = "verification"
     description = "Resolve project configurations with safe direct variant selection; build tasks resolve AndroidTest classpaths."
-    dependsOn(allprojects.map { "${it.path}:resolveAndLockProjectDependencies" })
+    dependsOn(
+        allprojects.map { targetProject ->
+            val projectPath = targetProject.path.takeIf { it != ":" }.orEmpty()
+            "$projectPath:resolveAndLockProjectDependencies"
+        }
+    )
 }
