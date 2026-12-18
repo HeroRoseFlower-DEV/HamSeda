@@ -2,7 +2,9 @@ package com.hamseda.walkie.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -98,6 +102,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -159,8 +164,31 @@ fun ChatScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
-    var menuMessageId by rememberSaveable { mutableStateOf<String?>(null) }
-    val replyMessage = messages.firstOrNull { it.id == replyToId }
+    // Popup visibility is transient; do not restore an open menu after recreation.
+    var menuMessageId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Only index messages that are actually referenced by a reply, plus the
+    // currently selected composer target. Visible reply rows used to scan the
+    // entire conversation separately (O(history size) per visible row).
+    val replyMessagesById = remember(messages, replyToId) {
+        val referencedIds = HashSet<String>()
+        messages.forEach { message ->
+            message.replyToMessageId?.let(referencedIds::add)
+        }
+        replyToId?.let(referencedIds::add)
+
+        if (referencedIds.isEmpty()) {
+            emptyMap<String, MessagingEngine.MessageView>()
+        } else {
+            val indexed = HashMap<String, MessagingEngine.MessageView>(referencedIds.size)
+            messages.forEach { message ->
+                if (message.id in referencedIds) indexed[message.id] = message
+            }
+            indexed
+        }
+    }
+    val replyMessage = replyToId?.let(replyMessagesById::get)
     val visibleMessages = remember(messages, searchQuery) {
         if (searchQuery.isBlank()) messages
         else messages.filter {
@@ -197,6 +225,7 @@ fun ChatScreen(
             TelegramChatHeader(
                 name = displayName,
                 photoPath = peerProfile?.photoPath,
+                photoRevision = peerProfile?.lastSeen ?: 0L,
                 status = when {
                     peerTyping -> stringResource(R.string.msg_typing_full)
                     online -> stringResource(R.string.msg_online)
@@ -378,7 +407,7 @@ fun ChatScreen(
                                         )
                                     }
                                     msg.replyToMessageId?.let { replyId ->
-                                        val quoted = messages.firstOrNull { it.id == replyId }
+                                        val quoted = replyMessagesById[replyId]
                                         Surface(
                                             color = if (dark) TelegramColors.DatePillBgDark else Color(0xFFEAF1F2),
                                             shape = RoundedCornerShape(10.dp),
@@ -498,8 +527,7 @@ fun ChatScreen(
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.msg_action_delete_local), color = MaterialTheme.colorScheme.error) },
                                                 onClick = {
-                                                    vm.deleteMessageLocally(msg.id)
-                                                    if (replyToId == msg.id) replyToId = null
+                                                    pendingDeleteMessageId = msg.id
                                                     menuMessageId = null
                                                 },
                                             )
@@ -582,36 +610,152 @@ fun ChatScreen(
             )
         }
     }
+    pendingDeleteMessageId?.let { messageId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMessageId = null },
+            title = { Text(stringResource(R.string.msg_delete_local_title)) },
+            text = { Text(stringResource(R.string.msg_delete_local_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMessageLocally(messageId)
+                    if (replyToId == messageId) replyToId = null
+                    pendingDeleteMessageId = null
+                }) {
+                    Text(stringResource(R.string.msg_delete_local_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMessageId = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
 }
 
 
 @Composable
 private fun AttachmentImagePreview(path: String?, modifier: Modifier = Modifier) {
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(
         initialValue = null,
         key1 = path,
     ) {
         value = withContext(Dispatchers.IO) {
-            val file = path?.let { File(it) }?.takeIf { it.isFile } ?: return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
-            BitmapFactory.decodeFile(
-                file.absolutePath,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            )?.asImageBitmap()
+            try {
+                val rawPath = path ?: return@withContext null
+                val attachmentsRoot = File(context.filesDir, "attachments").canonicalFile
+                val file = File(rawPath).canonicalFile
+                // Only render completed attachments from the app-private store.
+                // This mirrors openChatAttachment's path boundary check.
+                if (!file.isFile ||
+                    !file.path.startsWith(attachmentsRoot.path + File.separator) ||
+                    file.length() <= 0L
+                ) {
+                    return@withContext null
+                }
+
+                val fileLength = file.length()
+                val modifiedAt = file.lastModified()
+                val cacheKey = buildString {
+                    append(file.path)
+                    append('#')
+                    append(fileLength)
+                    append('#')
+                    append(modifiedAt)
+                    append('#')
+                    append(ATTACHMENT_PREVIEW_MAX_EDGE_PX)
+                }
+                ChatAttachmentPreviewCache.get(cacheKey)?.let {
+                    return@withContext it
+                }
+
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@withContext null
+                }
+
+                val sample = attachmentPreviewSampleSize(
+                    width = bounds.outWidth,
+                    height = bounds.outHeight,
+                )
+                val decoded = BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return@withContext null
+
+                // Attachments are published atomically and then immutable. The
+                // metadata check also avoids caching a file replaced mid-decode.
+                if (!file.isFile ||
+                    file.length() != fileLength ||
+                    file.lastModified() != modifiedAt
+                ) {
+                    decoded.recycle()
+                    return@withContext null
+                }
+
+                ChatAttachmentPreviewCache.put(cacheKey, decoded)
+                decoded
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
     }
-    if (bitmap != null) {
+    // asImageBitmap() is a lightweight wrapper, but memoize it so scrolling
+    // and unrelated chat-state updates do not repeatedly create wrappers.
+    val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    if (imageBitmap != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = imageBitmap,
             contentDescription = stringResource(R.string.msg_image_attachment),
             contentScale = ContentScale.Crop,
             modifier = modifier.sizeIn(maxWidth = 210.dp, maxHeight = 180.dp),
         )
     }
+}
+
+private const val ATTACHMENT_PREVIEW_MAX_EDGE_PX = 512
+
+/**
+ * Decoded attachment previews are reused as lazy-list rows leave and re-enter
+ * the viewport. The cache stays small (1/64 of the app heap, clamped to
+ * 1–4 MiB) so thumbnails do not compete aggressively with audio/chat memory.
+ */
+private object ChatAttachmentPreviewCache {
+    private val maxSizeKb = (Runtime.getRuntime().maxMemory() / 1024L / 64L)
+        .coerceIn(1024L, 4L * 1024L)
+        .toInt()
+
+    private val cache = object : LruCache<String, Bitmap>(maxSizeKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+}
+
+/** Selects a power-of-two decode sample without exceeding the preview edge. */
+internal fun attachmentPreviewSampleSize(
+    width: Int,
+    height: Int,
+    maxDimension: Int = ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+): Int {
+    if (width <= 0 || height <= 0 || maxDimension <= 0) return 1
+
+    val longestEdge = maxOf(width, height)
+    var sample = 1
+    while (longestEdge / sample > maxDimension && sample <= Int.MAX_VALUE / 2) {
+        sample *= 2
+    }
+    return sample
 }
 
 private fun formatAttachmentSize(bytes: Long): String = when {
@@ -663,6 +807,7 @@ private fun lastSeenText(lastSeen: Long): String {
 private fun TelegramChatHeader(
     name: String,
     photoPath: String?,
+    photoRevision: Long,
     status: String,
     statusAccent: Boolean,
     onBack: () -> Unit,
@@ -687,7 +832,12 @@ private fun TelegramChatHeader(
                     tint = if (dark) TelegramColors.HeaderTitleDark else Color(0xFF222222),
                 )
             }
-            PeerAvatar(name = name, photoPath = photoPath, size = 42.dp)
+            PeerAvatar(
+                name = name,
+                photoPath = photoPath,
+                photoRevision = photoRevision,
+                size = 42.dp,
+            )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -780,53 +930,88 @@ internal fun withDateDividers(
     locale: Locale,
 ): List<ChatItem> {
     // messages arrive oldest-first; reverse for the reversed LazyColumn.
-    val reversed = messages.reversed()
+    val reversed = messages.asReversed()
     val out = ArrayList<ChatItem>(reversed.size + 4)
-    // Grouping is computed in chronological order (oldest-first).
     val chrono = messages
+
+    // Resolve each calendar day once. The previous implementation called
+    // Calendar.getInstance() repeatedly for the same adjacent timestamps
+    // while determining both grouping and divider placement.
+    val dayCalendar = Calendar.getInstance()
+    val dayKeys = IntArray(chrono.size) { index ->
+        dayCalendar.timeInMillis = chrono[index].timestamp
+        dayCalendar.get(Calendar.YEAR) * 1_000 + dayCalendar.get(Calendar.DAY_OF_YEAR)
+    }
+    val todayCalendar = Calendar.getInstance()
+    val todayKey = todayCalendar.get(Calendar.YEAR) * 1_000 +
+        todayCalendar.get(Calendar.DAY_OF_YEAR)
+    val yesterdayCalendar = (todayCalendar.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_YEAR, -1)
+    }
+    val yesterdayKey = yesterdayCalendar.get(Calendar.YEAR) * 1_000 +
+        yesterdayCalendar.get(Calendar.DAY_OF_YEAR)
+
+    // Grouping is computed in chronological order (oldest-first) using the
+    // precomputed day keys, so each adjacent comparison is allocation-free.
     val firstInRun = BooleanArray(chrono.size)
     val lastInRun = BooleanArray(chrono.size)
     for (i in chrono.indices) {
-        val m = chrono[i]
-        val prev = chrono.getOrNull(i - 1)
-        val next = chrono.getOrNull(i + 1)
-        val sameDayPrev = prev != null && dayKey(prev.timestamp) == dayKey(m.timestamp)
-        val sameDayNext = next != null && dayKey(next.timestamp) == dayKey(m.timestamp)
-        firstInRun[i] = prev == null || prev.isFromMe != m.isFromMe || !sameDayPrev
-        lastInRun[i] = next == null || next.isFromMe != m.isFromMe || !sameDayNext
+        val message = chrono[i]
+        val previous = i > 0
+        val next = i < chrono.lastIndex
+        val sameDayAsPrevious = previous && dayKeys[i - 1] == dayKeys[i]
+        val sameDayAsNext = next && dayKeys[i + 1] == dayKeys[i]
+        firstInRun[i] = !previous ||
+            chrono[i - 1].isFromMe != message.isFromMe || !sameDayAsPrevious
+        lastInRun[i] = !next ||
+            chrono[i + 1].isFromMe != message.isFromMe || !sameDayAsNext
     }
+
     // Map chronological index -> reversed position.
     // The list is newest-first for the reversed LazyColumn (index 0 renders
     // at the bottom). A day's divider is appended AFTER its messages in
     // this order, so visually it renders ABOVE (before) them.
-    for ((revIdx, m) in reversed.withIndex()) {
+    for ((revIdx, message) in reversed.withIndex()) {
         val chronoIdx = chrono.size - 1 - revIdx
-        val day = dayKey(m.timestamp)
-        out.add(ChatItem.Msg(m, firstInRun[chronoIdx], lastInRun[chronoIdx]))
-        val next = reversed.getOrNull(revIdx + 1)
-        if (next == null || dayKey(next.timestamp) != day) {
-            out.add(ChatItem.Divider(day, dayLabel(m.timestamp, todayLabel, yesterdayLabel, locale)))
+        val day = dayKeys[chronoIdx]
+        out.add(ChatItem.Msg(message, firstInRun[chronoIdx], lastInRun[chronoIdx]))
+
+        // The next item in reversed order is the preceding chronological day.
+        val nextDay = if (chronoIdx > 0) dayKeys[chronoIdx - 1] else null
+        if (nextDay == null || nextDay != day) {
+            out.add(
+                ChatItem.Divider(
+                    day.toString(),
+                    dayLabel(
+                        timestamp = message.timestamp,
+                        dayKey = day,
+                        todayKey = todayKey,
+                        yesterdayKey = yesterdayKey,
+                        todayLabel = todayLabel,
+                        yesterdayLabel = yesterdayLabel,
+                        locale = locale,
+                    ),
+                ),
+            )
         }
     }
     return out
 }
 
-private fun dayKey(ts: Long): String {
-    val c = Calendar.getInstance().apply { timeInMillis = ts }
-    return "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
-}
-
-private fun dayLabel(ts: Long, todayLabel: String, yesterdayLabel: String, locale: Locale): String {
-    val now = Calendar.getInstance()
-    val then = Calendar.getInstance().apply { timeInMillis = ts }
-    val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
-        now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
-    if (sameDay) return todayLabel
-    val y = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    val yesterday = y.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
-        y.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
-    if (yesterday) return yesterdayLabel
-    return SimpleDateFormat("d MMMM", locale).format(Date(ts)).toLocalizedDigits(locale)
+private fun dayLabel(
+    timestamp: Long,
+    dayKey: Int,
+    todayKey: Int,
+    yesterdayKey: Int,
+    todayLabel: String,
+    yesterdayLabel: String,
+    locale: Locale,
+): String {
+    if (dayKey == todayKey) return todayLabel
+    if (dayKey == yesterdayKey) return yesterdayLabel
+    return SimpleDateFormat("d MMMM", locale)
+        .format(Date(timestamp))
+        .toLocalizedDigits(locale)
 }
 
 /** Date pill: 14sp white text on a dark translucent pill (Telegram service). */

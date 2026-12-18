@@ -88,7 +88,6 @@ fun HomeScreen(
     val transportType by vm.transportType.collectAsStateWithLifecycle()
     val transmitting by vm.isTransmitting.collectAsStateWithLifecycle()
     val floorHolder by vm.floorHolder.collectAsStateWithLifecycle()
-    val level by vm.voiceLevel.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -155,6 +154,7 @@ fun HomeScreen(
                 peerFingerprint = peerFingerprint,
                 peerTrusted = peerTrusted,
                 peerAvatarPath = livePeerProfile?.photoPath,
+                peerAvatarRevision = livePeerProfile?.lastSeen ?: 0L,
             )
 
             Spacer(Modifier.height(16.dp))
@@ -190,20 +190,10 @@ fun HomeScreen(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                VoiceLevelBars(level = level, transmitting = transmitting || floorHolder == FloorController.Holder.PEER)
-                if (floorHolder == FloorController.Holder.PEER) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.receiving_label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
-                PttButton(
+                HomeVoiceControls(
+                    vm = vm,
                     transmitting = transmitting,
-                    enabled = true,
-                    level = level,
+                    peerHasFloor = floorHolder == FloorController.Holder.PEER,
                     onPressDown = {
                         pttHeld = true
                         val granted = ContextCompat.checkSelfPermission(
@@ -238,6 +228,45 @@ fun HomeScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+
+/**
+ * Collects the high-frequency microphone meter only inside the small audio
+ * control subtree. SessionManager publishes meter samples periodically while
+ * transmitting; reading that StateFlow in HomeScreen used to invalidate the
+ * entire home page for every sample.
+ */
+@Composable
+private fun HomeVoiceControls(
+    vm: HomeViewModel,
+    transmitting: Boolean,
+    peerHasFloor: Boolean,
+    onPressDown: () -> Unit,
+    onRelease: () -> Unit,
+) {
+    val level by vm.voiceLevel.collectAsStateWithLifecycle()
+
+    VoiceLevelBars(
+        level = level,
+        transmitting = transmitting || peerHasFloor,
+    )
+    if (peerHasFloor) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.receiving_label),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(20.dp))
+    PttButton(
+        transmitting = transmitting,
+        enabled = true,
+        level = level,
+        onPressDown = onPressDown,
+        onRelease = onRelease,
+    )
 }
 
 @Composable

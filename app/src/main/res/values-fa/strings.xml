@@ -294,4 +294,18 @@
     <string name="settings_choose_folder">انتخاب پوشه</string>
     <string name="settings_reset_folder">استفاده از دانلودها</string>
 
+    <string name="profile_remove_photo_title">عکس نمایه حذف شود؟</string>
+    <string name="profile_remove_photo_message">عکس نمایه از این دستگاه حذف می‌شود و تغییر آن در اتصال بعدی به همتا منتقل خواهد شد.</string>
+    <string name="profile_remove_photo_confirm">حذف عکس</string>
+    <string name="settings_forget_peer_title">این دستگاه مورد اعتماد فراموش شود؟</string>
+    <string name="settings_forget_peer_message">اعتماد ذخیره‌شده برای این دستگاه حذف می‌شود. برای اتصال بعدی باید دوباره کد امنیتی را مقایسه کنید.</string>
+    <string name="settings_forget_peer_confirm">فراموش‌کردن دستگاه</string>
+    <string name="diag_clear_title">گزارش‌ها پاک شوند؟</string>
+    <string name="diag_clear_message">همهٔ رویدادهای فعلی گزارش عیب‌یابی از این دستگاه حذف خواهند شد.</string>
+    <string name="diag_clear_confirm">پاک‌کردن گزارش‌ها</string>
+    <string name="msg_delete_local_title">پیام از این دستگاه حذف شود؟</string>
+    <string name="msg_delete_local_message">این پیام و پیوست محلی آن فقط از همین دستگاه حذف می‌شود؛ نسخهٔ موجود در گوشی طرف مقابل حذف نخواهد شد.</string>
+    <string name="msg_delete_local_confirm">حذف پیام</string>
+    <string name="file_transfer_picker_permission_failed">اندروید نتوانست دسترسی ماندگار به همهٔ فایل‌های انتخاب‌شده بدهد. لطفاً فایل‌ها را دوباره انتخاب کنید.</string>
+    <string name="settings_folder_access_failed">دسترسی ماندگار به پوشهٔ انتخاب‌شده ذخیره نشد. لطفاً پوشهٔ دیگری انتخاب کنید.</string>
 </resources>

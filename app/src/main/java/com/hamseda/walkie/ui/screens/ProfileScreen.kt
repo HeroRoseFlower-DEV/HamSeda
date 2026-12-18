@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -101,6 +103,7 @@ fun ProfileScreen(
     // on recreation so "Saved" cannot remain visible indefinitely after a
     // rotation that happened during the 1.8-second flash.
     var savedFlash by remember { mutableStateOf(false) }
+    var confirmRemovePhoto by rememberSaveable { mutableStateOf(false) }
     // The ViewModel owns the operation and its monotonic completion tick,
     // so rotation cannot show "Saved" before DataStore has actually committed.
     var handledSavedTick by rememberSaveable { mutableLongStateOf(nameSavedTick) }
@@ -267,7 +270,7 @@ fun ProfileScreen(
 
             if (photoPath != null) {
                 OutlinedButton(
-                    onClick = { vm.removePhoto() },
+                    onClick = { confirmRemovePhoto = true },
                     enabled = !photoBusy,
                 ) {
                     Icon(Icons.Filled.Delete, contentDescription = null)
@@ -349,4 +352,26 @@ fun ProfileScreen(
             Spacer(Modifier.height(8.dp))
         }
     }
+
+    if (confirmRemovePhoto) {
+        AlertDialog(
+            onDismissRequest = { confirmRemovePhoto = false },
+            title = { Text(stringResource(R.string.profile_remove_photo_title)) },
+            text = { Text(stringResource(R.string.profile_remove_photo_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemovePhoto = false
+                    vm.removePhoto()
+                }) {
+                    Text(stringResource(R.string.profile_remove_photo_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemovePhoto = false }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
 }

@@ -100,6 +100,28 @@ class ChatDividerTest {
     }
 
     @Test
+    fun `same sender messages on the same day share one grouped run`() {
+        val items = onStableDay { now ->
+            val messages = listOf(
+                msg("a", atHour(now, 0, 9), fromMe = true),
+                msg("b", atHour(now, 0, 10), fromMe = true),
+                msg("c", atHour(now, 0, 11), fromMe = false),
+            )
+            withDateDividers(messages, "امروز", "دیروز", Locale("fa"))
+        }
+
+        val newest = items[0] as ChatItem.Msg
+        val middle = items[1] as ChatItem.Msg
+        val oldest = items[2] as ChatItem.Msg
+        assertEquals("c", newest.msg.id)
+        assertTrue(newest.isFirstInGroup && newest.isLastInGroup)
+        assertEquals("b", middle.msg.id)
+        assertTrue(!middle.isFirstInGroup && middle.isLastInGroup)
+        assertEquals("a", oldest.msg.id)
+        assertTrue(oldest.isFirstInGroup && !oldest.isLastInGroup)
+    }
+
+    @Test
     fun `grouping flags still computed across the divider`() {
         // Two same-sender messages, one per day: each is its own run.
         val items = onStableDay { now ->

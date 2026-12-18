@@ -10,15 +10,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Mic
@@ -35,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +168,17 @@ class MainActivity : ComponentActivity() {
                 SettingsRepository.ThemeMode.SYSTEM ->
                     androidx.compose.foundation.isSystemInDarkTheme()
             }
+            // The Activity's edge-to-edge defaults follow the device theme.
+            // HamSeda also supports an app-only light/dark override, so keep
+            // status/navigation icon contrast synchronized with the rendered
+            // app surfaces rather than the system-wide theme.
+            val view = LocalView.current
+            SideEffect {
+                val insetsController = WindowCompat.getInsetsController(window, view)
+                insetsController.isAppearanceLightStatusBars = !darkTheme
+                insetsController.isAppearanceLightNavigationBars = !darkTheme
+            }
+
             HamSedaTheme(darkTheme = darkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -302,6 +326,24 @@ private fun HamSedaRoot(
         }
     }
 
+    // Animate only the incoming page. Unlike AnimatedContent/Crossfade this
+    // does not keep the previous screen composed during the transition, so
+    // screen-owned work (notably PTT and discovery) is disposed immediately.
+    // The animation is a single graphics-layer translation: no extra bitmap,
+    // cross-screen composition, or per-frame recomposition is required.
+    val enterProgress = remember { Animatable(1f) }
+    val enterOffsetPx = with(LocalDensity.current) { 12.dp.toPx() }
+    LaunchedEffect(screen) {
+        enterProgress.snapTo(0f)
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 160,
+                easing = FastOutSlowInEasing,
+            ),
+        )
+    }
+
     Scaffold(
         bottomBar = {
             if (screen == Screen.HOME || screen == Screen.MESSAGES || screen == Screen.FILES) {
@@ -330,7 +372,10 @@ private fun HamSedaRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(appliedPadding)
-                .consumeWindowInsets(appliedPadding),
+                .consumeWindowInsets(appliedPadding)
+                .graphicsLayer {
+                    translationY = enterOffsetPx * (1f - enterProgress.value)
+                },
         ) {
             when (screen) {
                 Screen.LOADING -> Box(
@@ -416,11 +461,18 @@ private fun MainBottomBar(
     dark: Boolean,
     onSelect: (Screen) -> Unit,
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 2.dp,
-    ) {
+    MainNavigationBarContainer {
+        NavigationBar(
+            modifier = Modifier.fillMaxWidth(),
+            // The parent owns and paints the complete system-navigation safe
+            // area. Disable NavigationBar's implicit inset handling here so
+            // the system inset is applied exactly once and stays predictable
+            // across Material 3 versions and gesture / three-button modes.
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 2.dp,
+        ) {
         NavigationBarItem(
             selected = screen == Screen.HOME,
             onClick = { onSelect(Screen.HOME) },
@@ -462,5 +514,30 @@ private fun MainBottomBar(
             },
             label = { Text(stringResource(R.string.tab_files)) },
         )
+        }
+    }
+}
+
+/**
+ * Owns the system navigation safe area for the app's bottom navigation.
+ *
+ * The background is deliberately outside windowInsetsPadding so it continues
+ * behind transparent Android navigation controls while the interactive
+ * NavigationBar content is measured above them. This is shared with the
+ * Compose UI test to verify inset placement independently of device mode.
+ */
+@Composable
+internal fun MainNavigationBarContainer(
+    modifier: Modifier = Modifier,
+    windowInsets: WindowInsets = WindowInsets.navigationBars,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .windowInsetsPadding(windowInsets),
+    ) {
+        content()
     }
 }
