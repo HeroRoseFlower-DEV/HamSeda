@@ -1157,7 +1157,8 @@ class MessagingEngine(
                 MessageType.ATTACHMENT_START -> onAttachmentStart(MessagingCodec.decodeAttachmentStart(plaintext), peerId)
                 MessageType.ATTACHMENT_CHUNK -> onAttachmentChunk(MessagingCodec.decodeAttachmentChunk(plaintext), peerId)
                 MessageType.ATTACHMENT_END -> onAttachmentEnd(MessagingCodec.decodeAttachmentEnd(plaintext), peerId)
-                MessageType.FILE_TRANSFER_ENDPOINT -> fileTransfers.onPeerEndpointFrame(plaintext)
+                MessageType.FILE_TRANSFER_ENDPOINT ->
+                    fileTransfers.onPeerEndpointFrame(plaintext, manager, peerId)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {

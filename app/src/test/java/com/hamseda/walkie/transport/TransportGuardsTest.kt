@@ -237,6 +237,21 @@ class PendingPeerGateTest {
     }
 
     @Test
+    fun recordStallForInstalledPeerEarnsCooldown() {
+        // Peer passed the HELLO gate (slot cleared on install) but failed
+        // session authentication: recordStallFor feeds the same cooldown.
+        val gate = gate()
+        repeat(3) { i ->
+            gate.recordStallFor(attacker, nowMs = i * 10_000L)
+        }
+        assertEquals(
+            PendingPeerGate.Claim.RejectedCooldown,
+            gate.tryClaim(attacker, nowMs = 30_000),
+        )
+        assertTrue(gate.tryClaim(legit, nowMs = 30_000) is PendingPeerGate.Claim.Accepted)
+    }
+
+    @Test
     fun clearReleasesWithoutPenalty() {
         val gate = gate()
         repeat(2) { i ->

@@ -68,17 +68,25 @@ class SingleFlightGate {
 }
 
 /**
- * Whether the Settings loading spinner has run long enough to be
- * replaced by a retry affordance: settings normally emit within a
- * frame or two, so still-null after [timeoutMs] means the read is
- * stuck (hung DataStore, dead collector) and spinning forever would
- * strand the user on a dead screen.
+ * Whether a loading spinner has run long enough to be replaced by a
+ * retry affordance: the awaited value (settings, the service binder,
+ * the profile name) normally arrives within a frame or two, so still
+ * not [loaded] after [timeoutMs] means the read/bind is stuck (hung
+ * DataStore, dead collector, service that never connects) and
+ * spinning forever would strand the user on a dead screen.
  */
-fun settingsLoadTimedOut(
+fun loadTimedOut(
     elapsedMs: Long,
     loaded: Boolean,
     timeoutMs: Long = 5_000L,
 ): Boolean = !loaded && timeoutMs > 0 && elapsedMs >= timeoutMs
+
+/** Settings-screen spelling of [loadTimedOut]; kept for its callers. */
+fun settingsLoadTimedOut(
+    elapsedMs: Long,
+    loaded: Boolean,
+    timeoutMs: Long = 5_000L,
+): Boolean = loadTimedOut(elapsedMs = elapsedMs, loaded = loaded, timeoutMs = timeoutMs)
 
 /**
  * Whether a file-requests deep link (notification tap) may navigate to

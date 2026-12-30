@@ -52,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -200,14 +201,22 @@ fun SettingsScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 if (settingsLoadTimedOutState) {
-                    // No dedicated "settings failed to load" string exists
-                    // yet; the Retry affordance alone still un-strands the
-                    // user (see report: add a proper message string).
-                    OutlinedButton(onClick = {
-                        settingsRetryNonce++
-                        vm.retrySettingsLoad()
-                    }) {
-                        Text(stringResource(R.string.retry))
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_load_failed),
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        OutlinedButton(onClick = {
+                            settingsRetryNonce++
+                            vm.retrySettingsLoad()
+                        }) {
+                            Text(stringResource(R.string.retry))
+                        }
                     }
                 } else {
                     CircularProgressIndicator()

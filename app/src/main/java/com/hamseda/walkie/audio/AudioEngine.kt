@@ -81,6 +81,30 @@ class AudioEngine(private val context: Context) : AudioPipeline {
     private var playbackThread: Thread? = null
     private var track: AudioTrack? = null
 
+    /**
+     * Codec+callback/buffer identity of the running streams. A start call
+     * for an already-running stream must never silently keep the old
+     * codec: same identity is idempotent, a different one is rejected
+     * (returns false) so the caller fails visibly. See
+     * [ActiveStreamIdentity].
+     */
+    private val captureIdentity = ActiveStreamIdentity()
+    private val playbackIdentity = ActiveStreamIdentity()
+    /** Live capture callback; swapped when PTT re-presses with a fresh lambda. */
+    @Volatile private var captureCallback: ((encoded: ByteArray, level: Float) -> Unit)? = null
+    /**
+     * Opus complexity learned by the previous capture on this engine
+     * (service-lifetime, across sessions). Restored into the next
+     * session's codec at capture start so it does not restart at maximum
+     * and re-learn this device's headroom. In-memory only: persisting
+     * across process death would need a preferences read/write here
+     * (context is available) — deliberately not done, a stale learned
+     * level from different thermal conditions is worse than re-learning.
+     */
+    @Volatile private var learnedOpusComplexity: Int? = null
+    /** Terminal release latch; [release] is idempotent and final. */
+    private val released = AtomicBoolean(false)
+
     // Playback worker owns these aggregates; they distinguish output write stalls
     // from gaps in incoming media, without logging per-frame audio data.
     private var playbackWriteWindowFrames = 0
@@ -301,15 +325,44 @@ class AudioEngine(private val context: Context) : AudioPipeline {
      */
     override fun startCapture(codec: AudioCodec, onFrame: (encoded: ByteArray, level: Float) -> Unit): Boolean =
         synchronized(captureLifecycleLock) {
-            if (captureRunning.get()) return@synchronized true
-            startCaptureLocked(codec, onFrame)
+            if (released.get()) {
+                Log.w(TAG, "startCapture rejected: engine released")
+                return@synchronized false
+            }
+            when (captureIdentity.decision(
+                running = captureRunning.get(),
+                newCodec = codec,
+                newAux = onFrame,
+                auxMustMatch = false,
+            )) {
+                ActiveStreamIdentity.Decision.ALREADY_RUNNING -> {
+                    // Same codec, fresh PTT callback: swap the live
+                    // callback so frames go to the new session handler,
+                    // never silently to the previous one.
+                    captureCallback = onFrame
+                    captureIdentity.updateAux(onFrame)
+                    true
+                }
+                ActiveStreamIdentity.Decision.REJECT_DIFFERENT -> {
+                    Log.w(TAG, "startCapture rejected: already capturing with a different codec")
+                    false
+                }
+                ActiveStreamIdentity.Decision.START_NEW ->
+                    startCaptureLocked(codec, onFrame)
+            }
         }
 
     private fun startCaptureLocked(
         codec: AudioCodec,
         onFrame: (encoded: ByteArray, level: Float) -> Unit,
     ): Boolean {
-        if (captureRunning.get()) return true
+        // startCapture already decided START_NEW under the same lock;
+        // reaching here while running would mean silently keeping the old
+        // codec, so fail visibly instead.
+        if (captureRunning.get()) {
+            Log.w(TAG, "startCaptureLocked called while capture already running")
+            return false
+        }
         // The UI requests RECORD_AUDIO before PTT, but the engine must not
         // assume it: fail closed with a clear error instead of throwing
         // SecurityException (also satisfies lint's MissingPermission check).
@@ -360,6 +413,20 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         recorder = rec
         captureRunning.set(true)
         val generation = ++captureGeneration
+        captureIdentity.bind(codec, onFrame, generation)
+        captureCallback = onFrame
+        // Continue at the complexity the previous session learned on this
+        // device instead of restarting at maximum (no-op for the same
+        // codec instance across PTT presses).
+        (codec as? OpusCodec)?.let { opus ->
+            learnedOpusComplexity?.let { learned ->
+                try {
+                    opus.restoreLearnedComplexity(learned)
+                } catch (e: Exception) {
+                    Log.w(TAG, "learned complexity restore failed: ${e.javaClass.simpleName}")
+                }
+            }
+        }
         applyAudioMode(force = true)
         AppLog.log(
             TAG,
@@ -577,7 +644,12 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                     break
                 }
                 try {
-                    onFrame(encoded, level)
+                    // Invoke the *current* callback (PTT re-press may have
+                    // swapped it), and only while this worker is still the
+                    // live generation.
+                    if (captureGeneration == generation) {
+                        captureCallback?.invoke(encoded, level)
+                    }
                 } catch (e: Exception) {
                     // The encode itself succeeded (bytes were produced
                     // above); this is the delivery callback failing.
@@ -599,6 +671,9 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                         }
                         try { recorder?.release() } catch (_: Exception) {}
                         recorder = null
+                        rememberLearnedComplexity(codec)
+                        captureIdentity.clear(generation)
+                        captureCallback = null
                     }
                 }
                 if (diedUnexpectedly) {
@@ -634,9 +709,17 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             // when capture never started or already stopped (or its worker
             // died and cleaned up). A repeat stop must not bump the
             // generation or release playback's audio-focus holder.
-            if (!captureRunning.get() && recorder == null && !captureFocusHeld) return
+            if (!captureRunning.get() && recorder == null && !captureFocusHeld) {
+                rememberLearnedComplexity(captureIdentity.codec)
+                captureIdentity.clear()
+                captureCallback = null
+                return
+            }
             captureRunning.set(false)
             captureGeneration++
+            rememberLearnedComplexity(captureIdentity.codec)
+            captureIdentity.clear()
+            captureCallback = null
             val worker = captureThread
             captureThread = null
             val activeRecorder = recorder
@@ -658,6 +741,11 @@ class AudioEngine(private val context: Context) : AudioPipeline {
     }
 
     override val isCapturing: Boolean get() = captureRunning.get()
+
+    /** Records the codec's current complexity for the next session. */
+    private fun rememberLearnedComplexity(codec: AudioCodec?) {
+        (codec as? OpusCodec)?.let { learnedOpusComplexity = it.encoderComplexityInUse }
+    }
 
     // ------------------------------------------------------------- playback
 
@@ -744,7 +832,23 @@ class AudioEngine(private val context: Context) : AudioPipeline {
 
     override fun startPlayback(codec: AudioCodec, buffer: JitterBuffer): Boolean =
         synchronized(playbackLifecycleLock) {
-        if (playbackRunning.get()) return true
+        if (released.get()) {
+            Log.w(TAG, "startPlayback rejected: engine released")
+            return false
+        }
+        when (playbackIdentity.decision(
+            running = playbackRunning.get(),
+            newCodec = codec,
+            newAux = buffer,
+            auxMustMatch = true,
+        )) {
+            ActiveStreamIdentity.Decision.ALREADY_RUNNING -> return true
+            ActiveStreamIdentity.Decision.REJECT_DIFFERENT -> {
+                Log.w(TAG, "startPlayback rejected: already playing with a different codec/buffer")
+                return false
+            }
+            ActiveStreamIdentity.Decision.START_NEW -> Unit
+        }
         // A failed worker may have stopped playback without going through the
         // normal session teardown. Never overlap workers or reuse a live track.
         val previousWorker = playbackThread
@@ -895,6 +999,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         // worker and cleared playbackRunning + reset the jitter buffer
         // under it, silently killing live playback mid-session.
         val generation = ++playbackGeneration
+        playbackIdentity.bind(codec, buffer, generation)
         playbackThread = Thread({
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -1068,6 +1173,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                 if (playbackGeneration == generation) {
                     playbackRunning.set(false)
                     buffer.reset()
+                    playbackIdentity.clear(generation)
                 }
                 last?.fill(0)
                 silence.fill(0)
@@ -1389,8 +1495,12 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             // refresh the zombie timestamp, or release capture's
             // audio-focus holder. A failed worker leaves track/focus
             // behind, so that first cleanup stop still runs in full.
-            if (!playbackRunning.get() && track == null && !playbackFocusHeld) return
+            if (!playbackRunning.get() && track == null && !playbackFocusHeld) {
+                playbackIdentity.clear()
+                return
+            }
             playbackRunning.set(false)
+            playbackIdentity.clear()
             val worker = playbackThread
             val activeTrack = track
             var interrupted = false
@@ -1722,13 +1832,45 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         }
     }
 
+    /** Abandons any remaining audio-focus holders regardless of side. */
+    private fun forceAbandonAllFocus() {
+        synchronized(focusLock) {
+            captureFocusHeld = false
+            playbackFocusHeld = false
+            focusHolders = 0
+            focusRequest?.let {
+                try {
+                    audioManager.abandonAudioFocusRequest(it)
+                } catch (_: Exception) {}
+            }
+            focusRequest = null
+        }
+    }
+
     /**
-     * Release framework registrations. Must be safe to call on the main
-     * thread: it does NOT stop capture/playback synchronously — the
-     * session's teardown already queued those on the audio executor, and
-     * AudioRecord/AudioTrack teardown can block on the HAL.
+     * Terminal, idempotent release: stops capture and playback (each stop
+     * abandons its own focus holder and restores routing when idle),
+     * force-abandons any focus holder left behind, then unregisters the
+     * framework callbacks. A second call is a no-op, and start calls
+     * after release fail visibly instead of reviving a half-registered
+     * engine. The stops join their workers with bounded timeouts, so
+     * this can block briefly on HAL teardown — call it from service
+     * teardown, not from a latency-sensitive path.
      */
     fun release() {
+        if (!released.compareAndSet(false, true)) return
+        try {
+            stopCapture()
+        } catch (e: Exception) {
+            Log.w(TAG, "release: stopCapture failed: ${e.javaClass.simpleName}")
+        }
+        try {
+            stopPlayback()
+        } catch (e: Exception) {
+            Log.w(TAG, "release: stopPlayback failed: ${e.javaClass.simpleName}")
+        }
+        forceAbandonAllFocus()
+        restoreAudioModeIfIdle()
         try {
             context.unregisterReceiver(routeReceiver)
         } catch (_: IllegalArgumentException) {}

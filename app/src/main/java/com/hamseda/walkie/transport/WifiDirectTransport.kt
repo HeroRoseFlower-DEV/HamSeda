@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -2144,6 +2145,40 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         }
     }
 
+    /**
+     * Re-listen reset: disconnect, then wait (bounded) for the async radio
+     * cleanup — cancelConnect, stop listen/discovery mode, removeGroup —
+     * to finish before the session layer listens again. Without the join,
+     * the fresh listen() could pick up the stale group still held by the
+     * unauthenticated peer that just burned the attempt. On timeout we
+     * proceed anyway: listen()'s existing-group verification is the
+     * backstop, and blocking forever would burn the listen intent worse.
+     */
+    override suspend fun resetForRelisten() {
+        disconnect()
+        val cleanup = radioCleanupJob ?: return
+        val finished = withTimeoutOrNull(RELISTEN_CLEANUP_TIMEOUT_MS) {
+            cleanup.join()
+            true
+        }
+        if (finished == null) {
+            AppLog.log(
+                TAG,
+                "re-listen radio cleanup still running after " +
+                    "${RELISTEN_CLEANUP_TIMEOUT_MS}ms; proceeding to re-listen",
+            )
+        }
+    }
+
+    override fun noteUnauthenticatedPeerFailure() {
+        // The peer passed the HELLO-preamble gate but failed session
+        // authentication: feed the gate's stall/cooldown accounting so
+        // repeat garbage earns a cooldown on the next owner accept.
+        val address = connectedSocket?.inetAddress?.hostAddress ?: return
+        pendingPeerGate.recordStallFor(address, SystemClock.elapsedRealtime())
+        AppLog.log(TAG, "recorded unauthenticated peer failure toward gate cooldown")
+    }
+
     override fun close() {
         scope.launch {
             disconnect()
@@ -2517,5 +2552,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
 
         /** Gate key when the remote address cannot be read (shared slot). */
         private const val UNKNOWN_PENDING_PEER = "unknown-owner-peer"
+        /** Bounded join of async radio cleanup before a re-listen. */
+        private const val RELISTEN_CLEANUP_TIMEOUT_MS = 12_000L
     }
 }

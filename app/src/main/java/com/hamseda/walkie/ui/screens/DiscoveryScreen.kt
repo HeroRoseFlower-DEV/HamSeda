@@ -88,6 +88,7 @@ private const val PENDING_SCAN = "scan"
 private const val PENDING_CONNECT = "connect"
 private const val PENDING_LISTEN = "listen"
 private const val PENDING_DISCOVERABLE = "discoverable"
+private const val PENDING_DISCOVERABLE_PERM = "discoverable_perm"
 
 @Composable
 fun DiscoveryScreen(
@@ -355,7 +356,12 @@ fun DiscoveryScreen(
                 }
             }
             PENDING_LISTEN -> doListen()
-            // PENDING_DISCOVERABLE (or null): no follow-up needed.
+            // Advertise permission granted while already listening: now
+            // show the system discoverability prompt.
+            PENDING_DISCOVERABLE_PERM -> requestDiscoverable()
+            // PENDING_DISCOVERABLE (or null): no follow-up needed. The
+            // discoverability result itself also bumps grantNonce, so
+            // handling it here would re-launch the prompt in a loop.
             else -> Unit
         }
     }
@@ -432,12 +438,38 @@ fun DiscoveryScreen(
             // and connecting needs the peer to be *listening* too. The card
             // button runs the full flow (make visible → listen), same as
             // the Listen button below.
-            if (activeType == TransportType.BLUETOOTH) {
+            // Hide the card while a session is active in any role other
+            // than waiting-incoming: its button used to run doListen(),
+            // whose restartIdle() would end an outgoing/live session.
+            val waitingIncoming = phase != SessionManager.Phase.IDLE &&
+                sessionRole == SessionManager.Role.INCOMING &&
+                transportState == TransportState.IDLE
+            if (activeType == TransportType.BLUETOOTH &&
+                (phase == SessionManager.Phase.IDLE || waitingIncoming)
+            ) {
                 item {
                     DiscoverabilityCard(
                         discoverable = discoverable,
-                        listening = phase != SessionManager.Phase.IDLE,
-                        onMakeVisibleAndListen = { doListen() },
+                        listening = waitingIncoming,
+                        enabled = !starting,
+                        onMakeVisibleAndListen = {
+                            if (waitingIncoming) {
+                                // Already listening: only (re)request
+                                // discoverability, never restart the wait.
+                                val missingAdvertise =
+                                    PermissionHelper.missingBluetoothAdvertisePermission(context)
+                                if (missingAdvertise.isNotEmpty()) {
+                                    launchPermissions(
+                                        missingAdvertise,
+                                        PENDING_DISCOVERABLE_PERM,
+                                    )
+                                } else {
+                                    requestDiscoverable()
+                                }
+                            } else {
+                                doListen()
+                            }
+                        },
                     )
                 }
             }
@@ -920,6 +952,7 @@ private fun transportErrorMessage(e: com.hamseda.walkie.transport.TransportError
 private fun DiscoverabilityCard(
     discoverable: Boolean,
     listening: Boolean,
+    enabled: Boolean = true,
     onMakeVisibleAndListen: () -> Unit,
 ) {
     val ready = discoverable && listening
@@ -962,6 +995,7 @@ private fun DiscoverabilityCard(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = onMakeVisibleAndListen,
+                    enabled = enabled,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                 ) {

@@ -267,6 +267,18 @@ internal class PendingPeerGate(
     @Synchronized
     fun pendingAddress(): String? = pendingAddress
 
+    /**
+     * Record a stall for a peer that already passed the gate (HELLO
+     * preamble shape check) but was then rejected by the session layer
+     * before authentication. The slot was cleared on install, so this
+     * only feeds the stall history/cooldown — the peer's next connection
+     * attempt is subject to the same cooldown as a gate stall.
+     */
+    @Synchronized
+    fun recordStallFor(address: String, nowMs: Long) {
+        recordStall(address.lowercase(), nowMs)
+    }
+
     private fun recordStall(address: String, nowMs: Long) {
         val history = stallHistory.getOrPut(address) { mutableListOf() }
         history.removeAll { nowMs - it > stallWindowMs }

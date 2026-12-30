@@ -89,6 +89,39 @@ class UiActionGuardsTest {
     }
 
     @Test
+    fun `startup spinner times out only while still loading`() {
+        // Service bind / profile read: same bound as the settings spinner.
+        assertFalse(loadTimedOut(elapsedMs = 0, loaded = false))
+        assertFalse(loadTimedOut(elapsedMs = 4_999, loaded = false))
+        assertTrue(loadTimedOut(elapsedMs = 5_000, loaded = false))
+        assertTrue(loadTimedOut(elapsedMs = 60_000, loaded = false))
+        // A late arrival never shows the retry state.
+        assertFalse(loadTimedOut(elapsedMs = 60_000, loaded = true))
+        // Degenerate inputs never fire.
+        assertFalse(loadTimedOut(elapsedMs = 60_000, loaded = false, timeoutMs = 0))
+        assertFalse(loadTimedOut(elapsedMs = 60_000, loaded = false, timeoutMs = -1))
+        assertFalse(loadTimedOut(elapsedMs = -1, loaded = false))
+    }
+
+    @Test
+    fun `load timeout honours a custom timeout`() {
+        assertFalse(loadTimedOut(elapsedMs = 999, loaded = false, timeoutMs = 1_000))
+        assertTrue(loadTimedOut(elapsedMs = 1_000, loaded = false, timeoutMs = 1_000))
+    }
+
+    @Test
+    fun `settings spelling delegates to the general guard`() {
+        for (elapsed in listOf(0L, 4_999L, 5_000L, 60_000L)) {
+            for (loaded in listOf(false, true)) {
+                assertEquals(
+                    loadTimedOut(elapsedMs = elapsed, loaded = loaded),
+                    settingsLoadTimedOut(elapsedMs = elapsed, loaded = loaded),
+                )
+            }
+        }
+    }
+
+    @Test
     fun `file requests wait out blocked navigation`() {
         assertTrue(shouldOpenFileRequests(requested = true, navigationBlocked = false))
         // Profile gate / SAS pairing: stay put, request remains pending.

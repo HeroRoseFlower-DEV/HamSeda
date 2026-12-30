@@ -195,7 +195,12 @@ class ProfilePhotoStore(private val appContext: Context) {
             synchronized(FILE_LOCK) {
                 try {
                     if (!file.isFile) return@withContext false
-                    val fileBytes = file.readBytes()
+                    // Bounded read: a corrupted/replaced photo file must
+                    // not be loaded whole just to hash-compare it. An
+                    // oversize file cannot match a valid photo hash, so
+                    // it is left in place (never blindly deleted).
+                    val fileBytes = readBytesCapped(file, Protocol.PROFILE_PHOTO_MAX_BYTES)
+                        ?: return@withContext false
                     val actual = try {
                         MessageDigest.getInstance("SHA-256").digest(fileBytes)
                     } finally {
@@ -317,4 +322,25 @@ class ProfilePhotoStore(private val appContext: Context) {
          */
         private val FILE_LOCK = Any()
     }
+}
+
+/**
+ * Reads [file] fully only if it is at most [maxBytes] long; returns
+ * null without loading the whole file when it exceeds the cap. The
+ * length pre-check is backed by a bounded stream read so a file that
+ * grows between check and read still cannot exceed the cap in memory.
+ */
+internal fun readBytesCapped(file: File, maxBytes: Int): ByteArray? {
+    if (maxBytes < 0 || file.length() > maxBytes) return null
+    val out = ByteArrayOutputStream()
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toByteArray()
 }

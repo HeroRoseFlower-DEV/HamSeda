@@ -2,6 +2,7 @@ package com.hamseda.walkie.transport
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -154,5 +155,86 @@ class TransportStateMachineTest {
                 ),
             )
         }
+    }
+
+    // ---- HybridBluetoothTransport final publish ----
+
+    @Test
+    fun hybridListen_classicConnectedDuringLeSetup_staysConnected() {
+        // Classic peer connected while LE listen setup was still running;
+        // the final publish must not overwrite CONNECTED with IDLE.
+        assertEquals(
+            TransportState.CONNECTED,
+            hybridListenFinalState(
+                classicState = TransportState.CONNECTED,
+                leState = TransportState.IDLE,
+                classicReady = true,
+                leReady = true,
+            ),
+        )
+        assertEquals(
+            TransportState.CONNECTED,
+            hybridListenFinalState(
+                classicState = TransportState.FAILED,
+                leState = TransportState.CONNECTED,
+                classicReady = false,
+                leReady = true,
+            ),
+        )
+    }
+
+    @Test
+    fun hybridListen_oneChildReady_waitsIdle_bothDeadFails() {
+        assertEquals(
+            TransportState.IDLE,
+            hybridListenFinalState(
+                TransportState.FAILED, TransportState.IDLE,
+                classicReady = false, leReady = true,
+            ),
+        )
+        assertEquals(
+            TransportState.FAILED,
+            hybridListenFinalState(
+                TransportState.FAILED, TransportState.FAILED,
+                classicReady = false, leReady = false,
+            ),
+        )
+        assertEquals(
+            TransportState.UNAVAILABLE,
+            hybridListenFinalState(
+                TransportState.UNAVAILABLE, TransportState.UNAVAILABLE,
+                classicReady = false, leReady = false,
+            ),
+        )
+    }
+
+    @Test
+    fun hybridDiscovery_connectedDuringSetup_winsOverDiscoveringAndFailed() {
+        assertEquals(
+            TransportState.CONNECTED,
+            hybridDiscoveryFinalState(
+                TransportState.CONNECTED, TransportState.DISCOVERING, started = true,
+            ),
+        )
+        assertEquals(
+            TransportState.DISCOVERING,
+            hybridDiscoveryFinalState(
+                TransportState.DISCOVERING, TransportState.FAILED, started = true,
+            ),
+        )
+        assertEquals(
+            TransportState.FAILED,
+            hybridDiscoveryFinalState(
+                TransportState.FAILED, TransportState.FAILED, started = false,
+            ),
+        )
+    }
+
+    @Test
+    fun hybridBothChildrenDead_requiresBothTerminal() {
+        assertTrue(hybridBothChildrenDead(TransportState.FAILED, TransportState.UNAVAILABLE))
+        assertFalse(hybridBothChildrenDead(TransportState.FAILED, TransportState.IDLE))
+        assertFalse(hybridBothChildrenDead(TransportState.IDLE, TransportState.IDLE))
+        assertFalse(hybridBothChildrenDead(TransportState.CONNECTED, TransportState.FAILED))
     }
 }

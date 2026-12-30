@@ -2,6 +2,8 @@ package com.hamseda.walkie
 
 import com.hamseda.walkie.audio.JitterBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,7 +40,8 @@ class JitterBufferTest {
         assertEquals(0L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
         assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
 
-        clock.now += 39
+        // Default gap wait is one 20 ms frame period.
+        clock.now += 19
         assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
         clock.now += 1
         val lost = jb.takeNext()
@@ -99,7 +102,7 @@ class JitterBufferTest {
     @Test
     fun `queue is capped - no runaway buffering`() {
         val clock = Clock()
-        val jb = JitterBuffer(targetFrames = 1000, maxFrames = 10, nowMs = clock::get)
+        val jb = JitterBuffer(targetFrames = 10, maxFrames = 10, nowMs = clock::get)
         repeat(50) { jb.push(it.toLong(), payload(it.toLong())) }
         assertTrue(jb.bufferedFrames() <= 10)
     }
@@ -159,7 +162,7 @@ class JitterBufferTest {
         assertEquals(4, jb.bufferedFrames())
     }
     @Test
-    fun `hs12 queue overflow advances past an evicted expected frame`() {
+    fun `hs12 queue overflow emits Lost with FEC for an evicted expected frame`() {
         val clock = Clock()
         val jb = JitterBuffer(targetFrames = 2, maxFrames = 3, maxWaitMs = 100, nowMs = clock::get)
         jb.push(0, payload(0))
@@ -169,9 +172,106 @@ class JitterBufferTest {
         // Queue is [1,2,3], nextSeq=1. Pushing 4 evicts expected seq 1.
         jb.push(3, payload(3))
         jb.push(4, payload(4))
-        val next = jb.takeNext()
-        assertTrue("playhead should skip the evicted frame without a timeout", next is JitterBuffer.TakeResult.Frame)
-        assertEquals(2L, (next as JitterBuffer.TakeResult.Frame).packet.seq)
+        // No timeout wait and no silent skip: Lost(1) immediately, with
+        // seq 2's payload for FEC since exactly one frame is missing.
+        val lost = jb.takeNext()
+        assertTrue(lost is JitterBuffer.TakeResult.Lost)
+        val lostResult = lost as JitterBuffer.TakeResult.Lost
+        assertEquals(1L, lostResult.skippedSeq)
+        assertTrue(lostResult.nextPacketForFec?.contentEquals(payload(2)) == true)
+        lostResult.nextPacketForFec?.fill(0) // copy; queued seq 2 stays intact
+        assertEquals(2L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        assertEquals(1L, jb.lost)
+    }
+
+    @Test
+    fun `stale expiry of expected frame emits Lost with FEC`() {
+        val clock = Clock()
+        val jb = JitterBuffer(targetFrames = 2, maxLateMs = 180, nowMs = clock::get)
+        jb.push(0, payload(0))
+        jb.push(1, payload(1))
+        assertEquals(0L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        clock.now += 100
+        jb.push(2, payload(2)) // fresh
+        clock.now += 100 // seq 1 is now 200 ms old (stale), seq 2 is 100 ms
+        val lost = jb.takeNext()
+        assertTrue(lost is JitterBuffer.TakeResult.Lost)
+        val lostResult = lost as JitterBuffer.TakeResult.Lost
+        assertEquals(1L, lostResult.skippedSeq)
+        assertTrue(lostResult.nextPacketForFec?.contentEquals(payload(2)) == true)
+        lostResult.nextPacketForFec?.fill(0)
+        assertEquals(2L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        assertEquals(1L, jb.lost)
+        assertEquals(1L, jb.droppedStale)
+    }
+
+    @Test
+    fun `eviction across a gap emits Lost in order with FEC only for the last missing`() {
+        val clock = Clock()
+        val jb = JitterBuffer(targetFrames = 2, maxFrames = 3, maxWaitMs = 20, nowMs = clock::get)
+        jb.push(0, payload(0))
+        jb.push(1, payload(1))
+        assertEquals(0L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        // nextSeq=1; queue becomes [1,3,4], then pushing 5 evicts seq 1.
+        jb.push(3, payload(3))
+        jb.push(4, payload(4))
+        jb.push(5, payload(5))
+        // Lost(1): head is 3, two frames missing, so no FEC payload.
+        val lost1 = jb.takeNext() as JitterBuffer.TakeResult.Lost
+        assertEquals(1L, lost1.skippedSeq)
+        assertNull(lost1.nextPacketForFec)
+        // Gap for seq 2 waits one frame period, then Lost(2) with FEC
+        // from seq 3 (exactly one missing at that point).
+        assertTrue(jb.takeNext() is JitterBuffer.TakeResult.NotReady)
+        clock.now += 20
+        val lost2 = jb.takeNext() as JitterBuffer.TakeResult.Lost
+        assertEquals(2L, lost2.skippedSeq)
+        assertTrue(lost2.nextPacketForFec?.contentEquals(payload(3)) == true)
+        assertEquals(3L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        assertEquals(2L, jb.lost)
+    }
+
+    @Test
+    fun `huge sequence jump collapses concealment debt`() {
+        val clock = Clock()
+        val jb = JitterBuffer(targetFrames = 2, maxFrames = 8, maxWaitMs = 20, nowMs = clock::get)
+        jb.push(0, payload(0))
+        jb.push(100, payload(100))
+        assertEquals(0L, (jb.takeNext() as JitterBuffer.TakeResult.Frame).packet.seq)
+        // Gap of 99 collapses to at most maxFrames Lost results.
+        var lostCount = 0
+        var firstSkipped = -1L
+        repeat(20) {
+            clock.now += 20
+            when (val r = jb.takeNext()) {
+                is JitterBuffer.TakeResult.Lost -> {
+                    if (firstSkipped == -1L) firstSkipped = r.skippedSeq
+                    lostCount++
+                }
+                is JitterBuffer.TakeResult.Frame -> {
+                    assertEquals(100L, r.packet.seq)
+                    assertEquals(92L, firstSkipped)
+                    assertEquals(8, lostCount)
+                    return
+                }
+                JitterBuffer.TakeResult.NotReady -> Unit
+            }
+        }
+        throw AssertionError("frame 100 never played")
+    }
+
+    @Test
+    fun `invalid constructor parameters throw`() {
+        assertThrows(IllegalArgumentException::class.java) { JitterBuffer(targetFrames = 0) }
+        assertThrows(IllegalArgumentException::class.java) { JitterBuffer(targetFrames = -1) }
+        assertThrows(IllegalArgumentException::class.java) {
+            JitterBuffer(targetFrames = 4, maxFrames = 3)
+        }
+        assertThrows(IllegalArgumentException::class.java) { JitterBuffer(maxFrames = 0) }
+        assertThrows(IllegalArgumentException::class.java) { JitterBuffer(maxLateMs = -1) }
+        assertThrows(IllegalArgumentException::class.java) { JitterBuffer(maxWaitMs = -1) }
+        // Boundary values are valid.
+        JitterBuffer(targetFrames = 1, maxFrames = 1, maxLateMs = 0, maxWaitMs = 0)
     }
 
 

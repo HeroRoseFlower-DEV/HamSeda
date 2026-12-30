@@ -202,13 +202,16 @@ class VoiceService : Service() {
                     .also { sessionCpuWakeLock = it }
             }
             try {
-                if (!lock.isHeld) {
-                    // Bounded as a backstop: if the phase machine ever
-                    // wedges without emitting IDLE, an unbounded lock
-                    // would drain the battery until process death. A
-                    // voice session longer than this is not realistic;
-                    // the next phase change re-acquires if still needed.
-                    lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                // Bounded as a backstop: if the phase machine ever
+                // wedges without emitting IDLE, an unbounded lock
+                // would drain the battery until process death.
+                // Re-acquiring an already-held, non-reference-counted
+                // lock refreshes its timeout, so every phase update
+                // during a long session pushes the backstop out instead
+                // of letting it expire mid-session.
+                val wasHeld = lock.isHeld
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                if (!wasHeld) {
                     AppLog.log(TAG, "partial CPU wake lock acquired for active voice session")
                 }
             } catch (e: RuntimeException) {

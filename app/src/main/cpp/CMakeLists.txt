@@ -20,7 +20,9 @@ set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_CUSTOM_MODES OFF CACHE BOOL "" FORCE)
 set(OPUS_DRED OFF CACHE BOOL "" FORCE)
 set(OPUS_OSCE OFF CACHE BOOL "" FORCE)
-set(OPUS_ENABLE_FLOAT_API ON CACHE BOOL "" FORCE)
+# The JNI bridge uses only the int16 API (opus_encode/opus_decode); the
+# float API is dead code in the APK, so do not compile it in.
+set(OPUS_ENABLE_FLOAT_API OFF CACHE BOOL "" FORCE)
 set(OPUS_HARDENING ON CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
@@ -34,6 +36,9 @@ endif()
 
 add_library(hamseda_opus_jni SHARED opus_jni.cpp)
 target_compile_features(hamseda_opus_jni PRIVATE cxx_std_17)
+# Warnings for our bridge only (not the vendored opus target, and not
+# -Werror: an NDK upgrade must not break the build on a new diagnostic).
+target_compile_options(hamseda_opus_jni PRIVATE -Wall -Wextra)
 target_include_directories(hamseda_opus_jni PRIVATE "${opus_SOURCE_DIR}/include")
 target_link_libraries(hamseda_opus_jni PRIVATE opus)
 

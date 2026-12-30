@@ -331,9 +331,13 @@ class SessionHandshakeTest {
         }
         val rig = newRig(interceptA = tamper)
         rig.start()
-        rig.await("receiver rejects uncommitted change") {
-            rig.b.phase.value == SessionManager.Phase.IDLE &&
-                rig.b.error.value == SessionManager.SessionError.AUTH_MISMATCH
+        // Unauthenticated commitment mismatch on the incoming side: the
+        // attempt is rejected but the listen intent survives — B
+        // re-listens (bounded) instead of going IDLE.
+        rig.await("receiver rejects uncommitted change and re-listens") {
+            rig.b.phase.value == SessionManager.Phase.CONNECTING_TRANSPORT &&
+                rig.b.role.value == SessionManager.Role.INCOMING &&
+                rig.tb.listenCount.get() >= 2
         }
         assertNull(rig.b.sasCode.value)
         assertTrue(rig.a.phase.value != SessionManager.Phase.IN_SESSION)
@@ -454,9 +458,10 @@ class SessionHandshakeTest {
         val rig = newRig(interceptA = tamperSignature)
         try {
             rig.start()
-            rig.await("altered identity signature rejected") {
-                rig.b.phase.value == SessionManager.Phase.IDLE &&
-                    rig.b.error.value == SessionManager.SessionError.AUTH_MISMATCH
+            rig.await("altered identity signature rejected and re-listens") {
+                rig.b.phase.value == SessionManager.Phase.CONNECTING_TRANSPORT &&
+                    rig.b.role.value == SessionManager.Role.INCOMING &&
+                    rig.tb.listenCount.get() >= 2
             }
             assertNull(rig.b.sasCode.value)
             assertTrue(rig.a.phase.value != SessionManager.Phase.IN_SESSION)

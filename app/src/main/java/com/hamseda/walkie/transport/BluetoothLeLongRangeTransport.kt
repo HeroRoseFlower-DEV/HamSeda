@@ -21,7 +21,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
@@ -135,6 +138,79 @@ class BluetoothLeLongRangeTransport(
     )
     @Volatile private var pendingPeerTimer: Job? = null
 
+    @Volatile private var receiverRegistered = false
+
+    /**
+     * Adapter-state receiver: Bluetooth-off mid-listen/connect must
+     * publish FAILED/RadioDisabled instead of silently leaving dead
+     * advertising/GATT resources the session waits on forever.
+     */
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val extraState = intent.getIntExtra(
+                BluetoothAdapter.EXTRA_STATE,
+                BluetoothAdapter.STATE_ON,
+            )
+            if (extraState != BluetoothAdapter.STATE_OFF &&
+                extraState != BluetoothAdapter.STATE_TURNING_OFF
+            ) return
+            // Confirm against the adapter: a spoofed broadcast must not
+            // kill a live session while Bluetooth is actually on.
+            val adapterState = try {
+                adapter?.state
+            } catch (_: SecurityException) {
+                null
+            }
+            if (adapterState == BluetoothAdapter.STATE_ON) return
+            onAdapterOff()
+        }
+    }
+
+    private fun registerReceiver() {
+        if (receiverRegistered) return
+        try {
+            val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+            receiverRegistered = true
+        } catch (e: Exception) {
+            AppLog.log(TAG, "LE adapter receiver register failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun unregisterReceiver() {
+        if (!receiverRegistered) return
+        try {
+            context.unregisterReceiver(receiver)
+        } catch (_: IllegalArgumentException) {}
+        receiverRegistered = false
+    }
+
+    private fun onAdapterOff() {
+        scope.launch {
+            mutex.withLock {
+                val wasActive = acceptingIncoming ||
+                    _state.value == TransportState.CONNECTING ||
+                    _state.value == TransportState.CONNECTED ||
+                    _state.value == TransportState.DISCOVERING
+                _discoverable.value = false
+                if (!wasActive) return@withLock
+                AppLog.log(TAG, "Bluetooth adapter off while LE active (state=${_state.value}); failing")
+                generation.incrementAndGet()
+                acceptingIncoming = false
+                releaseResourcesLocked()
+                _error.value = TransportError.RadioDisabled(
+                    TransportType.BLUETOOTH_LE_LONG_RANGE,
+                )
+                _state.value = TransportState.FAILED
+            }
+        }
+    }
+
     /** Shared write progress so a queued sender is not declared stalled. */
     @Volatile private var lastWriteProgressNanos: Long = 0L
     private val peerLock = Any()
@@ -172,6 +248,7 @@ class BluetoothLeLongRangeTransport(
             return Availability(false, false, "le_coded_phy_or_extended_advertising_unsupported")
         }
         val a = adapter ?: return Availability(false, false, "bluetooth_unsupported")
+        registerReceiver()
         val enabled = try {
             a.isEnabled
         } catch (_: SecurityException) {
@@ -393,6 +470,13 @@ class BluetoothLeLongRangeTransport(
 
     @SuppressLint("MissingPermission")
     override suspend fun listen() {
+        // Idempotent: already listening (setup in flight or advertising).
+        // A redundant listen() must not bump the generation and tear down
+        // the live listener/advertising a peer may be connecting to.
+        if (acceptingIncoming) {
+            AppLog.log(TAG, "LE listen ignored: already listening")
+            return
+        }
         // A redundant listen() must not overwrite a live session's state
         // with a preflight failure below.
         if (_state.value == TransportState.CONNECTED ||
@@ -401,6 +485,7 @@ class BluetoothLeLongRangeTransport(
             AppLog.log(TAG, "LE listen ignored: state=${_state.value}")
             return
         }
+        registerReceiver()
         val missing = (
             PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false) +
                 PermissionHelper.missingBluetoothAdvertisePermission(context)
@@ -431,7 +516,8 @@ class BluetoothLeLongRangeTransport(
         // so a disconnect that lands mid-setup closes what was published
         // and this attempt closes whatever it created afterwards.
         val attempt = mutex.withLock {
-            if (_state.value == TransportState.CONNECTED ||
+            if (acceptingIncoming ||
+                _state.value == TransportState.CONNECTED ||
                 _state.value == TransportState.CONNECTING
             ) return
             // Invalidate every callback from the previous listener/session
@@ -744,6 +830,7 @@ class BluetoothLeLongRangeTransport(
             AppLog.log(TAG, "LE connect ignored: state=${_state.value}")
             return
         }
+        registerReceiver()
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
@@ -1536,8 +1623,21 @@ class BluetoothLeLongRangeTransport(
         }
     }
 
+    override fun noteUnauthenticatedPeerFailure() {
+        val address = gattPeerDevice?.address ?: try {
+            l2capSocket?.remoteDevice?.address
+        } catch (_: SecurityException) {
+            null
+        } ?: return
+        pendingPeerGate.recordStallFor(address, SystemClock.elapsedRealtime())
+        AppLog.log(TAG, "recorded unauthenticated peer failure toward gate cooldown")
+    }
+
     override fun close() {
-        scope.launch { disconnect() }.invokeOnCompletion { scope.cancel() }
+        scope.launch { disconnect() }.invokeOnCompletion {
+            unregisterReceiver()
+            scope.cancel()
+        }
     }
 
     companion object {

@@ -179,6 +179,9 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     }
 
     fun startScan() {
+        // Never scan over a live/waiting session: discovery would tear
+        // down the listener (hybrid refuses too, this keeps the UI honest).
+        if (deps.manager.phase.value != SessionManager.Phase.IDLE || _starting.value) return
         viewModelScope.launch {
             // A permission revoked between the UI check and this call makes
             // startDiscovery throw SecurityException; uncaught in
@@ -258,6 +261,17 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
 
     /** Listen for an incoming connection on the active transport. */
     fun listenForIncoming(onListeningReady: (() -> Unit)? = null) {
+        // Already waiting for an incoming peer: do not restart the session
+        // (restartIdle would end the wait). Just re-fire the ready
+        // callback so the caller can re-request discoverability.
+        if (deps.manager.phase.value == SessionManager.Phase.CONNECTING_TRANSPORT &&
+            deps.manager.role.value == SessionManager.Role.INCOMING &&
+            deps.transports.active.state.value ==
+                TransportState.IDLE
+        ) {
+            onListeningReady?.invoke()
+            return
+        }
         if (_starting.value) return
         _starting.value = true
         val generation = startGeneration.begin()

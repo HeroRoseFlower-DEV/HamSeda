@@ -12,6 +12,15 @@ package com.hamseda.walkie.audio
  * The controller samples 50 consecutive 20 ms frames (one second), uses P95
  * rather than a single noisy maximum, drops complexity promptly under load,
  * and raises it slowly after sustained headroom during voiced frames.
+ *
+ * Clock-mode selection is probe-once with hysteresis: the first sample
+ * establishes whether this device's per-thread CPU clock is usable, and
+ * the mode only switches after [CLOCK_MODE_SWITCH_FRAMES] *consecutive*
+ * samples disagree. A single flipped reliability flag (coarse clock,
+ * transient counter failure) neither discards the partial window nor
+ * pollutes it — that frame is simply not counted toward the window,
+ * though it still gets the single-frame hard-pressure check. Alternating
+ * flags therefore still complete a window in the established mode.
  */
 internal class OpusComplexityController(
     initialComplexity: Int,
@@ -23,7 +32,14 @@ internal class OpusComplexityController(
     private val wallSamplesNanos = LongArray(WINDOW_FRAMES)
     private var frameCount = 0
     private var activeFrames = 0
+    /**
+     * Established clock mode for this controller's lifetime (null until the
+     * first sample probes it). Survives window resets: device clock
+     * capability does not change between sessions.
+     */
     private var windowUsesCpuClock: Boolean? = null
+    /** Consecutive samples whose reliability flag disagrees with the mode. */
+    private var oppositeClockStreak = 0
     private var pressureWindows = 0
     private var headroomWindows = 0
 
@@ -48,14 +64,31 @@ internal class OpusComplexityController(
         require(cpuTimeNanos >= 0L) { "CPU encode time cannot be negative" }
         require(wallTimeNanos >= 0L) { "wall encode time cannot be negative" }
 
-        // Do not mix CPU-time and wall-time samples in one percentile window.
-        // If the platform clock becomes unavailable mid-session, discard only
-        // the partial measurement window and start using the wall fallback.
-        if (frameCount == 0) {
+        // Probe-once clock mode with hysteresis (see class doc). A sample
+        // whose flag disagrees with the established mode is excluded from
+        // the percentile window — never mixed in, never discarding it —
+        // until enough consecutive disagreements prove the clock really
+        // changed state, at which point the mode switches and the partial
+        // window (samples of the other metric) starts over.
+        val establishedMode = windowUsesCpuClock
+        val countsTowardWindow: Boolean
+        if (establishedMode == null) {
             windowUsesCpuClock = cpuClockReliable
-        } else if (windowUsesCpuClock != cpuClockReliable) {
-            resetWindow()
-            windowUsesCpuClock = cpuClockReliable
+            oppositeClockStreak = 0
+            countsTowardWindow = true
+        } else if (establishedMode == cpuClockReliable) {
+            oppositeClockStreak = 0
+            countsTowardWindow = true
+        } else {
+            oppositeClockStreak++
+            if (oppositeClockStreak >= CLOCK_MODE_SWITCH_FRAMES) {
+                windowUsesCpuClock = cpuClockReliable
+                oppositeClockStreak = 0
+                clearWindowSamples()
+                countsTowardWindow = true
+            } else {
+                countsTowardWindow = false
+            }
         }
 
         val pressureMetricNanos = if (cpuClockReliable) cpuTimeNanos else wallTimeNanos
@@ -68,6 +101,8 @@ internal class OpusComplexityController(
         // Do not wait for a full one-second P95 window if one frame has
         // already consumed at least 80% of its 20 ms real-time budget. Apply
         // an emergency reduction before the next encode to protect cadence.
+        // This check uses the sample's own metric even when the frame is
+        // excluded from the window by the clock-mode hysteresis above.
         if (pressureMetricNanos >= hardPressureNanos) {
             val before = currentComplexity
             val target = (before - HARD_STEP_DOWN).coerceAtLeast(MIN_COMPLEXITY)
@@ -87,6 +122,10 @@ internal class OpusComplexityController(
                 },
             )
         }
+
+        // Transient clock-flag flip: not counted toward the window (see
+        // hysteresis above), and the partial window is left intact.
+        if (!countsTowardWindow) return null
 
         cpuSamplesNanos[frameCount] = cpuTimeNanos
         wallSamplesNanos[frameCount] = wallTimeNanos
@@ -159,7 +198,7 @@ internal class OpusComplexityController(
             activeFrames = active,
             decision = decision,
         )
-        clearWindow()
+        clearWindowSamples()
         return result
     }
 
@@ -173,17 +212,23 @@ internal class OpusComplexityController(
 
     /** Clear timing history at session reset while preserving the learned level. */
     fun resetWindow() {
-        clearWindow()
+        clearWindowSamples()
         pressureWindows = 0
         headroomWindows = 0
     }
 
-    private fun clearWindow() {
+    /**
+     * Clears the partial percentile window only. The established clock
+     * mode deliberately survives: it describes the device, not the
+     * session, and re-probing it every window is what let a single
+     * flipped flag discard measurements.
+     */
+    private fun clearWindowSamples() {
         cpuSamplesNanos.fill(0L)
         wallSamplesNanos.fill(0L)
         frameCount = 0
         activeFrames = 0
-        windowUsesCpuClock = null
+        oppositeClockStreak = 0
     }
 
     private fun percentile95(samples: LongArray): Long {
@@ -196,6 +241,13 @@ internal class OpusComplexityController(
         const val MIN_COMPLEXITY = 4
         const val MAX_COMPLEXITY = 10
         const val WINDOW_FRAMES = 50 // 1 second at 20 ms/frame.
+
+        /**
+         * Consecutive samples disagreeing with the established clock mode
+         * required before the mode switches (200 ms at 20 ms/frame).
+         * Shorter disagreements are treated as transient flag flips.
+         */
+        const val CLOCK_MODE_SWITCH_FRAMES = 10
 
         private const val MIN_ACTIVE_FRAMES_FOR_UPGRADE = 20
         private const val PRESSURE_WINDOWS_BEFORE_DOWNGRADE = 2
@@ -227,3 +279,20 @@ internal data class OpusComplexityWindow(
     val cpuMetricMillis: Double? get() = cpuMetricNanos?.div(1_000_000.0)
     val wallMetricMillis: Double get() = wallMetricNanos / 1_000_000.0
 }
+
+/**
+ * Interprets a pair of `Debug.threadCpuTimeNanos()` readings around one
+ * encode. Returns the elapsed CPU nanoseconds, or null when the platform
+ * clock is unusable (negative reading = unsupported, or end before start).
+ *
+ * An elapsed time of exactly 0 is a *valid* sample — a fast encode on a
+ * coarse-grained clock — not evidence the clock is broken. Treating 0 as
+ * unreliable made the reliability flag flip frame-to-frame on such
+ * devices and kept resetting the complexity window.
+ */
+internal fun cpuClockElapsedNanos(startedAtNanos: Long, endedAtNanos: Long): Long? =
+    if (startedAtNanos >= 0L && endedAtNanos >= startedAtNanos) {
+        endedAtNanos - startedAtNanos
+    } else {
+        null
+    }

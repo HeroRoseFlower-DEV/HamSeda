@@ -1,9 +1,28 @@
 #include <jni.h>
 #include <cstdint>
+#include <memory>
 
 #include "opus.h"
 
 namespace {
+
+// The opaque handle handed to Kotlin points at one of these wrappers, not
+// directly at the libopus state. Storing the creation parameters lets the
+// encode/decode entry points validate frame_samples against the actual
+// channel count (frame_samples <= array_length / channels) instead of
+// trusting the caller: with a stereo codec, a mono-sized array must be
+// rejected rather than overrun by opus_encode/opus_decode.
+struct EncoderHandle {
+    OpusEncoder* encoder;
+    int sample_rate;
+    int channels;
+};
+
+struct DecoderHandle {
+    OpusDecoder* decoder;
+    int sample_rate;
+    int channels;
+};
 
 template <typename T>
 jlong toHandle(T* ptr) {
@@ -13,6 +32,43 @@ jlong toHandle(T* ptr) {
 template <typename T>
 T* fromHandle(jlong handle) {
     return reinterpret_cast<T*>(static_cast<intptr_t>(handle));
+}
+
+bool isSupportedSampleRate(jint sample_rate) {
+    switch (sample_rate) {
+        case 8000:
+        case 12000:
+        case 16000:
+        case 24000:
+        case 48000:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isSupportedChannels(jint channels) {
+    return channels == 1 || channels == 2;
+}
+
+// libopus only accepts frame durations of 2.5/5/10/20/40/60 ms, i.e.
+// frame_samples * 400 / sample_rate must be one of 1/2/4/8/16/24.
+// Checking here keeps a bogus frame size from reaching libopus at all.
+bool isValidFrameSamples(jint frame_samples, int sample_rate) {
+    if (frame_samples <= 0 || sample_rate <= 0) return false;
+    const int64_t scaled = static_cast<int64_t>(frame_samples) * 400;
+    if (scaled % sample_rate != 0) return false;
+    switch (scaled / sample_rate) {
+        case 1:   // 2.5 ms
+        case 2:   // 5 ms
+        case 4:   // 10 ms
+        case 8:   // 20 ms
+        case 16:  // 40 ms
+        case 24:  // 60 ms
+            return true;
+        default:
+            return false;
+    }
 }
 
 }  // namespace
@@ -25,6 +81,12 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateEncoder(
     jint channels,
     jint bitrate_bps,
     jint complexity) {
+    // Re-validate natively; never trust the Kotlin wrapper alone.
+    if (!isSupportedSampleRate(sample_rate) || !isSupportedChannels(channels) ||
+        bitrate_bps < 500 || bitrate_bps > 512000 ||
+        complexity < 0 || complexity > 10) {
+        return 0;
+    }
     int error = OPUS_OK;
     OpusEncoder* encoder = opus_encoder_create(
         sample_rate,
@@ -65,7 +127,13 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateEncoder(
         opus_encoder_destroy(encoder);
         return 0;
     }
-    return toHandle(encoder);
+    auto handle = std::unique_ptr<EncoderHandle>(
+        new (std::nothrow) EncoderHandle{encoder, sample_rate, channels});
+    if (handle == nullptr) {
+        opus_encoder_destroy(encoder);
+        return 0;
+    }
+    return toHandle(handle.release());
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -74,13 +142,22 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeCreateDecoder(
     jobject /* thiz */,
     jint sample_rate,
     jint channels) {
+    if (!isSupportedSampleRate(sample_rate) || !isSupportedChannels(channels)) {
+        return 0;
+    }
     int error = OPUS_OK;
     OpusDecoder* decoder = opus_decoder_create(sample_rate, channels, &error);
     if (decoder == nullptr || error != OPUS_OK) {
         if (decoder != nullptr) opus_decoder_destroy(decoder);
         return 0;
     }
-    return toHandle(decoder);
+    auto handle = std::unique_ptr<DecoderHandle>(
+        new (std::nothrow) DecoderHandle{decoder, sample_rate, channels});
+    if (handle == nullptr) {
+        opus_decoder_destroy(decoder);
+        return 0;
+    }
+    return toHandle(handle.release());
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -91,10 +168,13 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeEncode(
     jshortArray pcm_array,
     jint frame_samples,
     jbyteArray output_array) {
-    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
-    if (encoder == nullptr || pcm_array == nullptr || output_array == nullptr ||
-        frame_samples <= 0 ||
-        frame_samples > env->GetArrayLength(pcm_array) ||
+    EncoderHandle* handle = fromHandle<EncoderHandle>(encoder_handle);
+    if (handle == nullptr || handle->encoder == nullptr ||
+        pcm_array == nullptr || output_array == nullptr ||
+        !isValidFrameSamples(frame_samples, handle->sample_rate) ||
+        // Interleaved PCM: the array must hold frame_samples * channels
+        // samples. Division form cannot overflow.
+        frame_samples > env->GetArrayLength(pcm_array) / handle->channels ||
         env->GetArrayLength(output_array) <= 0) {
         return OPUS_BAD_ARG;
     }
@@ -109,7 +189,7 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeEncode(
     }
 
     const int encoded_bytes = opus_encode(
-        encoder,
+        handle->encoder,
         reinterpret_cast<const opus_int16*>(pcm),
         frame_samples,
         reinterpret_cast<unsigned char*>(output),
@@ -126,13 +206,14 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeSetComplexity(
     jobject /* thiz */,
     jlong encoder_handle,
     jint complexity) {
-    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
-    if (encoder == nullptr || complexity < 0 || complexity > 10) {
+    EncoderHandle* handle = fromHandle<EncoderHandle>(encoder_handle);
+    if (handle == nullptr || handle->encoder == nullptr ||
+        complexity < 0 || complexity > 10) {
         return OPUS_BAD_ARG;
     }
     // OPUS_SET_COMPLEXITY is explicitly safe to change during a stream. The
     // Kotlin codec lock serializes this control call with opus_encode().
-    return opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(complexity));
+    return opus_encoder_ctl(handle->encoder, OPUS_SET_COMPLEXITY(complexity));
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -140,10 +221,10 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeGetComplexity(
     JNIEnv* /* env */,
     jobject /* thiz */,
     jlong encoder_handle) {
-    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
-    if (encoder == nullptr) return OPUS_BAD_ARG;
+    EncoderHandle* handle = fromHandle<EncoderHandle>(encoder_handle);
+    if (handle == nullptr || handle->encoder == nullptr) return OPUS_BAD_ARG;
     opus_int32 complexity = 0;
-    const int result = opus_encoder_ctl(encoder, OPUS_GET_COMPLEXITY(&complexity));
+    const int result = opus_encoder_ctl(handle->encoder, OPUS_GET_COMPLEXITY(&complexity));
     return result == OPUS_OK ? complexity : result;
 }
 
@@ -156,10 +237,12 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeDecode(
     jshortArray output_array,
     jint frame_samples,
     jboolean decode_fec) {
-    OpusDecoder* decoder = fromHandle<OpusDecoder>(decoder_handle);
-    if (decoder == nullptr || packet_array == nullptr || output_array == nullptr ||
-        frame_samples <= 0 ||
-        frame_samples > env->GetArrayLength(output_array) ||
+    DecoderHandle* handle = fromHandle<DecoderHandle>(decoder_handle);
+    if (handle == nullptr || handle->decoder == nullptr ||
+        packet_array == nullptr || output_array == nullptr ||
+        !isValidFrameSamples(frame_samples, handle->sample_rate) ||
+        // opus_decode writes frame_samples * channels interleaved samples.
+        frame_samples > env->GetArrayLength(output_array) / handle->channels ||
         env->GetArrayLength(packet_array) <= 0) {
         return OPUS_BAD_ARG;
     }
@@ -174,7 +257,7 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeDecode(
     }
 
     const int decoded_samples = opus_decode(
-        decoder,
+        handle->decoder,
         reinterpret_cast<const unsigned char*>(packet),
         env->GetArrayLength(packet_array),
         reinterpret_cast<opus_int16*>(output),
@@ -209,8 +292,13 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeDestroyEncoder(
     JNIEnv* /* env */,
     jobject /* thiz */,
     jlong encoder_handle) {
-    OpusEncoder* encoder = fromHandle<OpusEncoder>(encoder_handle);
-    if (encoder != nullptr) opus_encoder_destroy(encoder);
+    // Ownership contract: the Kotlin owner destroys each non-zero handle
+    // exactly once (AtomicLong getAndSet(0) in OpusCodec); 0 is a no-op.
+    EncoderHandle* handle = fromHandle<EncoderHandle>(encoder_handle);
+    if (handle != nullptr) {
+        if (handle->encoder != nullptr) opus_encoder_destroy(handle->encoder);
+        delete handle;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -218,13 +306,24 @@ Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeDestroyDecoder(
     JNIEnv* /* env */,
     jobject /* thiz */,
     jlong decoder_handle) {
-    OpusDecoder* decoder = fromHandle<OpusDecoder>(decoder_handle);
-    if (decoder != nullptr) opus_decoder_destroy(decoder);
+    DecoderHandle* handle = fromHandle<DecoderHandle>(decoder_handle);
+    if (handle != nullptr) {
+        if (handle->decoder != nullptr) opus_decoder_destroy(handle->decoder);
+        delete handle;
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_hamseda_walkie_audio_NativeOpusCodec_nativeVersion(
     JNIEnv* env,
     jobject /* thiz */) {
-    return env->NewStringUTF(opus_get_version_string());
+    const char* version = opus_get_version_string();
+    if (version == nullptr) {
+        // Kotlin declares a non-null return; hand back an empty string
+        // rather than a null that would fail its intrinsic null check.
+        // (If even this allocation fails, NewStringUTF returns nullptr
+        // with an OutOfMemoryError pending, which is the correct signal.)
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(version);
 }

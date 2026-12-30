@@ -311,6 +311,8 @@
     <string name="msg_delete_local_confirm">Delete</string>
     <string name="file_transfer_picker_permission_failed">Android did not grant lasting access to every selected file. Please choose the files again.</string>
     <string name="settings_folder_access_failed">The selected folder could not be saved for future access. Please choose another folder.</string>
+    <string name="settings_load_failed">Settings couldn\'t be loaded. Your saved choices weren\'t changed — try again.</string>
+    <string name="app_load_failed">HamSeda couldn\'t finish loading. Your saved data wasn\'t changed — try again.</string>
 
     <string name="content_key_title">Messages can\'t be opened</string>
     <string name="content_key_missing_message">The encryption key for the messages stored on this phone is missing, so your saved messages can\'t be read. This usually happens after restoring a backup on another phone, or when the system deletes the key.</string>

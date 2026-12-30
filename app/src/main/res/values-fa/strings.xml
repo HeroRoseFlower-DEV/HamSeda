@@ -311,6 +311,8 @@
     <string name="msg_delete_local_confirm">حذف پیام</string>
     <string name="file_transfer_picker_permission_failed">اندروید نتوانست دسترسی ماندگار به همهٔ فایل‌های انتخاب‌شده بدهد. لطفاً فایل‌ها را دوباره انتخاب کنید.</string>
     <string name="settings_folder_access_failed">دسترسی ماندگار به پوشهٔ انتخاب‌شده ذخیره نشد. لطفاً پوشهٔ دیگری انتخاب کنید.</string>
+    <string name="settings_load_failed">تنظیمات بارگذاری نشد. انتخاب‌های ذخیره‌شدهٔ شما تغییری نکرده‌اند؛ لطفاً دوباره تلاش کنید.</string>
+    <string name="app_load_failed">هم‌صدا نتوانست بارگذاری را کامل کند. داده‌های ذخیره‌شدهٔ شما تغییری نکرده‌اند؛ لطفاً دوباره تلاش کنید.</string>
 
     <string name="content_key_title">پیام‌ها باز نمی‌شوند</string>
     <string name="content_key_missing_message">کلید رمزنگاری پیام‌های ذخیره‌شده روی این گوشی پیدا نشد؛ برای همین پیام‌های قبلی‌ات خوانده نمی‌شوند. این اتفاق معمولاً بعد از بازیابی نسخهٔ پشتیبان روی گوشی دیگر، یا وقتی سیستم کلید را پاک می‌کند، می‌افتد.</string>

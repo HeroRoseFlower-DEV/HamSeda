@@ -27,6 +27,7 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.CancellationException
@@ -34,6 +35,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -146,6 +148,184 @@ private object LocalSendEndpointCodec {
 }
 
 /**
+ * Session-tagged holder for the peer's LocalSend endpoint.
+ *
+ * An endpoint frame can legitimately be dequeued before the phase
+ * collector runs onSessionStarted for that same session, so an offer
+ * arriving while no session is active is kept as *pending* and adopted
+ * by [beginSession] only when it was tagged with the identical session
+ * object (and peer id). An offer tagged with any other session while
+ * one is active is stale and rejected, so a previous peer's address /
+ * pinned TLS certificate can never carry into the next session.
+ * [invalidate] (Bluetooth session, startup failure) and [clearAll]
+ * (session end) drop the endpoint; after [invalidate], further offers
+ * for that session are refused until the next [beginSession].
+ *
+ * All transitions are guarded by one lock; [currentFor] only ever
+ * returns an endpoint that was adopted for the caller's exact session.
+ */
+internal class SessionTaggedEndpoint<T> {
+    private val lock = Any()
+    private var activeSession: Any? = null
+    private var accepting: Boolean = false
+    private var endpointSession: Any? = null
+    private var endpointPeerId: String? = null
+    private var endpoint: T? = null
+
+    /**
+     * Stores [value] tagged with ([session], [peerId]). Returns false
+     * when a different session is already active (stale frame) or when
+     * offers for [session] were invalidated (Bluetooth / start failure).
+     */
+    fun offer(session: Any, peerId: String, value: T): Boolean = synchronized(lock) {
+        val active = activeSession
+        if (active != null && active !== session) return@synchronized false
+        if (active === session && !accepting) return@synchronized false
+        endpointSession = session
+        endpointPeerId = peerId
+        endpoint = value
+        true
+    }
+
+    /**
+     * Marks [session] active and adopts a pending endpoint only if it
+     * was tagged with this exact session object and [peerId]; anything
+     * else is cleared. With [acceptEndpoint] false (Bluetooth) the
+     * endpoint is always cleared and later offers are refused.
+     * Returns the adopted endpoint, if any.
+     */
+    fun beginSession(session: Any, peerId: String, acceptEndpoint: Boolean): T? =
+        synchronized(lock) {
+            activeSession = session
+            accepting = acceptEndpoint
+            if (!acceptEndpoint || endpointSession !== session || endpointPeerId != peerId) {
+                clearEndpointLocked()
+            }
+            endpoint
+        }
+
+    /** Drops the endpoint and refuses further offers for the active session. */
+    fun invalidate() {
+        synchronized(lock) {
+            accepting = false
+            clearEndpointLocked()
+        }
+    }
+
+    /** Session ended: no active session, no endpoint. Next offer is pending. */
+    fun clearAll() {
+        synchronized(lock) {
+            activeSession = null
+            accepting = false
+            clearEndpointLocked()
+        }
+    }
+
+    /** Clears the endpoint only if it is still the one tagged [session]/[value]. */
+    fun clearIfCurrent(session: Any, value: T) {
+        synchronized(lock) {
+            if (endpointSession === session && endpoint === value) clearEndpointLocked()
+        }
+    }
+
+    /** The adopted endpoint for exactly [session], or null. Never a pending one. */
+    fun currentFor(session: Any?): T? = synchronized(lock) {
+        if (session != null && activeSession === session && endpointSession === session) {
+            endpoint
+        } else {
+            null
+        }
+    }
+
+    fun isActiveSession(session: Any): Boolean = synchronized(lock) {
+        activeSession === session
+    }
+
+    /**
+     * peerReady is true only for the endpoint adopted by the currently
+     * active session while that session is up on Wi-Fi Direct with the
+     * local listener running.
+     */
+    fun isReadyFor(
+        session: Any?,
+        sessionActive: Boolean,
+        wifiDirect: Boolean,
+        localServerReady: Boolean,
+    ): Boolean = sessionActive && wifiDirect && localServerReady &&
+        currentFor(session) != null
+
+    private fun clearEndpointLocked() {
+        endpointSession = null
+        endpointPeerId = null
+        endpoint = null
+    }
+}
+
+/**
+ * Lifecycle of one approved upload ticket. The COMMITTING/COMMITTED
+ * states exist so a session close / sender cancel racing the final
+ * publish cannot flip a saved file's record to FAILED: whoever wins
+ * the CAS out of UPLOADING decides — [tryBeginCommit] (the upload
+ * publishes) or [tryFail] (close/cancel reports failure and the upload
+ * must then not publish). FAILED tickets may be claimed again while
+ * their upload session still exists, preserving token-retry semantics.
+ */
+internal class UploadTicketState {
+    enum class State { AVAILABLE, UPLOADING, COMMITTING, COMMITTED, FAILED }
+
+    private val state = AtomicReference(State.AVAILABLE)
+
+    val current: State get() = state.get()
+    val isInFlight: Boolean
+        get() = current == State.UPLOADING || current == State.COMMITTING
+    val isCommittingOrCommitted: Boolean
+        get() = current == State.COMMITTING || current == State.COMMITTED
+
+    /** Claims the ticket for an upload attempt; false if already in flight/committed. */
+    fun tryClaim(): Boolean =
+        state.compareAndSet(State.AVAILABLE, State.UPLOADING) ||
+            state.compareAndSet(State.FAILED, State.UPLOADING)
+
+    /** UPLOADING -> COMMITTING. False means close/cancel already failed it. */
+    fun tryBeginCommit(): Boolean =
+        state.compareAndSet(State.UPLOADING, State.COMMITTING)
+
+    fun markCommitted() {
+        state.set(State.COMMITTED)
+    }
+
+    /**
+     * Marks the ticket FAILED unless it is committing/committed (the
+     * file is being / has been saved) or already failed. Returns true
+     * only for the caller that should report the failure.
+     */
+    fun tryFail(): Boolean {
+        while (true) {
+            val current = state.get()
+            if (current == State.COMMITTING || current == State.COMMITTED ||
+                current == State.FAILED
+            ) {
+                return false
+            }
+            if (state.compareAndSet(current, State.FAILED)) return true
+        }
+    }
+
+    /**
+     * COMMITTING -> FAILED, for the upload that owns the commit when
+     * publishing itself throws. External close/cancel must never use
+     * this; they go through [tryFail] and skip committing tickets.
+     */
+    fun failAfterCommitError(): Boolean =
+        state.compareAndSet(State.COMMITTING, State.FAILED)
+
+    /** Releases a claim abandoned by coroutine cancellation before commit. */
+    fun releaseClaim() {
+        state.compareAndSet(State.UPLOADING, State.AVAILABLE)
+    }
+}
+
+/**
  * LocalSend v2.2 upload engine for an already paired two-phone HamSeda
  * session. Endpoint details are signalled over the existing authenticated
  * HamSeda control channel; file bytes use LocalSend's HTTPS upload API over
@@ -165,10 +345,21 @@ class LocalSendTransferEngine internal constructor(
     // atomic, so two concurrent sendFiles calls (engine scope is
     // multi-threaded) could both pass and interleave two offers.
     private val sendInFlight = AtomicBoolean(false)
-    private var manager: SessionManager? = null
-    private var server: LocalSendHttpServer? = null
-    private var localPort: Int = 0
-    @Volatile private var peerEndpoint: LocalSendEndpoint? = null
+    // Guards manager/server/localPort transitions against session
+    // start/end races. Endpoint state itself is guarded by the lock
+    // inside SessionTaggedEndpoint; this lock is always taken first.
+    private val sessionLock = Any()
+    @Volatile private var manager: SessionManager? = null
+    @Volatile private var server: LocalSendHttpServer? = null
+    @Volatile private var localPort: Int = 0
+    // Incremented (under sessionLock) on every session start/end/failure
+    // transition. An onSessionStarted that suspends in listener start
+    // captures its generation and must not publish server/state, nor
+    // report failure, once a newer transition has superseded it.
+    @Volatile private var sessionGeneration: Long = 0
+    @Volatile private var sendJob: Job? = null
+    private val activeClientSockets = ConcurrentHashMap.newKeySet<SSLSocket>()
+    private val peerEndpoint = SessionTaggedEndpoint<LocalSendEndpoint>()
 
     private val _state = MutableStateFlow(FileTransferUiState())
     val state: StateFlow<FileTransferUiState> = _state.asStateFlow()
@@ -193,66 +384,203 @@ class LocalSendTransferEngine internal constructor(
     }
 
     suspend fun onSessionStarted(session: SessionManager) {
-        stopServer()
-        localPort = 0
-        // Do not clear peerEndpoint here. The other phone's endpoint frame can
-        // be dequeued before this phase collector starts the local listener.
-        // onSessionEnded() owns clearing it between sessions.
-        manager = session
-
-        if (session.transportType.value != TransportType.WIFI_DIRECT) {
-            _state.value = FileTransferUiState(
-                sessionActive = true,
-                wifiDirect = false,
-                message = "File transfer requires Wi-Fi Direct. Bluetooth remains available for voice and chat.",
+        val wifiDirect = session.transportType.value == TransportType.WIFI_DIRECT
+        val adopted: LocalSendEndpoint?
+        val generation: Long
+        synchronized(sessionLock) {
+            generation = ++sessionGeneration
+            // A previous session's upload must not continue into this one.
+            stopSendingLocked()
+            stopServerLocked()
+            localPort = 0
+            manager = session
+            // Adopt a pending endpoint only if it was tagged with this
+            // exact session object and peer (legitimate early arrival:
+            // the frame was dequeued before this phase collector ran).
+            // Anything from a previous session/peer, and anything at
+            // all on Bluetooth, is cleared here.
+            adopted = peerEndpoint.beginSession(
+                session = session,
+                peerId = resolvedPeerId(session),
+                acceptEndpoint = wifiDirect,
             )
-            return
-        }
-
-        val addressText = session.localTransportAddress
-            ?: throw IOException("Wi-Fi Direct local address is unavailable")
-        val address = InetAddress.getByName(addressText) as? Inet4Address
-            ?: throw IOException("Wi-Fi Direct did not provide an IPv4 address")
-        if (!address.isSiteLocalAddress || address.isLoopbackAddress) {
-            throw IOException("Wi-Fi Direct returned an invalid local address")
-        }
-        // An authenticated peer endpoint may arrive just before this method
-        // starts. Revalidate it now that the local P2P interface is available.
-        peerEndpoint?.let { endpoint -> requireSameWifiDirectSubnet(address, endpoint.address) }
-
-        val newServer = LocalSendHttpServer(
-            identity = identity,
-            storage = storage,
-            scope = scope,
-            expectedPeerCertificate = { peerEndpoint?.certificate },
-            expectedPeerAddress = { peerEndpoint?.address?.hostAddress },
-            onReceived = ::onFileReceived,
-            onPendingOfferChanged = ::publishIncomingOffer,
-            onIncomingApproved = ::onIncomingFilesApproved,
-            onTransferProgress = ::onIncomingTransferProgress,
-            onTransferFailed = ::onIncomingTransferFailed,
-        )
-        val port = newServer.start(address)
-        server = newServer
-        localPort = port
-        AppLog.log("HamSedaFileTransfer", "secure HTTPS listener ready on P2P interface (port=$port)")
-        _state.value = FileTransferUiState(
-            sessionActive = true,
-            wifiDirect = true,
-            localServerReady = true,
-            message = "Secure file service is ready. Waiting for the paired phone.",
-        )
-
-        val endpointPayload = LocalSendEndpointCodec.encode(address, port, identity.certificate)
-        try {
-            if (!session.sendMessagingFrame(MessageType.FILE_TRANSFER_ENDPOINT, endpointPayload)) {
-                throw IOException("Could not publish the secure file endpoint")
+            _state.value = if (wifiDirect) {
+                FileTransferUiState(
+                    sessionActive = true,
+                    wifiDirect = true,
+                    message = "Starting the secure file service…",
+                )
+            } else {
+                FileTransferUiState(
+                    sessionActive = true,
+                    wifiDirect = false,
+                    message = "File transfer requires Wi-Fi Direct. Bluetooth remains available for voice and chat.",
+                )
             }
-        } finally {
-            endpointPayload.fill(0)
         }
-        refreshReadyState()
+        if (!wifiDirect) return
+
+        var newServer: LocalSendHttpServer? = null
+        try {
+            val addressText = session.localTransportAddress
+                ?: throw IOException("Wi-Fi Direct local address is unavailable")
+            val address = InetAddress.getByName(addressText) as? Inet4Address
+                ?: throw IOException("Wi-Fi Direct did not provide an IPv4 address")
+            if (!address.isSiteLocalAddress || address.isLoopbackAddress) {
+                throw IOException("Wi-Fi Direct returned an invalid local address")
+            }
+            // Revalidate an early-arriving endpoint now that the local P2P
+            // interface is known. A mismatch drops only that endpoint; it
+            // must not take the whole file service down with it.
+            if (adopted != null) {
+                runCatching { requireSameWifiDirectSubnet(address, adopted.address) }
+                    .onFailure {
+                        peerEndpoint.clearIfCurrent(session, adopted)
+                        AppLog.log(
+                            "HamSedaFileTransfer",
+                            "early peer endpoint outside Wi-Fi Direct subnet; dropped",
+                        )
+                    }
+            }
+
+            val created = LocalSendHttpServer(
+                identity = identity,
+                storage = storage,
+                scope = scope,
+                // Pin only the endpoint adopted for THIS session object: a
+                // pending/stale endpoint for another session is invisible.
+                expectedPeerCertificate = { peerEndpoint.currentFor(session)?.certificate },
+                expectedPeerAddress = { peerEndpoint.currentFor(session)?.address?.hostAddress },
+                onReceived = ::onFileReceived,
+                onPendingOfferChanged = ::publishIncomingOffer,
+                onIncomingApproved = ::onIncomingFilesApproved,
+                onTransferProgress = ::onIncomingTransferProgress,
+                onTransferFailed = ::onIncomingTransferFailed,
+            )
+            newServer = created
+            // Assign BEFORE start() suspends, so a concurrent
+            // onSessionEnded/onSessionStartFailed closes this exact
+            // listener instead of leaking a bound socket nobody owns.
+            val supersededBeforeStart = synchronized(sessionLock) {
+                if (generation != sessionGeneration || manager !== session) {
+                    true
+                } else {
+                    server = created
+                    false
+                }
+            }
+            if (supersededBeforeStart) {
+                created.close()
+                return
+            }
+            val port = created.start(address)
+            val supersededAfterStart = synchronized(sessionLock) {
+                if (generation != sessionGeneration || manager !== session ||
+                    server !== created
+                ) {
+                    if (server === created) {
+                        server = null
+                        localPort = 0
+                    }
+                    true
+                } else {
+                    localPort = port
+                    _state.value = FileTransferUiState(
+                        sessionActive = true,
+                        wifiDirect = true,
+                        localServerReady = true,
+                        message = "Secure file service is ready. Waiting for the paired phone.",
+                    )
+                    false
+                }
+            }
+            if (supersededAfterStart) {
+                // Ended/superseded while the listener was starting; do
+                // not resurrect its server or UI state.
+                created.close()
+                return
+            }
+            AppLog.log("HamSedaFileTransfer", "secure HTTPS listener ready on P2P interface (port=$port)")
+
+            val endpointPayload = LocalSendEndpointCodec.encode(address, port, identity.certificate)
+            try {
+                if (!session.sendMessagingFrame(MessageType.FILE_TRANSFER_ENDPOINT, endpointPayload)) {
+                    throw IOException("Could not publish the secure file endpoint")
+                }
+            } finally {
+                endpointPayload.fill(0)
+            }
+            refreshReadyState()
+        } catch (cancelled: CancellationException) {
+            // Cleanup must run even though this coroutine is cancelled,
+            // or the bound listener leaks with nobody owning it.
+            withContext(NonCancellable) { cleanupStartedServer(newServer) }
+            throw cancelled
+        } catch (error: Exception) {
+            val superseded = withContext(NonCancellable) {
+                cleanupStartedServer(newServer)
+                synchronized(sessionLock) {
+                    generation != sessionGeneration || manager !== session
+                }
+            }
+            if (superseded) {
+                // A newer transition owns the UI state now; reporting
+                // this failure would tear the new session down.
+                AppLog.log(
+                    "HamSedaFileTransfer",
+                    "superseded file-service start failed; ignoring: ${error.javaClass.simpleName}",
+                )
+                return
+            }
+            throw error
+        }
     }
+
+    /** Closes a partially started listener and unpublishes it if still current. */
+    private fun cleanupStartedServer(created: LocalSendHttpServer?) {
+        if (created == null) return
+        synchronized(sessionLock) {
+            if (server === created) {
+                server = null
+                localPort = 0
+            }
+        }
+        created.close()
+    }
+
+    /**
+     * Cancels the tracked send job and closes in-flight client sockets
+     * (cancellation alone cannot interrupt blocking socket I/O).
+     * Caller must hold [sessionLock].
+     */
+    private fun stopSendingLocked() {
+        sendJob?.cancel()
+        sendJob = null
+        activeClientSockets.forEach { runCatching { it.close() } }
+        activeClientSockets.clear()
+    }
+
+    /**
+     * Registers a client socket for session-end teardown. A socket
+     * opened by a superseded generation closes itself immediately.
+     */
+    private fun trackClientSocket(socket: SSLSocket, generation: Long) {
+        activeClientSockets += socket
+        if (generation != sessionGeneration) {
+            activeClientSockets -= socket
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun untrackClientSocket(socket: SSLSocket) {
+        activeClientSockets -= socket
+    }
+
+    /** Mirrors MessagingEngine's peer-id resolution for frame tagging. */
+    private fun resolvedPeerId(session: SessionManager): String =
+        session.peerIdentityFingerprint.value?.takeIf { it.isNotEmpty() }
+            ?: session.peerName.value.takeIf { it.isNotEmpty() }
+            ?: "peer"
 
     private fun requireSameWifiDirectSubnet(local: Inet4Address, peer: Inet4Address) {
         val localBytes = local.address
@@ -263,49 +591,99 @@ class LocalSendTransferEngine internal constructor(
         }
     }
 
-    fun onPeerEndpointFrame(payload: ByteArray) {
+    /**
+     * Endpoint frame from the authenticated control channel, tagged by
+     * MessagingEngine with the [session] object and [peerId] it was
+     * delivered under. Frames that are stale (session already ended,
+     * Bluetooth transport, different peer) are dropped without touching
+     * current state; a frame for the live Wi-Fi Direct session may
+     * arrive before onSessionStarted and is then held pending adoption
+     * by that exact session object.
+     */
+    fun onPeerEndpointFrame(payload: ByteArray, session: SessionManager?, peerId: String) {
+        if (session == null ||
+            session.phase.value != SessionManager.Phase.IN_SESSION ||
+            session.transportType.value != TransportType.WIFI_DIRECT ||
+            peerId != resolvedPeerId(session)
+        ) {
+            AppLog.log("HamSedaFileTransfer", "stale/non-Wi-Fi-Direct peer endpoint frame dropped")
+            return
+        }
         try {
             val decoded = LocalSendEndpointCodec.decode(payload)
-            val localAddress = manager?.localTransportAddress
+            val localAddress = session.localTransportAddress
                 ?.let { runCatching { InetAddress.getByName(it) as? Inet4Address }.getOrNull() }
             if (localAddress != null) {
                 requireSameWifiDirectSubnet(localAddress, decoded.address)
             }
-            peerEndpoint = decoded
+            if (!peerEndpoint.offer(session, peerId, decoded)) {
+                // A different session is already active (or this one was
+                // invalidated by a startup failure): never overwrite the
+                // live session's pinned endpoint with a stale frame.
+                AppLog.log("HamSedaFileTransfer", "peer endpoint for non-active session dropped")
+                return
+            }
             AppLog.log("HamSedaFileTransfer", "peer endpoint accepted; mutual TLS identity pinned for this session")
             refreshReadyState()
         } catch (error: Exception) {
             AppLog.log("HamSedaFileTransfer", "peer endpoint rejected: ${error.javaClass.simpleName}")
             android.util.Log.w(TAG, "rejected file-transfer endpoint", error)
-            _state.update { it.copy(peerReady = false, message = "The peer sent an invalid file-transfer endpoint.") }
+            // Keep any previously accepted endpoint for this session;
+            // only surface the error when none is pinned.
+            refreshReadyState()
+            if (peerEndpoint.currentFor(session) == null && manager === session) {
+                _state.update {
+                    it.copy(message = "The peer sent an invalid file-transfer endpoint.")
+                }
+            }
         }
     }
 
     fun onSessionEnded() {
-        manager = null
-        peerEndpoint = null
-        localPort = 0
-        publishIncomingOffer(null)
-        stopServer()
-        _state.value = FileTransferUiState()
+        synchronized(sessionLock) {
+            // Invalidate any onSessionStarted still suspended in
+            // listener start; it will close its server and not publish.
+            sessionGeneration++
+            manager = null
+            peerEndpoint.clearAll()
+            localPort = 0
+            publishIncomingOffer(null)
+            stopServerLocked()
+            stopSendingLocked()
+            _state.value = FileTransferUiState()
+        }
     }
 
     /** Publish startup failures to the Files UI and release any partial listener. */
     fun onSessionStartFailed(error: Exception) {
-        stopServer()
-        localPort = 0
-        peerEndpoint = null
-        publishIncomingOffer(null)
-        val current = manager
-        val active = current?.phase?.value == SessionManager.Phase.IN_SESSION
-        val isWifiDirect = current?.transportType?.value == TransportType.WIFI_DIRECT
-        val detail = error.message?.takeIf { it.isNotBlank() } ?: "Secure file service failed to start"
-        _state.value = FileTransferUiState(
-            sessionActive = active,
-            wifiDirect = isWifiDirect,
-            error = detail,
-            message = "Secure file service failed to start. Reconnect both phones and try again.",
-        )
+        val current: SessionManager?
+        synchronized(sessionLock) {
+            if (_state.value.localServerReady && server != null) {
+                // A newer session already started successfully; this
+                // failure belongs to a superseded start and must not
+                // tear the live listener down.
+                AppLog.log(TAG, "ignoring stale file-service start failure")
+                return
+            }
+            sessionGeneration++
+            stopServerLocked()
+            stopSendingLocked()
+            localPort = 0
+            // Clear the endpoint and refuse late offers for this session:
+            // with no listener running, nothing may stay pinned.
+            peerEndpoint.invalidate()
+            publishIncomingOffer(null)
+            current = manager
+            val active = current?.phase?.value == SessionManager.Phase.IN_SESSION
+            val isWifiDirect = current?.transportType?.value == TransportType.WIFI_DIRECT
+            val detail = error.message?.takeIf { it.isNotBlank() } ?: "Secure file service failed to start"
+            _state.value = FileTransferUiState(
+                sessionActive = active,
+                wifiDirect = isWifiDirect,
+                error = detail,
+                message = "Secure file service failed to start. Reconnect both phones and try again.",
+            )
+        }
         AppLog.log(TAG, "secure file service startup failed: ${error.javaClass.simpleName}")
         android.util.Log.w(TAG, "secure LocalSend startup failed", error)
     }
@@ -321,7 +699,7 @@ class LocalSendTransferEngine internal constructor(
      * Persistable SAF grants are released after the batch finishes or is cancelled.
      */
     fun sendFilesInBackground(uris: List<Uri>) {
-        scope.launch {
+        val job = scope.launch {
             try {
                 sendFiles(uris)
             } finally {
@@ -333,6 +711,12 @@ class LocalSendTransferEngine internal constructor(
                         )
                     }
                 }
+            }
+        }
+        synchronized(sessionLock) { sendJob = job }
+        job.invokeOnCompletion {
+            synchronized(sessionLock) {
+                if (sendJob === job) sendJob = null
             }
         }
     }
@@ -351,7 +735,8 @@ class LocalSendTransferEngine internal constructor(
 
     private suspend fun sendFilesClaimed(uris: List<Uri>) {
         val session = manager
-        val endpoint = peerEndpoint
+        // Only the endpoint adopted for this exact session may be used.
+        val endpoint = peerEndpoint.currentFor(session)
         if (session == null || session.phase.value != SessionManager.Phase.IN_SESSION ||
             endpoint == null || !_state.value.canSend
         ) {
@@ -391,12 +776,15 @@ class LocalSendTransferEngine internal constructor(
             }
             if (items.isEmpty()) return
 
+            val generation = sessionGeneration
             val client = LocalSendHttpClient(
                 context = appContext,
                 identity = identity,
                 endpoint = endpoint,
                 localPort = localPort,
                 alias = settings.profileNameFlow.first().ifBlank { "HamSeda" },
+                trackSocket = { socket -> trackClientSocket(socket, generation) },
+                untrackSocket = ::untrackClientSocket,
             )
             client.uploadBatch(
                 items = items,
@@ -525,6 +913,8 @@ class LocalSendTransferEngine internal constructor(
 
     private fun onIncomingTransferProgress(metadata: LocalSendFileMetadata, receivedBytes: Long) {
         updateRecord(metadata.id) {
+            // A late progress tick must not resurrect a saved file.
+            if (it.status == TransferStatus.COMPLETE) return@updateRecord it
             it.copy(
                 status = TransferStatus.TRANSFERRING,
                 progress = if (metadata.size == 0L) 1f
@@ -536,6 +926,9 @@ class LocalSendTransferEngine internal constructor(
 
     private fun onIncomingTransferFailed(metadata: LocalSendFileMetadata, reason: String?) {
         updateRecord(metadata.id) {
+            // Never flip a saved file to FAILED: close/cancel racing the
+            // commit may report failure after onFileReceived landed.
+            if (it.status == TransferStatus.COMPLETE) return@updateRecord it
             it.copy(
                 status = TransferStatus.FAILED,
                 detail = reason?.takeIf { value -> value.isNotBlank() } ?: "The incoming file could not be verified or saved",
@@ -570,8 +963,18 @@ class LocalSendTransferEngine internal constructor(
     }
 
     private fun refreshReadyState() {
-        val endpointReady = peerEndpoint != null
+        val session = manager
         _state.update {
+            // peerReady requires the endpoint adopted for the current
+            // session object while it is active on Wi-Fi Direct with
+            // the local listener up — a stale/pending endpoint is not
+            // readiness.
+            val endpointReady = peerEndpoint.isReadyFor(
+                session = session,
+                sessionActive = it.sessionActive,
+                wifiDirect = it.wifiDirect,
+                localServerReady = it.localServerReady,
+            )
             it.copy(
                 peerReady = endpointReady,
                 message = when {
@@ -585,7 +988,8 @@ class LocalSendTransferEngine internal constructor(
         }
     }
 
-    private fun stopServer() {
+    /** Caller must hold [sessionLock]. */
+    private fun stopServerLocked() {
         server?.close()
         server = null
     }
@@ -773,7 +1177,7 @@ private class LocalSendHttpServer(
     private data class UploadTicket(
         val metadata: LocalSendFileMetadata,
         val token: String,
-        val claimed: AtomicBoolean = AtomicBoolean(false),
+        val state: UploadTicketState = UploadTicketState(),
     )
     private data class UploadSession(
         val createdAt: Long,
@@ -800,55 +1204,88 @@ private class LocalSendHttpServer(
     private val activeSockets = ConcurrentHashMap.newKeySet<SSLSocket>()
     private val concurrentRequests = Semaphore(MAX_CONCURRENT_REQUESTS)
     @Volatile private var listener: SSLServerSocket? = null
-    private var acceptJob: Job? = null
+    @Volatile private var acceptJob: Job? = null
+    // Set first thing in close(). start()/accept re-check it after
+    // publishing the listener / registering a socket, so a close that
+    // races startup or accept cannot leak a bound listener or a
+    // registered-but-never-closed client socket.
+    private val stopping = AtomicBoolean(false)
 
     suspend fun start(bindAddress: Inet4Address): Int = withContext(Dispatchers.IO) {
+        if (stopping.get()) throw IOException("LocalSend listener closed before start")
         val sslContext = identity.createContext(expectedPeerCertificate)
         val serverSocket = sslContext.serverSocketFactory.createServerSocket(
             0,
             MAX_BACKLOG,
             bindAddress,
         ) as SSLServerSocket
-        serverSocket.needClientAuth = true
-        serverSocket.enabledProtocols = serverSocket.supportedProtocols.filter {
-            it == "TLSv1.2" || it == "TLSv1.3"
-        }.toTypedArray()
-        if (serverSocket.enabledProtocols.isEmpty()) {
-            serverSocket.close()
-            throw IOException("This Android device does not support TLS 1.2")
-        }
-        listener = serverSocket
-        acceptJob = scope.launch(Dispatchers.IO) {
-            while (true) {
-                val socket = try {
-                    serverSocket.accept() as SSLSocket
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (closed: Exception) {
-                    if (listener !== serverSocket) break
-                    android.util.Log.w(TAG, "LocalSend listener stopped", closed)
-                    break
-                }
-                activeSockets += socket
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        concurrentRequests.withPermit {
-                            handle(socket)
-                        }
+        try {
+            serverSocket.needClientAuth = true
+            serverSocket.enabledProtocols = serverSocket.supportedProtocols.filter {
+                it == "TLSv1.2" || it == "TLSv1.3"
+            }.toTypedArray()
+            if (serverSocket.enabledProtocols.isEmpty()) {
+                throw IOException("This Android device does not support TLS 1.2")
+            }
+            // Publish, then re-check stopping: if close() ran before
+            // this assignment it saw no listener to close, so this
+            // start must close the socket itself (and vice versa).
+            listener = serverSocket
+            if (stopping.get()) throw IOException("LocalSend listener closed during start")
+            acceptJob = scope.launch(Dispatchers.IO) {
+                while (true) {
+                    val socket = try {
+                        serverSocket.accept() as SSLSocket
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (error: Exception) {
-                        // A failed TLS handshake or malformed/aborted HTTP request is
-                        // a per-connection failure, never an uncaught coroutine crash.
-                        android.util.Log.w(TAG, "LocalSend client connection failed", error)
-                    } finally {
+                    } catch (closed: Exception) {
+                        if (stopping.get() || listener !== serverSocket) break
+                        android.util.Log.w(TAG, "LocalSend listener stopped", closed)
+                        break
+                    }
+                    // Accept raced close(): never register a socket
+                    // that close() has already swept past.
+                    if (stopping.get() || listener !== serverSocket) {
+                        runCatching { socket.close() }
+                        break
+                    }
+                    activeSockets += socket
+                    if (stopping.get() || listener !== serverSocket) {
                         activeSockets -= socket
                         runCatching { socket.close() }
+                        break
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            concurrentRequests.withPermit {
+                                handle(socket)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            // A failed TLS handshake or malformed/aborted HTTP request is
+                            // a per-connection failure, never an uncaught coroutine crash.
+                            android.util.Log.w(TAG, "LocalSend client connection failed", error)
+                        } finally {
+                            activeSockets -= socket
+                            runCatching { socket.close() }
+                        }
                     }
                 }
             }
+            if (stopping.get()) {
+                acceptJob?.cancel()
+                throw IOException("LocalSend listener closed during start")
+            }
+            serverSocket.localPort
+        } catch (error: Throwable) {
+            // Any throw after bind (protocol setup, close race,
+            // cancellation) closes the socket: no bound listener may
+            // outlive a failed start.
+            if (listener === serverSocket) listener = null
+            runCatching { serverSocket.close() }
+            throw error
         }
-        serverSocket.localPort
     }
 
     fun approveIncomingOffer(offerId: String, selectedFileIds: Set<String>): Boolean =
@@ -875,8 +1312,8 @@ private class LocalSendHttpServer(
             onIncomingApproved(selected)
             if (!pending.decision.complete(UploadOfferDecision.Accepted(sessionId, tokens))) {
                 sessions.remove(sessionId, uploadSession)
-                selected.forEach { metadata ->
-                    onTransferFailed(metadata, "The file offer expired before approval could be completed")
+                tickets.values.forEach { ticket ->
+                    failTicket(ticket, "The file offer expired before approval could be completed")
                 }
                 return@synchronized false
             }
@@ -890,6 +1327,9 @@ private class LocalSendHttpServer(
     }
 
     fun close() {
+        // First, so a racing start()/accept re-check sees it and
+        // closes its own socket instead of leaking it.
+        stopping.set(true)
         synchronized(pendingOfferLock) {
             waitingOffer?.decision?.complete(UploadOfferDecision.Rejected)
             waitingOffer = null
@@ -905,10 +1345,29 @@ private class LocalSendHttpServer(
         sessions.values.forEach { transfer ->
             transfer.cancelled.set(true)
             transfer.files.values.forEach { ticket ->
-                onTransferFailed(ticket.metadata, "The secure connection ended before this file was received")
+                // Skips COMMITTING/COMMITTED: a file mid-publish when the
+                // session ends is still saved and reported COMPLETE.
+                failTicket(ticket, "The secure connection ended before this file was received")
             }
         }
         sessions.clear()
+    }
+
+    /**
+     * Reports [ticket] failed only if this call wins the transition to
+     * FAILED. Committing/committed tickets (file being saved / saved)
+     * and already-failed tickets are skipped, so close/cancel/prune
+     * can never flip a saved file's record to FAILED.
+     */
+    private fun failTicket(ticket: UploadTicket, reason: String?) {
+        if (ticket.state.tryFail()) onTransferFailed(ticket.metadata, reason)
+    }
+
+    /** Like [failTicket], plus the committing owner's own commit error. */
+    private fun failOwnTicket(ticket: UploadTicket, reason: String?) {
+        if (ticket.state.tryFail() || ticket.state.failAfterCommitError()) {
+            onTransferFailed(ticket.metadata, reason)
+        }
     }
 
     private suspend fun handle(socket: SSLSocket) {
@@ -956,7 +1415,7 @@ private class LocalSendHttpServer(
                     if (cancelledTransfer != null) {
                         cancelledTransfer.cancelled.set(true)
                         cancelledTransfer.files.values.forEach { ticket ->
-                            onTransferFailed(ticket.metadata, "The sender cancelled the file batch")
+                            failTicket(ticket, "The sender cancelled the file batch")
                         }
                     }
                     LocalSendHttp.writeResponse(output, 200)
@@ -1088,7 +1547,7 @@ private class LocalSendHttpServer(
         val pending = WaitingUploadOffer(offer, metadata, CompletableDeferred())
 
         synchronized(pendingOfferLock) {
-            if (listener == null || waitingOffer != null || sessions.isNotEmpty()) {
+            if (stopping.get() || listener == null || waitingOffer != null || sessions.isNotEmpty()) {
                 throw HttpStatusException(409)
             }
             waitingOffer = pending
@@ -1134,44 +1593,39 @@ private class LocalSendHttpServer(
         val transfer = sessions[sessionId] ?: throw HttpStatusException(403)
         val ticket = transfer.files[fileId] ?: throw HttpStatusException(403)
         if (!constantTimeEquals(ticket.token, token)) throw HttpStatusException(403)
-        if (!ticket.claimed.compareAndSet(false, true)) throw HttpStatusException(409)
+        if (!ticket.state.tryClaim()) throw HttpStatusException(409)
         transfer.lastActivityAt = System.currentTimeMillis()
-
-        val contentLength = try {
-            LocalSendHttp.contentLength(headers)
-        } catch (error: Exception) {
-            ticket.claimed.set(false)
-            onTransferFailed(ticket.metadata, "The upload did not include a valid Content-Length")
-            throw error
-        }
-        if (contentLength != ticket.metadata.size) {
-            ticket.claimed.set(false)
-            onTransferFailed(ticket.metadata, "The announced file size does not match the upload")
-            throw HttpStatusException(400)
-        }
-
-        // Free space may have shrunk since the offer was approved; recheck
-        // this file before creating its destination.
-        val availableBytes = storage.availableSpaceBytes()
-        if (availableBytes != null &&
-            !transferFitsInAvailableSpace(ticket.metadata.size, availableBytes)
-        ) {
-            ticket.claimed.set(false)
-            onTransferFailed(ticket.metadata, "Not enough free space to save this file")
-            throw HttpStatusException(507)
-        }
 
         var pending: PendingDownload? = null
         var committed = false
         var receivedBytes = 0L
         try {
+            val contentLength = try {
+                LocalSendHttp.contentLength(headers)
+            } catch (error: Exception) {
+                failOwnTicket(ticket, "The upload did not include a valid Content-Length")
+                throw error
+            }
+            if (contentLength != ticket.metadata.size) {
+                failOwnTicket(ticket, "The announced file size does not match the upload")
+                throw HttpStatusException(400)
+            }
+
+            // Free space may have shrunk since the offer was approved; recheck
+            // this file before creating its destination.
+            val availableBytes = storage.availableSpaceBytes()
+            if (availableBytes != null &&
+                !transferFitsInAvailableSpace(ticket.metadata.size, availableBytes)
+            ) {
+                failOwnTicket(ticket, "Not enough free space to save this file")
+                throw HttpStatusException(507)
+            }
+
             pending = try {
                 storage.createPending(ticket.metadata)
             } catch (cancelled: CancellationException) {
-                ticket.claimed.set(false)
                 throw cancelled
             } catch (error: Exception) {
-                ticket.claimed.set(false)
                 throw HttpStatusException(507)
             }
             val digest = MessageDigest.getInstance("SHA-256")
@@ -1203,25 +1657,58 @@ private class LocalSendHttpServer(
             // Committing (e.g. copying out of SAF staging) can take a
             // while for a large file; it is activity, not abandonment.
             transfer.lastActivityAt = System.currentTimeMillis()
+            // Claim the commit: if close/cancel already failed this
+            // ticket, publishing must not happen; if this CAS wins,
+            // close/cancel skip the ticket and the saved file stands.
+            if (!ticket.state.tryBeginCommit()) throw HttpStatusException(403)
             val publishedUri = pending.commit()
+            ticket.state.markCommitted()
             committed = true
             transfer.files.remove(fileId)
             if (transfer.files.isEmpty()) sessions.remove(sessionId, transfer)
-            onReceived(ticket.metadata.copy(sha256 = actualHash), publishedUri)
-            LocalSendHttp.writeResponse(output, 200)
+            // Post-commit steps are best-effort: the file is saved, so a
+            // broken response socket must never flip it to FAILED.
+            runCatching { onReceived(ticket.metadata.copy(sha256 = actualHash), publishedUri) }
+                .onFailure {
+                    AppLog.log(TAG, "post-commit receive callback failed: ${it.javaClass.simpleName}")
+                }
+            runCatching { LocalSendHttp.writeResponse(output, 200) }
+                .onFailure {
+                    AppLog.log(TAG, "post-commit upload response failed: ${it.javaClass.simpleName}")
+                }
         } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: HttpStatusException) {
-            onTransferFailed(ticket.metadata, "The incoming file was rejected or failed verification")
-            throw failure
-        } catch (error: Exception) {
-            onTransferFailed(ticket.metadata, error.message)
-            throw error
-        } finally {
-            if (!committed) {
-                pending?.abort()
-                ticket.claimed.set(false)
+            if (committed) {
+                AppLog.log(TAG, "upload cancelled after commit; saved file stands")
+            } else {
+                if (ticket.state.failAfterCommitError()) {
+                    onTransferFailed(ticket.metadata, "The incoming file transfer was cancelled")
+                } else {
+                    ticket.state.releaseClaim()
+                }
+                throw cancelled
             }
+        } catch (failure: HttpStatusException) {
+            if (committed) {
+                AppLog.log(TAG, "upload failed after commit; saved file stands")
+            } else {
+                failOwnTicket(
+                    ticket,
+                    "The incoming file was rejected or failed verification",
+                )
+                throw failure
+            }
+        } catch (error: Exception) {
+            if (committed) {
+                AppLog.log(
+                    TAG,
+                    "upload failed after commit (${error.javaClass.simpleName}); saved file stands",
+                )
+            } else {
+                failOwnTicket(ticket, error.message)
+                throw error
+            }
+        } finally {
+            if (!committed) pending?.abort()
         }
     }
 
@@ -1246,17 +1733,17 @@ private class LocalSendHttpServer(
     private fun pruneSessions() {
         val cutoff = System.currentTimeMillis() - SESSION_INACTIVITY_TIMEOUT_MS
         sessions.entries.forEach { (sessionId, transfer) ->
-            // A claimed ticket means an upload (or its commit) is in
+            // An uploading/committing ticket means a transfer is in
             // flight right now; never expire that out from under it.
-            val uploadInFlight = transfer.files.values.any { it.claimed.get() }
+            val uploadInFlight = transfer.files.values.any { it.state.isInFlight }
             if (!uploadInFlight && transfer.lastActivityAt < cutoff &&
                 sessions.remove(sessionId, transfer)
             ) {
                 transfer.cancelled.set(true)
                 AppLog.log(TAG, "expired abandoned upload session after inactivity")
                 transfer.files.values.forEach { ticket ->
-                    onTransferFailed(
-                        ticket.metadata,
+                    failTicket(
+                        ticket,
                         "The sender did not upload this file; the offer expired",
                     )
                 }
@@ -1307,6 +1794,10 @@ private class LocalSendHttpClient(
     private val endpoint: LocalSendEndpoint,
     private val localPort: Int,
     private val alias: String,
+    // Session-end teardown closes tracked sockets: cancelling the
+    // send job alone cannot interrupt blocking socket I/O.
+    private val trackSocket: (SSLSocket) -> Unit,
+    private val untrackSocket: (SSLSocket) -> Unit,
 ) {
     suspend fun uploadBatch(
         items: List<LocalSendUploadItem>,
@@ -1402,38 +1893,42 @@ private class LocalSendHttpClient(
             "&fileId=${LocalSendHttp.encodeQuery(metadata.id)}" +
             "&token=${LocalSendHttp.encodeQuery(token)}"
         val socket = openSocket()
-        socket.use {
-            val output = socket.outputStream
-            val header = "POST $path HTTP/1.1\r\n" +
-                "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
-                "Content-Type: application/octet-stream\r\n" +
-                "Content-Length: ${metadata.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            output.write(header.toByteArray(StandardCharsets.US_ASCII))
-            val source = context.contentResolver.openInputStream(uri)
-                ?: throw IOException("Could not reopen the selected file")
-            source.use { input ->
-                val buffer = ByteArray(COPY_BUFFER_BYTES)
-                var sent = 0L
-                try {
-                    while (sent < metadata.size) {
-                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), metadata.size - sent).toInt())
-                        if (read < 0) throw IOException("The selected file ended before its announced size")
-                        if (read == 0) continue
-                        output.write(buffer, 0, read)
-                        sent += read
-                        onProgress(sent)
+        try {
+            socket.use {
+                val output = socket.outputStream
+                val header = "POST $path HTTP/1.1\r\n" +
+                    "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: ${metadata.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                output.write(header.toByteArray(StandardCharsets.US_ASCII))
+                val source = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Could not reopen the selected file")
+                source.use { input ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    var sent = 0L
+                    try {
+                        while (sent < metadata.size) {
+                            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), metadata.size - sent).toInt())
+                            if (read < 0) throw IOException("The selected file ended before its announced size")
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            sent += read
+                            onProgress(sent)
+                        }
+                        if (input.read() != -1) throw IOException("The selected file changed during transfer")
+                        output.flush()
+                    } finally {
+                        buffer.fill(0)
                     }
-                    if (input.read() != -1) throw IOException("The selected file changed during transfer")
-                    output.flush()
-                } finally {
-                    buffer.fill(0)
+                }
+                val response = LocalSendHttp.readResponse(socket.inputStream)
+                if (response.status != 200) {
+                    throw IOException("LocalSend upload returned HTTP ${response.status}")
                 }
             }
-            val response = LocalSendHttp.readResponse(socket.inputStream)
-            if (response.status != 200) {
-                throw IOException("LocalSend upload returned HTTP ${response.status}")
-            }
+        } finally {
+            untrackSocket(socket)
         }
     }
 
@@ -1445,17 +1940,21 @@ private class LocalSendHttpClient(
         socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
     ): HttpResponse {
         val socket = openSocket(connectTimeoutMs, socketTimeoutMs)
-        socket.use {
-            val output = socket.outputStream
-            val header = "$method $path HTTP/1.1\r\n" +
-                "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
-                "Content-Type: application/json; charset=utf-8\r\n" +
-                "Content-Length: ${body.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            output.write(header.toByteArray(StandardCharsets.US_ASCII))
-            if (body.isNotEmpty()) output.write(body)
-            output.flush()
-            return LocalSendHttp.readResponse(socket.inputStream)
+        try {
+            socket.use {
+                val output = socket.outputStream
+                val header = "$method $path HTTP/1.1\r\n" +
+                    "Host: ${endpoint.address.hostAddress}:${endpoint.port}\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                output.write(header.toByteArray(StandardCharsets.US_ASCII))
+                if (body.isNotEmpty()) output.write(body)
+                output.flush()
+                return LocalSendHttp.readResponse(socket.inputStream)
+            }
+        } finally {
+            untrackSocket(socket)
         }
     }
 
@@ -1465,6 +1964,9 @@ private class LocalSendHttpClient(
     ): SSLSocket {
         val sslContext = identity.createContext { endpoint.certificate }
         val socket = sslContext.socketFactory.createSocket() as SSLSocket
+        // Track before connect so session end can close it mid-connect;
+        // a superseded generation's socket is closed by the tracker.
+        trackSocket(socket)
         try {
             socket.connect(
                 java.net.InetSocketAddress(endpoint.address, endpoint.port),
@@ -1478,6 +1980,7 @@ private class LocalSendHttpClient(
             return socket
         } catch (error: Exception) {
             AppLog.log("HamSedaFileTransfer", "client TLS connection failed: ${error.javaClass.simpleName}")
+            untrackSocket(socket)
             runCatching { socket.close() }
             throw error
         }

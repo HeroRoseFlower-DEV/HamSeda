@@ -143,6 +143,9 @@ class AttachmentStore(private val context: Context) {
                     }
                 }
                 require(total > 0L) { "Empty files cannot be sent" }
+                // Flush file data to disk before the rename publishes it:
+                // a crash just after rename must not expose a torn file.
+                fsyncFileBeforePublish(temp)
                 if (target.exists() && !target.delete()) throw IOException("Cannot replace staged file")
                 if (!temp.renameTo(target)) throw IOException("Cannot finalize staged file")
                 val hash = digest.digest()
@@ -208,6 +211,14 @@ class AttachmentStore(private val context: Context) {
             return@withContext null
         }
         val target = File(parent, "$id.bin")
+        // Same publish rule as import: fsync before rename so a crash
+        // cannot publish a verified name over unflushed bytes.
+        try {
+            fsyncFileBeforePublish(tempFile)
+        } catch (error: IOException) {
+            tempFile.delete()
+            return@withContext null
+        }
         if (target.exists() && !target.delete()) {
             tempFile.delete()
             return@withContext null
@@ -293,4 +304,13 @@ class AttachmentStore(private val context: Context) {
         private fun ByteArray.toHex(): String =
             joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * Fsyncs [file]'s data and metadata before it is renamed into its
+ * published name. Opens in append mode so existing bytes are untouched;
+ * fsync on any descriptor for the file flushes its dirty pages.
+ */
+internal fun fsyncFileBeforePublish(file: File) {
+    FileOutputStream(file, true).use { it.fd.sync() }
 }

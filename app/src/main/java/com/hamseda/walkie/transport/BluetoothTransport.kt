@@ -580,6 +580,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 _state.value = TransportState.FAILED
                 return
             }
+            registerReceiver()
             // Invalidate any discovery retry that could otherwise publish
             // DISCOVERING after the outgoing attempt has entered CONNECTING.
             invalidateDiscovery(clearError = false)
@@ -751,6 +752,10 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 return
             }
             if (acceptThread?.isAlive == true) return
+            // Adapter-state receiver must be live while listening so a
+            // Bluetooth-off mid-listen surfaces FAILED/RadioDisabled
+            // instead of silently leaving a dead acceptor.
+            registerReceiver()
             // A pending discovery retry must not restart inquiry after the
             // RFCOMM server has begun accepting an incoming connection.
             invalidateDiscovery(clearError = false)
@@ -1286,6 +1291,45 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         }
     }
 
+    override fun noteUnauthenticatedPeerFailure() {
+        val address = try {
+            btSocket?.remoteDevice?.address
+        } catch (_: SecurityException) {
+            null
+        } ?: return
+        pendingPeerGate.recordStallFor(address, SystemClock.elapsedRealtime())
+        AppLog.log(TAG, "recorded unauthenticated peer failure toward gate cooldown")
+    }
+
+    /**
+     * Bluetooth turned off while listening/connecting/connected/discovering:
+     * publish FAILED/RadioDisabled (terminal — the session layer must not
+     * re-listen into a dead radio) and tear the acceptor/socket down.
+     * Previously nothing observed the adapter, so mid-listen BT-off left a
+     * silent zombie listener and the session hung until timeout.
+     */
+    private fun onAdapterOff() {
+        scope.launch {
+            mutex.withLock {
+                val wasActive = acceptThread?.isAlive == true ||
+                    framed != null ||
+                    _state.value == TransportState.CONNECTING ||
+                    _state.value == TransportState.CONNECTED ||
+                    _state.value == TransportState.DISCOVERING
+                _discoverable.value = false
+                if (!wasActive) return@withLock
+                AppLog.log(TAG, "Bluetooth adapter off while active (state=${_state.value}); failing")
+                connectionGeneration.incrementAndGet()
+                cancelPendingConnectLocked()
+                closeSocketLocked()
+                stopAcceptLocked()
+                invalidateDiscovery()
+                _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH)
+                _state.value = TransportState.FAILED
+            }
+        }
+    }
+
     override fun close() {
         invalidateDiscovery()
         scope.launch { disconnect() }.invokeOnCompletion {
@@ -1381,6 +1425,32 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
                     updateDiscoverable()
                 }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val extraState = intent.getIntExtra(
+                        BluetoothAdapter.EXTRA_STATE,
+                        BluetoothAdapter.STATE_ON,
+                    )
+                    if (extraState == BluetoothAdapter.STATE_OFF ||
+                        extraState == BluetoothAdapter.STATE_TURNING_OFF
+                    ) {
+                        // Confirm against the adapter itself: this receiver
+                        // is EXPORTED (for ACTION_FOUND), so a spoofed
+                        // broadcast must not kill a live session while
+                        // Bluetooth is actually on.
+                        val adapterState = try {
+                            adapter?.state
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                        if (adapterState == null ||
+                            adapterState != BluetoothAdapter.STATE_ON
+                        ) {
+                            onAdapterOff()
+                        }
+                    } else if (extraState == BluetoothAdapter.STATE_ON) {
+                        updateDiscoverable()
+                    }
+                }
             }
         }
     }
@@ -1392,6 +1462,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
         try {
             if (Build.VERSION.SDK_INT >= 33) {
