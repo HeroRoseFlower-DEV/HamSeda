@@ -36,15 +36,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.messaging.MessagingEngine
+import com.hamseda.walkie.ui.components.ContentKeyHealthGate
 import com.hamseda.walkie.ui.components.PeerAvatar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
@@ -171,6 +174,9 @@ fun MessagesScreen(
             }
         }
     }
+    // Lost/wrong content key: offer the quarantine recovery instead of
+    // leaving a list of unreadable placeholders with no way forward.
+    ContentKeyHealthGate()
 }
 
 @Composable
@@ -274,6 +280,9 @@ private fun TelegramNewChatCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // One TalkBack node per row (name + preview + unread read
+            // together) instead of four separate stops.
+            .semantics(mergeDescendants = true) {}
             .clickable(role = Role.Button, onClick = onClick)
             .background(TelegramColors.SendButton.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -315,12 +324,28 @@ private fun TelegramConversationRow(
 ) {
     val name = profile?.displayName?.takeIf { it.isNotEmpty() } ?: conv.peerName
     val nameColor = if (dark) TelegramColors.DialogNameDark else TelegramColors.DialogNameLight
-    val previewColor = if (dark) TelegramColors.DialogMessageDark else TelegramColors.DialogMessageLight
+    // Latest message cannot be decrypted: warn in the preview instead
+    // of passing the placeholder off as a real message. When only the
+    // attachment name is corrupt the readable body still shows, in the
+    // warning style.
+    val previewColor = when {
+        conv.isCorrupt -> MaterialTheme.colorScheme.error
+        dark -> TelegramColors.DialogMessageDark
+        else -> TelegramColors.DialogMessageLight
+    }
+    val previewText = if (conv.isCorrupt &&
+        conv.lastBody == MessagingEngine.CORRUPT_PLACEHOLDER
+    ) {
+        stringResource(R.string.msg_corrupt_preview)
+    } else {
+        conv.lastBody
+    }
     val dateColor = if (conv.unread > 0) TelegramColors.SendButton
     else if (dark) TelegramColors.DialogDateDark else TelegramColors.DialogDateLight
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 70.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -363,9 +388,10 @@ private fun TelegramConversationRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = conv.lastBody,
+                    text = previewText,
                     color = previewColor,
                     fontSize = 16.sp,
+                    fontStyle = if (conv.isCorrupt) FontStyle.Italic else FontStyle.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),

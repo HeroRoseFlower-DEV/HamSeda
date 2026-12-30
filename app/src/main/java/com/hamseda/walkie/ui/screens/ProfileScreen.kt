@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.proto.Protocol
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.components.PeerAvatar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
@@ -141,9 +143,14 @@ fun ProfileScreen(
         }
     }
 
+    // One picker at a time (double-tap launched it twice).
+    val pickPhotoGate = remember { SingleFlightGate() }
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) vm.setPhoto(uri) }
+    ) { uri ->
+        pickPhotoGate.release()
+        if (uri != null) vm.setPhoto(uri)
+    }
 
     Scaffold(
         topBar = {
@@ -180,6 +187,10 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // Edge-to-edge + adjustResize no longer shrinks the window,
+                // so without imePadding the Save/Continue button hides
+                // under the keyboard while typing the profile name.
+                .imePadding()
                 .padding(horizontal = responsiveContentPadding())
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -227,11 +238,15 @@ fun ProfileScreen(
                 }
                 IconButton(
                     onClick = {
-                        pickPhoto.launch(
-                            PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.ImageOnly,
-                            ),
-                        )
+                        if (pickPhotoGate.tryAcquire()) {
+                            runCatching {
+                                pickPhoto.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                    ),
+                                )
+                            }.onFailure { pickPhotoGate.release() }
+                        }
                     },
                     enabled = !photoBusy,
                     modifier = Modifier

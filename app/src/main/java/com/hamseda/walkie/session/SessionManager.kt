@@ -5,6 +5,7 @@ import com.hamseda.walkie.audio.AudioCodec
 import com.hamseda.walkie.audio.AudioPipeline
 import com.hamseda.walkie.audio.JitterBuffer
 import com.hamseda.walkie.audio.OpusCodec
+import com.hamseda.walkie.crypto.HandshakeReplayGuard
 import com.hamseda.walkie.crypto.MemoryPeerIdentityStore
 import com.hamseda.walkie.crypto.PeerIdentityStore
 import com.hamseda.walkie.crypto.ReplayProtection
@@ -50,6 +51,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 
 /**
  * Authenticated one-to-one voice session over an attached [Transport].
@@ -91,6 +93,40 @@ class SessionManager(
     }
 
     enum class Role { NONE, OUTGOING, INCOMING }
+
+    /**
+     * Who caused a session attempt to end. Drives bounded re-listen: only
+     * [UNAUTHENTICATED_PEER]/[TRANSPORT] failures of an incoming attempt
+     * that has not yet accepted the peer's KEY_CONFIRM may recover by
+     * listening again, so a forged/garbage HELLO cannot burn the user's
+     * listen intent. Everything else (user cancel, local fault, an
+     * authenticated peer misbehaving, SAS-phase failure) is terminal.
+     */
+    internal enum class FailureOrigin {
+        USER, LOCAL, UNAUTHENTICATED_PEER, AUTHENTICATED_PEER, TRANSPORT,
+    }
+
+    /**
+     * The user's standing "wait for a peer" intent, created by
+     * [acceptIncoming] and surviving recoverable teardown/re-listen
+     * cycles. Identity matters: public [endSession]/[close] clear the
+     * intent unconditionally, and a recovery in flight re-checks that
+     * the intent it captured is still the installed one (===) after
+     * backoff/reset, so a cancel during backoff never resurrects a
+     * listener. Recovery budget: at most [MAX_RELISTEN_RECOVERIES]
+     * recoveries per [RELISTEN_WINDOW_MS], exponential backoff
+     * 0.5/1/2/4/8s capped.
+     */
+    private class ListenIntent(
+        val transport: Transport,
+        val codecPref: Byte,
+    ) {
+        /** Elapsed-clock timestamps of granted recoveries; guarded by this. */
+        val recoveryTimesMs = ArrayDeque<Long>()
+    }
+
+    /** A granted re-listen: the intent to resume and the backoff to serve first. */
+    private class RecoveryPlan(val intent: ListenIntent, val backoffMs: Long)
 
     enum class SessionError {
         AUTH_MISMATCH, PEER_BUSY, TRANSPORT_LOST, PEER_TIMEOUT,
@@ -187,12 +223,24 @@ class SessionManager(
 
     private var transport: Transport? = null
 
+    /** Standing listen intent; see [ListenIntent]. Cleared by user cancel/close. */
+    @Volatile private var listenIntent: ListenIntent? = null
+
+    /**
+     * True once the peer's KEY_CONFIRM authenticated (transcript verified).
+     * Past this point the peer is authenticated and no failure may
+     * auto-re-listen, whatever its origin.
+     */
+    @Volatile private var peerKeyConfirmAccepted = false
+
     /** Local IP bound to the active transport; non-IP transports return null. */
     val localTransportAddress: String?
         get() = transport?.localAddress
     private var collectJob: Job? = null
     private var transportWatchJob: Job? = null
     private var livenessJob: Job? = null
+    /** Pending floor re-request after a DENY while PTT is still held. */
+    private var floorRetryJob: Job? = null
     /** True once the attached transport connected in this session attempt. */
     private var transportWasConnected = false
 
@@ -264,17 +312,36 @@ class SessionManager(
     private val sequenceExhaustionTriggered = AtomicBoolean(false)
     /** Dense audio-only sequence for playout; wire seq also numbers control frames. */
     private var receivedAudioSeq: Long = 0
+    /**
+     * Replay window for the peer's wire sequence space, spanning the
+     * WHOLE attempt: sealed handshake frames (KEY_CONFIRM, SAS_CONFIRM,
+     * DISCONNECT) are recorded as they authenticate, and the same window
+     * keeps guarding in-session frames. It is reset only in
+     * [beginHandshake] — never on session entry, or a captured handshake
+     * frame (e.g. DISCONNECT) could be replayed into the live session.
+     * Cross-session replay is handled by fresh ephemeral keys (old
+     * sealed frames fail AEAD) plus [handshakeReplayGuard] for the
+     * plaintext handshake.
+     */
     private val replay = ReplayProtection()
+    /** Verified-handshake material from earlier attempts in this process. */
+    private val handshakeReplayGuard = HandshakeReplayGuard()
+    /** Per-attempt auth-failure cap; reset in [beginHandshake], never a peer ban. */
+    private val authFailureLimiter = AuthFailureLimiter()
     private val jitter = JitterBuffer()
     private val floor = FloorController(elapsedClock, this)
 
     /**
      * Monotonic session generation (HS-07). Incremented on every
-     * attachTransport; delayed async callbacks (deadlines, handshake steps)
-     * capture the generation and no-op if it changed, so a stale callback
-     * from an old session can never mutate a newer one.
+     * attachTransport AND on detach/close, so cancelling a collector,
+     * watcher, or sender also invalidates it: those coroutines are cancelled
+     * without join (attach is synchronous), and a zombie still executing
+     * sync/blocked code must not leak frames or state into the next session.
+     * Every long-lived coroutine and delayed callback captures the generation
+     * and no-ops (or requeues, for the sender) if it changed. Volatile: read
+     * and written from UI, reader, sender, and teardown threads.
      */
-    private var sessionGeneration = 0L
+    @Volatile private var sessionGeneration = 0L
     // Monotonic timestamps used only for aggregate session lifecycle diagnostics.
     // Null means the corresponding phase was never reached in this attempt.
     @Volatile private var attemptStartedAtMs: Long? = null
@@ -285,7 +352,15 @@ class SessionManager(
 
     private var lastPeerSeen: Long = 0
     private var lastLevelPush: Long = 0
-    private var pttHeld = false
+    /** Physical PTT state; written on the UI thread, read on reader/liveness threads. */
+    @Volatile private var pttHeld = false
+    /**
+     * PTT is held but the floor is not ours yet (peer busy, glare yield, or
+     * DENY): re-request automatically when the floor frees / after backoff,
+     * instead of requiring the user to release and re-press.
+     */
+    @Volatile private var pttRequestQueued = false
+    @Volatile private var floorRetryAttempt = 0
 
     // Inter-arrival telemetry after authentication/replay checks, before jitter insertion.
     private var lastAudioReceiveAtNanos = 0L
@@ -311,7 +386,19 @@ class SessionManager(
     // A conflated signal wakes the consumer without creating a coroutine per frame.
 
     private sealed interface OutboundMsg {
-        data class Plain(val type: Byte, val payload: ByteArray) : OutboundMsg
+        /**
+         * Session generation at enqueue. A sender only ever sends messages
+         * of its own generation: stale-session messages are wiped, and a
+         * zombie sender that dequeued a newer session's message requeues it
+         * for the current sender instead of dropping/reordering it.
+         */
+        val generation: Long
+
+        data class Plain(
+            val type: Byte,
+            val payload: ByteArray,
+            override val generation: Long,
+        ) : OutboundMsg
         data class Sealed(
             val type: Byte,
             val codecId: Byte,
@@ -320,6 +407,7 @@ class SessionManager(
             val key: ByteArray,
             val role: Byte,
             val plaintext: ByteArray,
+            override val generation: Long,
             /** Monotonic enqueue time; used only for aggregate real-time diagnostics. */
             val enqueuedAtNanos: Long = System.nanoTime(),
         ) : OutboundMsg
@@ -329,6 +417,7 @@ class SessionManager(
         maxPending = MAX_PENDING_OUTBOUND_MESSAGES,
         maxPendingAudio = MAX_QUEUED_AUDIO_FRAMES,
         isAudio = { isAudioMessage(it) },
+        isCritical = { isCriticalMessage(it) },
         onDiscard = ::wipeOutboundMessage,
     )
     private val outboundSignal = Channel<Unit>(capacity = Channel.CONFLATED)
@@ -351,6 +440,17 @@ class SessionManager(
     private fun isAudioMessage(msg: OutboundMsg): Boolean =
         msg is OutboundMsg.Sealed && msg.type == MessageType.AUDIO
 
+    /**
+     * Handshake frames whose silent loss hangs the session until a deadline:
+     * they may evict non-critical queued controls, and their enqueue failure
+     * fails the session fast (see enqueuePlain/enqueueControl callers).
+     */
+    private fun isCriticalMessage(msg: OutboundMsg): Boolean = when (msg) {
+        is OutboundMsg.Plain -> true // HELLO / KEY_COMMIT / KEY_EXCHANGE only
+        is OutboundMsg.Sealed ->
+            msg.type == MessageType.KEY_CONFIRM || msg.type == MessageType.SAS_CONFIRM
+    }
+
     /** Clear queued plaintext after send, eviction, rejection, or cancellation. */
     private fun wipeOutboundMessage(msg: OutboundMsg) {
         when (msg) {
@@ -370,8 +470,12 @@ class SessionManager(
         }
     }
 
-    private suspend fun nextOutbound(): OutboundMsg {
+    /** Null when this sender's generation went stale while waiting. */
+    private suspend fun nextOutbound(generation: Long): OutboundMsg? {
         while (true) {
+            // Check before polling: a zombie sender woken by a newer
+            // session's signal must exit without stealing its message.
+            if (generation != sessionGeneration) return null
             outboundQueue.poll()?.let { return it }
             // Producers enqueue under the queue lock and then signal. A signal
             // between poll() and receive() is retained by the conflated channel.
@@ -379,26 +483,31 @@ class SessionManager(
         }
     }
 
-    private fun enqueueOutbound(msg: OutboundMsg): Boolean {
-        val accepted = outboundQueue.offer(msg)
+    private fun enqueueOutbound(msg: OutboundMsg, critical: Boolean = false): Boolean {
+        val accepted = outboundQueue.offer(msg, critical)
         if (accepted) outboundSignal.trySend(Unit)
         return accepted
     }
 
-    private fun startSender() {
+    /**
+     * Starts the single outbound sender for [generation] on transport [t],
+     * both captured: a previous sender cancelled without join can neither
+     * send on the new transport nor consume the new session's messages
+     * (see the generation handling in the loop). It may still be blocked
+     * inside sendFrames on the OLD transport — those frames go to the old
+     * peer and cannot be recalled; teardown's bounded join is the mitigation.
+     */
+    private fun startSender(t: Transport, generation: Long) {
         senderJob?.cancel()
         senderJob = null
         drainOutbound()
         resetAudioTimingWindow()
         sequenceExhaustionTriggered.set(false)
         senderJob = scope.launch {
-            while (isActive && !sequenceExhaustionTriggered.get()) {
-                val first = nextOutbound()
-                val t = transport
-                if (t == null) {
-                    wipeOutboundMessage(first)
-                    break
-                }
+            while (isActive && generation == sessionGeneration &&
+                !sequenceExhaustionTriggered.get()
+            ) {
+                val first = nextOutbound(generation) ?: break
                 val batch = ArrayList<OutboundMsg>(MAX_BLUETOOTH_AUDIO_BATCH_FRAMES)
                 batch.add(first)
                 if (t.type == com.hamseda.walkie.transport.TransportType.BLUETOOTH &&
@@ -410,7 +519,31 @@ class SessionManager(
                         outboundQueue.pollConsecutiveAudio(MAX_BLUETOOTH_AUDIO_BATCH_FRAMES - 1),
                     )
                 }
-                sendOutboundBatch(batch, t)
+                // Generation partition, re-checked after dequeue: our own
+                // messages send in order; stale-session messages are wiped;
+                // a newer session's messages (dequeued by this zombie in the
+                // check/poll race) go back to the head for its sender.
+                val currentGeneration = sessionGeneration
+                val mine = ArrayList<OutboundMsg>(batch.size)
+                val requeue = ArrayList<OutboundMsg>()
+                for (msg in batch) {
+                    when (msg.generation) {
+                        generation -> mine.add(msg)
+                        currentGeneration -> requeue.add(msg)
+                        else -> wipeOutboundMessage(msg)
+                    }
+                }
+                if (requeue.isNotEmpty()) {
+                    outboundQueue.requeueFirst(requeue)
+                    outboundSignal.trySend(Unit)
+                }
+                if (generation != sessionGeneration) {
+                    // Went stale while dequeuing: never send, even our own
+                    // (now old-session) messages, into the new session.
+                    mine.forEach(::wipeOutboundMessage)
+                    break
+                }
+                if (mine.isNotEmpty()) sendOutboundBatch(mine, t)
             }
         }
     }
@@ -461,7 +594,7 @@ class SessionManager(
                         Log.w(TAG, "session sequence safety limit reached; ending session before uint32 wrap")
                         // No sequence remains for a trustworthy DISCONNECT frame. Fail closed
                         // and close the transport rather than wrapping the wire counter.
-                        endSession(SessionError.PROTOCOL_ERROR, notifyPeer = false)
+                        endSessionInternal(SessionError.PROTOCOL_ERROR, notifyPeer = false)
                     }
                     break
                 } catch (e: Exception) {
@@ -469,7 +602,7 @@ class SessionManager(
                     buildFailed = true
                     Log.w(TAG, "outbound build failed: " + e.javaClass.simpleName)
                     AppLog.log(TAG, "outbound frame construction failed; ending session")
-                    endSession(SessionError.PROTOCOL_ERROR, notifyPeer = false)
+                    endSessionInternal(SessionError.PROTOCOL_ERROR, notifyPeer = false)
                     break
                 }
             }
@@ -642,8 +775,13 @@ class SessionManager(
         drainOutbound()
     }
 
+    /** Plain frames are handshake-critical; callers fail fast on false. */
     private fun enqueuePlain(type: Byte, payload: ByteArray): Boolean {
-        if (!enqueueOutbound(OutboundMsg.Plain(type, payload))) {
+        if (!enqueueOutbound(
+                OutboundMsg.Plain(type, payload, sessionGeneration),
+                critical = true,
+            )
+        ) {
             payload.fill(0)
             Log.w(TAG, "outbound queue full; dropping plain frame type=$type")
             return false
@@ -669,6 +807,7 @@ class SessionManager(
             key = k.controlKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         if (!enqueueOutbound(msg)) {
             Log.w(TAG, "outbound queue full; dropping messaging frame type=$type")
@@ -677,12 +816,17 @@ class SessionManager(
         return true
     }
 
-    /** Takes ownership of the input buffer, which is cleared after copying. */
-    private fun enqueueControl(type: Byte, plaintext: ByteArray) {
+    /**
+     * Takes ownership of the input buffer, which is cleared after copying.
+     * @return false if not queued. KEY_CONFIRM/SAS_CONFIRM are critical:
+     * they evict non-critical queued controls, and their callers must fail
+     * the session fast on false instead of hanging until a deadline.
+     */
+    private fun enqueueControl(type: Byte, plaintext: ByteArray): Boolean {
         val k = hs.keys
         if (k == null) {
             plaintext.fill(0)
-            return
+            return false
         }
         val msg = OutboundMsg.Sealed(
             type = type,
@@ -691,11 +835,16 @@ class SessionManager(
             key = k.controlKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         plaintext.fill(0)
-        if (!enqueueOutbound(msg)) {
+        val critical = type == MessageType.KEY_CONFIRM ||
+            type == MessageType.SAS_CONFIRM
+        if (!enqueueOutbound(msg, critical)) {
             Log.w(TAG, "outbound queue full; dropping control frame type=$type")
+            return false
         }
+        return true
     }
 
     /**
@@ -712,6 +861,7 @@ class SessionManager(
             key = k.audioKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         if (!enqueueOutbound(msg)) {
             Log.w(TAG, "realtime audio queue rejected a frame (pending=" + outboundQueue.size() + ")")
@@ -749,20 +899,26 @@ class SessionManager(
     /** Outgoing session: connect the transport, then run the handshake. */
     fun startOutgoing(t: Transport, peer: PeerDevice, codecPref: Byte = CodecId.OPUS) {
         if (!claimSessionStart("startOutgoing")) return
+        // A fresh outgoing attempt supersedes any standing listen intent.
+        listenIntent = null
         _role.value = Role.OUTGOING
         AppLog.log(TAG, "outgoing session start via ${t.type}")
         hs.myCodecPref = resolveCodecPref(t, codecPref)
         attachTransport(t, peer.displayName)
+        val generation = sessionGeneration
         // The transport may already report CONNECTED (peer connected first);
         // the state-flow collector below only fires on *changes*.
-        if (t.state.value == TransportState.CONNECTED) beginHandshake()
+        if (t.state.value == TransportState.CONNECTED) beginHandshake(generation)
         scope.launch {
             try {
                 t.connect(peer)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(SessionError.TRANSPORT_LOST)
+                // A late failure of an old attempt must not fail a newer one.
+                if (sessionGeneration == generation) {
+                    fail(SessionError.TRANSPORT_LOST, origin = originForTransportFailure(t))
+                }
             }
         }
     }
@@ -782,11 +938,29 @@ class SessionManager(
         _role.value = Role.INCOMING
         AppLog.log(TAG, "listening for incoming via ${t.type}")
         hs.myCodecPref = resolveCodecPref(t, codecPref)
+        // Standing intent: survives bounded recoverable re-listen cycles
+        // (see ListenIntent); cleared by user cancel/close or a terminal
+        // failure. A fresh user listen gets a fresh recovery budget.
+        listenIntent = ListenIntent(t, hs.myCodecPref)
         attachTransport(t, "")
         val listenerGeneration = sessionGeneration
         // The transport may already report CONNECTED (peer connected first);
         // the state-flow collector below only fires on *changes*.
-        if (t.state.value == TransportState.CONNECTED) beginHandshake()
+        if (t.state.value == TransportState.CONNECTED) beginHandshake(listenerGeneration)
+        launchListen(t, listenerGeneration, onListeningReady)
+    }
+
+    /**
+     * Run transport.listen() for one incoming attempt. Shared by the
+     * initial [acceptIncoming] and by re-listen recovery (which passes no
+     * [onListeningReady]: discoverability was already requested for the
+     * original listen and must not re-prompt after a forged HELLO).
+     */
+    private fun launchListen(
+        t: Transport,
+        listenerGeneration: Long,
+        onListeningReady: (() -> Unit)? = null,
+    ) {
         scope.launch {
             try {
                 t.listen()
@@ -804,10 +978,27 @@ class SessionManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(SessionError.TRANSPORT_LOST)
+                if (sessionGeneration == listenerGeneration) {
+                    fail(SessionError.TRANSPORT_LOST, origin = originForTransportFailure(t))
+                }
             }
         }
     }
+
+    /**
+     * Classify a transport-level failure. Radio off / permission denied /
+     * unsupported hardware are local faults: re-listening cannot fix them
+     * and must not loop (Bluetooth-off mid-listen is terminal). Link loss
+     * and connect/listen failures are [FailureOrigin.TRANSPORT] and may
+     * recover an incoming attempt within the re-listen budget.
+     */
+    private fun originForTransportFailure(t: Transport): FailureOrigin =
+        when (t.error.value) {
+            is TransportError.RadioDisabled,
+            is TransportError.PermissionDenied,
+            is TransportError.Unsupported -> FailureOrigin.LOCAL
+            else -> FailureOrigin.TRANSPORT
+        }
 
     /** Atomically claims an idle manager so simultaneous Connect/Listen taps cannot race. */
     private fun claimSessionStart(operation: String): Boolean = synchronized(lifecycleLock) {
@@ -820,38 +1011,120 @@ class SessionManager(
         }
     }
 
-    /** Transition to ENDED once per active attempt; repeated failures must not queue stale teardowns. */
-    private fun markEndedIfActive(): Boolean = synchronized(lifecycleLock) {
-        if (_phase.value == Phase.IDLE || _phase.value == Phase.ENDED) {
-            false
-        } else {
-            _phase.value = Phase.ENDED
-            true
+    /**
+     * Transition to ENDED once per active attempt; repeated failures must
+     * not queue stale teardowns. Atomically (under [lifecycleLock], while
+     * the pre-ENDED phase is still visible) decide whether this failure
+     * may recover by re-listening, and if so claim one budget slot.
+     * Returns (claimedEnded, recoveryPlanOrNull).
+     */
+    private fun claimEndedAndRecovery(origin: FailureOrigin): Pair<Boolean, RecoveryPlan?> =
+        synchronized(lifecycleLock) {
+            if (_phase.value == Phase.IDLE || _phase.value == Phase.ENDED) {
+                false to null
+            } else {
+                val plan = claimRecoveryLocked(origin)
+                _phase.value = Phase.ENDED
+                true to plan
+            }
         }
+
+    /**
+     * Recoverable iff: incoming role, still connecting/handshaking, peer
+     * KEY_CONFIRM not yet accepted, origin is an unauthenticated peer or
+     * the transport, the standing intent is for this transport, and the
+     * 8-per-15-minutes budget has a slot. Caller holds [lifecycleLock].
+     */
+    private fun claimRecoveryLocked(origin: FailureOrigin): RecoveryPlan? {
+        if (origin != FailureOrigin.UNAUTHENTICATED_PEER &&
+            origin != FailureOrigin.TRANSPORT
+        ) return null
+        if (_role.value != Role.INCOMING) return null
+        if (_phase.value != Phase.CONNECTING_TRANSPORT &&
+            _phase.value != Phase.HANDSHAKE
+        ) return null
+        if (peerKeyConfirmAccepted) return null
+        val intent = listenIntent ?: return null
+        if (intent.transport !== transport) return null
+        val now = elapsedClock()
+        synchronized(intent) {
+            while (intent.recoveryTimesMs.isNotEmpty() &&
+                now - intent.recoveryTimesMs.first() > RELISTEN_WINDOW_MS
+            ) {
+                intent.recoveryTimesMs.removeFirst()
+            }
+            if (intent.recoveryTimesMs.size >= MAX_RELISTEN_RECOVERIES) {
+                AppLog.log(
+                    TAG,
+                    "re-listen budget exhausted " +
+                        "($MAX_RELISTEN_RECOVERIES in ${RELISTEN_WINDOW_MS}ms); not recovering",
+                )
+                return null
+            }
+            val index = intent.recoveryTimesMs.size
+            intent.recoveryTimesMs.addLast(now)
+            val backoffMs = minOf(
+                RELISTEN_MAX_BACKOFF_MS,
+                RELISTEN_BASE_BACKOFF_MS shl minOf(index, 4),
+            )
+            return RecoveryPlan(intent, backoffMs)
+        }
+    }
+
+    /**
+     * Side effects shared by fail()/endSessionInternal() once ENDED is
+     * claimed: gate stall accounting for an unauthenticated incoming peer,
+     * and clearing the listen intent when this failure is terminal (no
+     * recovery plan). A granted plan keeps the intent installed so the
+     * teardown recovery identity re-check can pass.
+     */
+    private fun onAttemptEnded(origin: FailureOrigin, plan: RecoveryPlan?) {
+        if (origin == FailureOrigin.UNAUTHENTICATED_PEER &&
+            _role.value == Role.INCOMING &&
+            !peerKeyConfirmAccepted
+        ) {
+            try {
+                transport?.noteUnauthenticatedPeerFailure()
+            } catch (e: Exception) {
+                Log.w(TAG, "noteUnauthenticatedPeerFailure failed: ${e.javaClass.simpleName}")
+            }
+        }
+        if (plan == null) listenIntent = null
     }
 
     private fun attachTransport(t: Transport, peerName: String) {
         detachTransport()
         sessionGeneration++
+        val generation = sessionGeneration
         attemptStartedAtMs = elapsedClock()
         transportConnectedAtMs = null
         sessionEstablishedAtMs = null
-        startSender()
         transport = t
+        peerKeyConfirmAccepted = false
+        startSender(t, generation)
         _peerName.value = peerName
         _transportType.value = t.type
         _error.value = null
         transportWasConnected = false
-        AppLog.log(TAG, "session attempt=$sessionGeneration started (transport=${t.type})")
+        AppLog.log(TAG, "session attempt=$generation started (transport=${t.type})")
         // The transport's inbound SharedFlow is intentionally unbuffered so
         // slow frame processing backpressures the reader rather than queueing a
         // second's worth of stale voice. Subscribe synchronously before the state
         // watcher starts the handshake or connect()/listen() can produce frames.
+        // Both collectors capture the generation: cancelled without join, a
+        // zombie emission from the previous attempt is dropped, not processed
+        // into this session.
         collectJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            t.incomingFrames.collect { bytes -> onRawFrame(bytes) }
+            t.incomingFrames.collect { bytes -> onRawFrame(bytes, generation) }
         }
         transportWatchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             t.state.collect { st ->
+                // Serialized with detachTransport's generation increment
+                // (same lock as onRawFrame): a stale watcher either runs
+                // entirely before the increment or sees it and drops out —
+                // it cannot fail/end/begin a newer session.
+                synchronized(handshakeFrameLock) {
+                if (generation != sessionGeneration) return@synchronized
                 _transportState.value = st
                 when (st) {
                     TransportState.CONNECTED -> {
@@ -863,15 +1136,20 @@ class SessionManager(
                                 ?.let { (connectedAt - it).coerceAtLeast(0L) } ?: -1L
                             AppLog.log(
                                 TAG,
-                                "session transport connected: attempt=$sessionGeneration, " +
+                                "session transport connected: attempt=$generation, " +
                                     "transport=${t.type}, elapsedMs=$setupMs",
                             )
                         }
-                        if (_phase.value == Phase.CONNECTING_TRANSPORT) beginHandshake()
+                        if (_phase.value == Phase.CONNECTING_TRANSPORT) {
+                            beginHandshake(generation)
+                        }
                     }
                     TransportState.FAILED -> {
                         if (_phase.value != Phase.IDLE && _phase.value != Phase.ENDED) {
-                            fail(transportErrorToSession(t.error.value))
+                            fail(
+                                transportErrorToSession(t.error.value),
+                                origin = originForTransportFailure(t),
+                            )
                         }
                     }
                     TransportState.IDLE -> {
@@ -880,19 +1158,33 @@ class SessionManager(
                         if (transportWasConnected &&
                             _phase.value != Phase.IDLE && _phase.value != Phase.ENDED
                         ) {
-                            endSession(SessionError.TRANSPORT_LOST, notifyPeer = false)
+                            endSessionInternal(
+                                SessionError.TRANSPORT_LOST,
+                                notifyPeer = false,
+                                origin = originForTransportFailure(t),
+                            )
                         }
                     }
                     else -> Unit
+                }
                 }
             }
         }
     }
 
     private fun detachTransport() {
+        // Invalidate the old generation FIRST, serialized with inbound-frame
+        // processing: an in-flight onRawFrame finishes before the increment,
+        // and anything queued behind it sees the new generation and drops
+        // out. Cancellation alone (no join) cannot guarantee that.
+        synchronized(handshakeFrameLock) { sessionGeneration++ }
         stopSender()
         collectJob?.cancel(); collectJob = null
         transportWatchJob?.cancel(); transportWatchJob = null
+        livenessJob?.cancel(); livenessJob = null
+        floorRetryJob?.cancel(); floorRetryJob = null
+        pttRequestQueued = false
+        floorRetryAttempt = 0
         transport = null
     }
 
@@ -900,30 +1192,52 @@ class SessionManager(
     fun confirmSas(match: Boolean) = synchronized(handshakeFrameLock) {
         if (_phase.value != Phase.AWAITING_SAS_CONFIRM) return@synchronized
         if (!match) {
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            // User rejected the SAS: terminal, never auto-re-listen.
+            endSessionInternal(
+                SessionError.AUTH_MISMATCH, notifyPeer = true,
+                disconnectReason = DisconnectReason.AUTH_MISMATCH,
+                origin = FailureOrigin.USER,
+            )
             return@synchronized
         }
         selfSasConfirmed = true
         // Queue the final SAS confirmation and claim ENTERING_SESSION while
         // serialized against inbound frames. A fast peer cannot send PROFILE
         // into the old SAS-phase dispatcher between these two operations.
-        enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
+        if (!enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))) {
+            fail(SessionError.PROTOCOL_ERROR, "could not enqueue SAS_CONFIRM")
+            return@synchronized
+        }
         maybeEnterSession()
     }
 
     /** Push-to-talk button state. */
     fun setPttPressed(pressed: Boolean) {
         pttHeld = pressed
+        if (!pressed) {
+            // Releasing cancels any queued/retried request. If a GRANT is
+            // already in flight it will be answered with FLOOR_RELEASE on
+            // arrival (see FLOOR_GRANT handling), freeing the peer at once
+            // instead of after its lease.
+            pttRequestQueued = false
+            floorRetryAttempt = 0
+            floorRetryJob?.cancel(); floorRetryJob = null
+        }
         if (_phase.value != Phase.IN_SESSION) return
         if (pressed) {
             if (_isTransmitting.value || floor.selfRequestPending) return
+            floorRetryAttempt = 0
             if (floor.holder == FloorController.Holder.PEER) {
+                // Queue the request: if PTT is still held when the peer
+                // releases, we take the floor without a re-press.
+                pttRequestQueued = true
                 _error.value = SessionError.PEER_BUSY
                 return
             }
             if (floor.requestFloor()) {
                 enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+            } else if (pttHeld) {
+                pttRequestQueued = true
             }
         } else {
             floor.cancelRequest()
@@ -935,6 +1249,62 @@ class SessionManager(
         }
     }
 
+    /**
+     * Re-request the floor after a DENY while PTT stays held (glare against
+     * a peer that does not yield, or a busy peer). Randomized exponential
+     * backoff desynchronizes the two sides; bounded attempts, and every
+     * wakeup re-checks generation/phase/PTT so a stale retry can never
+     * request the floor in a newer session or after release.
+     */
+    private fun scheduleFloorRetry() {
+        if (!pttHeld || _phase.value != Phase.IN_SESSION) return
+        pttRequestQueued = true
+        if (floorRetryAttempt >= FloorController.MAX_FLOOR_RETRY_ATTEMPTS) {
+            // Stop polling, but stay queued: a later peer release still
+            // re-requests while PTT is held.
+            return
+        }
+        val generation = sessionGeneration
+        val delayMs = FloorController.retryDelayMs(
+            floorRetryAttempt,
+            Random.nextLong(0L, 251L),
+        )
+        floorRetryAttempt++
+        floorRetryJob?.cancel()
+        floorRetryJob = scope.launch {
+            delay(delayMs)
+            if (generation != sessionGeneration || !pttHeld ||
+                _phase.value != Phase.IN_SESSION ||
+                _isTransmitting.value || floor.selfRequestPending
+            ) return@launch
+            if (floor.holder == FloorController.Holder.PEER) {
+                // Peer is transmitting; PeerReleasedFloor re-requests for us.
+                pttRequestQueued = true
+                return@launch
+            }
+            if (floor.requestFloor()) {
+                enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+            }
+        }
+    }
+
+    /**
+     * Deterministic glare tie-break, computed identically on both sides from
+     * the identity IDs exchanged in KEY_EXCHANGE: the side with the smaller
+     * ID wins. Missing/equal IDs fall back to legacy deny + DENY retry.
+     */
+    private fun localWinsGlare(): Boolean {
+        val mine = hs.myIdentityId
+        val peer = hs.peerIdentityId ?: return true
+        if (mine.isEmpty() || peer.isEmpty()) return true
+        for (i in 0 until minOf(mine.size, peer.size)) {
+            val a = mine[i].toInt() and 0xFF
+            val b = peer[i].toInt() and 0xFF
+            if (a != b) return a < b
+        }
+        return true
+    }
+
     fun clearError() {
         _error.value = null
     }
@@ -942,14 +1312,38 @@ class SessionManager(
     /** Guards teardown: one ordered teardown at a time; the body is idempotent. */
     private val teardownMutex = Mutex()
 
-    /** Ends the session, wipes hs.keys, stops audio, disconnects transport. */
+    /**
+     * Public/user end: ends the session, wipes hs.keys, stops audio,
+     * disconnects transport. Clears the listen intent unconditionally —
+     * even when the attempt already ENDED and a re-listen recovery is
+     * serving its backoff — so a user cancel can never be resurrected
+     * by a pending recovery (its identity re-check will fail).
+     */
     fun endSession(
         error: SessionError? = null,
         notifyPeer: Boolean = true,
         disconnectReason: Byte = DisconnectReason.USER_HANGUP,
     ) {
+        listenIntent = null
+        endSessionInternal(error, notifyPeer, disconnectReason, FailureOrigin.USER)
+    }
+
+    /**
+     * Internal end with failure classification. Default origin is
+     * [FailureOrigin.LOCAL] (terminal); peer/transport call sites pass
+     * their origin explicitly so recoverable incoming failures can
+     * re-listen within budget instead of burning the listen intent.
+     */
+    private fun endSessionInternal(
+        error: SessionError? = null,
+        notifyPeer: Boolean = true,
+        disconnectReason: Byte = DisconnectReason.USER_HANGUP,
+        origin: FailureOrigin = FailureOrigin.LOCAL,
+    ) {
         val phaseBeforeEnd = _phase.value
-        if (!markEndedIfActive()) return
+        val (claimed, plan) = claimEndedAndRecovery(origin)
+        if (!claimed) return
+        onAttemptEnded(origin, plan)
         val activeTransport = transport
         val endedAt = elapsedClock()
         val elapsedSinceAttemptMs = attemptStartedAtMs
@@ -962,16 +1356,17 @@ class SessionManager(
                 "reason=${error?.name ?: "USER_HANGUP"}, elapsedSinceAttemptMs=$elapsedSinceAttemptMs, " +
                 "activeSessionMs=$activeSessionMs, previousPhase=$phaseBeforeEnd, " +
                 "transport=${activeTransport?.type}, transportState=${activeTransport?.state?.value}, " +
-                "notifyPeer=$notifyPeer",
+                "notifyPeer=$notifyPeer, origin=$origin, relisten=${plan != null}",
         )
         // Enqueue DISCONNECT while the sender is still running; the flush
         // delay below gives it a bounded window to go out.
         if (notifyPeer && hs.keys != null) {
             enqueueControl(MessageType.DISCONNECT, byteArrayOf(disconnectReason))
         }
+        val generation = sessionGeneration
         scope.launch {
             delay(150) // best-effort flush before socket close
-            teardown(error)
+            teardown(error, generation, plan)
         }
     }
 
@@ -1007,7 +1402,16 @@ class SessionManager(
         _peerIdentityFingerprint.value = null
     }
 
-    private suspend fun teardown(error: SessionError?) = teardownMutex.withLock {
+    private suspend fun teardown(error: SessionError?, generation: Long, plan: RecoveryPlan? = null) =
+        teardownMutex.withLock {
+        // A teardown queued for an old attempt (e.g. endSession's flush
+        // delay, overtaken by close() + a fresh session) must not tear down
+        // the newer session. Checked once at entry: detachTransport below
+        // increments the generation as part of this teardown.
+        if (generation != sessionGeneration) {
+            AppLog.log(TAG, "stale teardown skipped (attempt=$generation)")
+            return@withLock
+        }
         cancelDeadlines()
         stopTransmit()
         stopSenderAndJoin() // flush-then-wipe: join the sender before hs.keys are wiped below
@@ -1021,15 +1425,18 @@ class SessionManager(
             drainAudioExecutor()
             floor.reset()
             jitter.reset()
-            replay.reset()
+            // replay/authFailureLimiter are reset in beginHandshake(),
+            // not here: the window must cover the attempt end-to-end and
+            // only a fresh attempt (fresh keys, fresh peer seq space)
+            // may clear it.
             receivedAudioSeq = 0
             synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
             // hs.wipe() inside wipeSecrets() already reset all handshake flags
             // (sent markers, hello/codec state); do not duplicate them here.
             wipeSecrets()
         }
-        pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
-        pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
+        pendingKeyConfirms.clear()
+        pendingSasConfirms.clear()
         handshakeStarted = false
         selfSasConfirmed = false
         _sasCode.value = null
@@ -1037,15 +1444,86 @@ class SessionManager(
         _isTransmitting.value = false
         _floorHolder.value = FloorController.Holder.NONE
         _voiceLevel.value = 0f
-        _error.value = error
+        peerKeyConfirmAccepted = false
+        // A granted recovery is not a user-visible failure: keep the error
+        // clear while re-listening. Budget exhaustion / terminal failure
+        // (plan == null) surfaces the error at IDLE as before.
+        _error.value = if (plan == null) error else null
+        if (plan != null && recoverRelisten(plan)) {
+            // Phase went ENDED -> CONNECTING_TRANSPORT inside recovery and
+            // never emitted IDLE, so VoiceService does not stopSelf and
+            // the foreground notification stays up across the re-listen.
+            AppLog.log(TAG, "session teardown recovered into re-listen")
+            return@withLock
+        }
+        if (plan != null) _error.value = error
         try {
             transport?.disconnect()
         } catch (e: Exception) { Log.w(TAG, "teardown: transport disconnect failed: ${e.javaClass.simpleName}") }
         detachTransport()
         _transportType.value = null
         _role.value = Role.NONE
+        if (plan != null && listenIntent === plan.intent) listenIntent = null
         AppLog.log(TAG, "session teardown complete: reason=${error?.name ?: "USER_HANGUP"}")
         synchronized(lifecycleLock) { _phase.value = Phase.IDLE }
+    }
+
+    /**
+     * Bounded re-listen recovery, run inside teardown (teardownMutex held,
+     * phase ENDED). Serves the backoff in slices so a user cancel (which
+     * clears the intent) aborts promptly, resets the same transport, then
+     * re-attaches it and listens again — without re-firing
+     * onListeningReady. The intent identity is re-checked after backoff
+     * AND after reset: a cancel during either must not resurrect a
+     * listener. Returns true when the new listening attempt is live
+     * (phase CONNECTING_TRANSPORT, role INCOMING); false to fall through
+     * to the normal IDLE teardown.
+     */
+    private suspend fun recoverRelisten(plan: RecoveryPlan): Boolean {
+        if (listenIntent !== plan.intent) return false
+        AppLog.log(
+            TAG,
+            "re-listening after recoverable failure (backoffMs=${plan.backoffMs}, " +
+                "transport=${plan.intent.transport.type})",
+        )
+        var remainingMs = plan.backoffMs
+        while (remainingMs > 0L) {
+            if (listenIntent !== plan.intent) {
+                AppLog.log(TAG, "re-listen cancelled during backoff; not resurrecting")
+                return false
+            }
+            val sliceMs = minOf(remainingMs, RELISTEN_CANCEL_POLL_MS)
+            delay(sliceMs)
+            remainingMs -= sliceMs
+        }
+        if (listenIntent !== plan.intent) return false
+        try {
+            plan.intent.transport.resetForRelisten()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "resetForRelisten failed: ${e.javaClass.simpleName}")
+            AppLog.log(TAG, "re-listen reset failed: ${e.javaClass.simpleName}")
+            return false
+        }
+        if (listenIntent !== plan.intent) {
+            AppLog.log(TAG, "re-listen cancelled during transport reset; not resurrecting")
+            return false
+        }
+        detachTransport()
+        _role.value = Role.INCOMING
+        hs.myCodecPref = plan.intent.codecPref
+        // Publish CONNECTING_TRANSPORT before attach so the new watcher's
+        // first CONNECTED (peer already reconnected) starts the handshake,
+        // and so phase never passes through IDLE.
+        synchronized(lifecycleLock) { _phase.value = Phase.CONNECTING_TRANSPORT }
+        attachTransport(plan.intent.transport, "")
+        val listenerGeneration = sessionGeneration
+        if (plan.intent.transport.state.value == TransportState.CONNECTED) {
+            beginHandshake(listenerGeneration)
+        }
+        launchListen(plan.intent.transport, listenerGeneration)
+        return true
     }
 
     /**
@@ -1068,6 +1546,9 @@ class SessionManager(
      * the OS releases the wake lock anyway).
      */
     fun close(onCleanupDone: (() -> Unit)? = null) {
+        // Terminal: a pending re-listen recovery must not resurrect.
+        listenIntent = null
+        peerKeyConfirmAccepted = false
         synchronized(lifecycleLock) { _phase.value = Phase.ENDED }
         // The WHOLE synchronous prologue is guarded (round-7 M2): the
         // cleanup block below must be scheduled on every path — the
@@ -1081,8 +1562,15 @@ class SessionManager(
         // was ever scheduled — its callback would never fire.
         try {
             cancelDeadlines()
-            synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
+            // Invalidate collectors/sender/queued teardowns of this attempt
+            // immediately, serialized with inbound-frame processing.
+            synchronized(handshakeFrameLock) {
+                sessionGeneration++
+                clearPendingSessionFramesLocked()
+            }
             stopSender()
+            floorRetryJob?.cancel(); floorRetryJob = null
+            pttRequestQueued = false
             runOnAudioExecutor {
                 try { audio.stopCapture() } catch (e: Exception) { Log.w(TAG, "close: stopCapture failed: ${e.javaClass.simpleName}") }
                 try { audio.stopPlayback() } catch (e: Exception) { Log.w(TAG, "close: stopPlayback failed: ${e.javaClass.simpleName}") }
@@ -1101,9 +1589,9 @@ class SessionManager(
                 Log.w(TAG, "close: wipeSecrets failed: ${e.javaClass.simpleName}")
             }
             jitter.reset()
-            replay.reset()
-            pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
-            pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
+            // replay window: reset only by the next beginHandshake().
+            pendingKeyConfirms.clear()
+            pendingSasConfirms.clear()
             handshakeStarted = false
             selfSasConfirmed = false
             _sasCode.value = null
@@ -1162,12 +1650,15 @@ class SessionManager(
 
     // ------------------------------------------------------- handshake
 
-    private fun beginHandshake() {
+    private fun beginHandshake(generation: Long) {
         synchronized(handshakeFrameLock) {
+        // A stale watcher/collector must not start a handshake for a newer
+        // (or already-ended) attempt.
+        if (generation != sessionGeneration) return@synchronized
         // A CONNECTED state callback and the first inbound HELLO can race on
         // different dispatcher threads. Keep startup atomic with inbound frame
         // processing so the commitment/reveal exchange cannot overtake local HELLO.
-        if (handshakeStarted) return
+        if (handshakeStarted) return@synchronized
         handshakeStarted = true
         clearPendingSessionFramesLocked()
         // Per-attempt handshake state: single source of truth is
@@ -1209,12 +1700,26 @@ class SessionManager(
             return@synchronized
         }
         sendSequence.reset()
+        // The peer's sequence space restarts with its fresh ephemeral
+        // keys, so the replay window and auth-failure cap restart here —
+        // and ONLY here. In particular they are not reset on session
+        // entry: sealed handshake frames recorded below stay replay-proof
+        // for the whole session.
+        replay.reset()
+        authFailureLimiter.reset()
+        // Confirm stashes are per-attempt: nothing held from a
+        // previous attempt may be tried against fresh keys.
+        pendingKeyConfirms.clear()
+        pendingSasConfirms.clear()
         sequenceExhaustionTriggered.set(false)
         lastPeerSeen = elapsedClock()
         // Queue our protocol preamble before another thread can process the
         // peer HELLO and enqueue KEY_COMMIT. The sender serializes this FIFO.
         val hello = byteArrayOf(Protocol.VERSION, hs.myCodecPref)
-        enqueuePlain(MessageType.HELLO, hello)
+        if (!enqueuePlain(MessageType.HELLO, hello)) {
+            fail(SessionError.PROTOCOL_ERROR, "could not enqueue HELLO")
+            return@synchronized
+        }
         Log.i(TAG, "handshake started, HELLO sent")
         val handshakeElapsedMs = attemptStartedAtMs
             ?.let { (elapsedClock() - it).coerceAtLeast(0L) } ?: -1L
@@ -1239,7 +1744,7 @@ class SessionManager(
             if (sessionGeneration == gen && _phase.value == Phase.HANDSHAKE) {
                 Log.w(TAG, "handshake timed out")
                 AppLog.log(TAG, "handshake timed out")
-                endSession(SessionError.PEER_TIMEOUT, notifyPeer = false)
+                endSessionInternal(SessionError.PEER_TIMEOUT, notifyPeer = false, origin = FailureOrigin.UNAUTHENTICATED_PEER)
             }
         }
     }
@@ -1256,10 +1761,11 @@ class SessionManager(
             if (sessionGeneration == gen && _phase.value == Phase.AWAITING_SAS_CONFIRM) {
                 Log.w(TAG, "SAS confirmation timed out")
                 AppLog.log(TAG, "SAS confirmation timed out")
-                endSession(
+                endSessionInternal(
                     SessionError.PEER_TIMEOUT,
                     notifyPeer = true,
                     disconnectReason = DisconnectReason.PEER_TIMEOUT,
+                    origin = FailureOrigin.AUTHENTICATED_PEER,
                 )
             }
         }
@@ -1272,13 +1778,24 @@ class SessionManager(
 
     /** Called only while holding handshakeFrameLock. Keeps early session traffic bounded and ordered. */
     private fun queuePendingSessionFrameLocked(frame: Frame) {
+        // Cheap session binding before buffering: frames for a foreign
+        // session can never authenticate at drain time, and letting them
+        // occupy the bounded entry buffer would let a flood of them
+        // trip the buffer limit and fail an otherwise healthy session
+        // entry. Full AEAD + replay checks still run at drain.
+        val activeKeys = hs.keys
+        if (activeKeys == null || !MessageDigest.isEqual(frame.sessionId, activeKeys.sessionId)) {
+            frame.payload.fill(0)
+            recordAuthFailure()
+            return
+        }
         val frameBytes = frame.payload.size
         if (pendingSessionFrames.size >= MAX_PENDING_SESSION_FRAMES ||
             pendingSessionFrameBytes + frameBytes > MAX_PENDING_SESSION_FRAME_BYTES
         ) {
             frame.payload.fill(0)
             AppLog.log(TAG, "session-entry frame buffer limit exceeded; failing closed")
-            fail(SessionError.PROTOCOL_ERROR, "too many frames arrived during audio initialization")
+            fail(SessionError.PROTOCOL_ERROR, "too many frames arrived during audio initialization", origin = FailureOrigin.AUTHENTICATED_PEER)
             return
         }
         if (pendingSessionFrames.isEmpty()) AppLog.log(TAG, "buffering session frames while audio initializes")
@@ -1305,8 +1822,12 @@ class SessionManager(
         if (drained > 0) AppLog.log(TAG, "processed $drained buffered session frame(s) after audio initialization")
     }
 
-    private fun onRawFrame(bytes: ByteArray) {
+    private fun onRawFrame(bytes: ByteArray, generation: Long) {
         synchronized(handshakeFrameLock) {
+        // Drop frames from a previous attempt's collector (cancelled without
+        // join). Checked under the lock detachTransport increments under, so
+        // a frame either processes entirely before detach or not at all.
+        if (generation != sessionGeneration) return@synchronized
         // An inbound frame proves that the transport's data path is already
         // usable, even if its CONNECTED state update is still queued behind the
         // socket-reader callback. Starting the handshake only when state ==
@@ -1321,7 +1842,7 @@ class SessionManager(
                 "starting handshake on first inbound frame before transport-state observer " +
                     "(transportState=$observedState)",
             )
-            beginHandshake()
+            beginHandshake(generation)
         }
 
         val frame = try {
@@ -1333,11 +1854,15 @@ class SessionManager(
                 "inbound frame rejected (phase=${_phase.value}, bytes=${bytes.size}, reason=${e.message})",
             )
             if (_phase.value == Phase.IN_SESSION || _phase.value == Phase.ENTERING_SESSION) {
-                _authFailures.value += 1
+                recordAuthFailure()
             } else if (_phase.value == Phase.HANDSHAKE ||
                 _phase.value == Phase.AWAITING_SAS_CONFIRM
             ) {
-                fail(SessionError.PROTOCOL_ERROR, "malformed handshake frame: ${e.message}")
+                fail(
+                    SessionError.PROTOCOL_ERROR,
+                    "malformed handshake frame: ${e.message}",
+                    origin = if (_phase.value == Phase.AWAITING_SAS_CONFIRM) FailureOrigin.AUTHENTICATED_PEER else FailureOrigin.UNAUTHENTICATED_PEER,
+                )
             }
             return
         }
@@ -1355,7 +1880,7 @@ class SessionManager(
         if (MessageType.isPlaintext(frame.type) &&
             (frame.codecId != 0xFF.toByte() || frame.sessionId.any { it != 0.toByte() })
         ) {
-            fail(SessionError.PROTOCOL_ERROR, "invalid plaintext handshake frame header")
+            fail(SessionError.PROTOCOL_ERROR, "invalid plaintext handshake frame header", origin = FailureOrigin.UNAUTHENTICATED_PEER)
             return
         }
         // A valid HELLO is the protocol preamble. TCP preserves send order, so
@@ -1368,13 +1893,14 @@ class SessionManager(
             fail(
                 SessionError.PROTOCOL_ERROR,
                 "received frame type=${frame.type.toInt() and 0xFF} before HELLO",
+                origin = FailureOrigin.UNAUTHENTICATED_PEER,
             )
             return
         }
         when (frame.type) {
             MessageType.HELLO -> {
                 if (hs.peerHelloReceived) {
-                    fail(SessionError.PROTOCOL_ERROR, "duplicate HELLO")
+                    fail(SessionError.PROTOCOL_ERROR, "duplicate HELLO", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 val peerVersion = frame.payload.getOrNull(0)?.toInt()?.and(0xFF)
@@ -1384,6 +1910,7 @@ class SessionManager(
                         SessionError.PROTOCOL_ERROR,
                         "invalid HELLO (payloadBytes=${frame.payload.size}, peerVersion=$peerVersion, " +
                             "expectedVersion=${Protocol.VERSION.toInt() and 0xFF})",
+                        origin = FailureOrigin.UNAUTHENTICATED_PEER,
                     )
                     return
                 }
@@ -1392,6 +1919,7 @@ class SessionManager(
                     fail(
                         SessionError.PROTOCOL_ERROR,
                         "unsupported codec preference=$peerPrefValue in HELLO",
+                        origin = FailureOrigin.UNAUTHENTICATED_PEER,
                     )
                     return
                 }
@@ -1406,41 +1934,72 @@ class SessionManager(
             }
             MessageType.KEY_COMMIT -> {
                 if (frame.payload.size != SessionCrypto.COMMITMENT_BYTES) {
-                    fail(SessionError.PROTOCOL_ERROR, "invalid KEY_COMMIT length")
+                    fail(SessionError.PROTOCOL_ERROR, "invalid KEY_COMMIT length", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 if (hs.peerKeyCommitment != null) {
-                    fail(SessionError.PROTOCOL_ERROR, "duplicate KEY_COMMIT")
+                    fail(SessionError.PROTOCOL_ERROR, "duplicate KEY_COMMIT", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 if (!hs.keyCommitSent) {
-                    fail(SessionError.PROTOCOL_ERROR, "peer KEY_COMMIT arrived before local commitment")
+                    fail(SessionError.PROTOCOL_ERROR, "peer KEY_COMMIT arrived before local commitment", origin = FailureOrigin.UNAUTHENTICATED_PEER)
+                    return
+                }
+                if (handshakeReplayGuard.isReplayedCommitment(frame.payload)) {
+                    // Exact replay of a handshake verified in an earlier
+                    // attempt in this process. A legitimate peer commits
+                    // to fresh ephemeral material every attempt, so this
+                    // is never a reconnect. Fail before any ECDH/SAS.
+                    Log.w(TAG, "replayed KEY_COMMIT from an earlier session attempt")
+                    fail(SessionError.AUTH_MISMATCH, "replayed handshake commitment", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 hs.peerKeyCommitment = frame.payload.copyOf()
                 if (!hs.keyExchangeSent) sendKeyExchange()
             }
             MessageType.KEY_EXCHANGE -> {
-                if (hs.peerPubBytes != null) return // duplicate; ignore
+                if (hs.peerPubBytes != null) {
+                    // Duplicate reveal: ignore the content (the first
+                    // verified reveal stands), but count it — an unbounded
+                    // stream of duplicates must hit the auth-failure cap
+                    // instead of being processed forever for free.
+                    recordAuthFailure()
+                    return
+                }
                 if (hs.peerKeyCommitment == null) {
-                    fail(SessionError.PROTOCOL_ERROR, "KEY_EXCHANGE received before KEY_COMMIT")
+                    fail(SessionError.PROTOCOL_ERROR, "KEY_EXCHANGE received before KEY_COMMIT", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 if (!hs.keyExchangeSent) {
-                    fail(SessionError.PROTOCOL_ERROR, "peer reveal arrived before local reveal")
+                    fail(SessionError.PROTOCOL_ERROR, "peer reveal arrived before local reveal", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 }
                 try {
                     onKeyExchange(frame.payload)
+                    // Record only now that commitment, identity signature
+                    // and pin checks have all passed (onKeyExchange throws
+                    // otherwise), so unverified material cannot poison
+                    // the cross-session replay guard.
+                    val verifiedCommitment = hs.peerKeyCommitment
+                    val verifiedPub = hs.peerPubBytes
+                    val verifiedIdentity = hs.peerIdentityId
+                    val verifiedNonce = hs.peerNonce
+                    if (verifiedCommitment != null && verifiedPub != null &&
+                        verifiedIdentity != null && verifiedNonce != null
+                    ) {
+                        handshakeReplayGuard.recordVerifiedReveal(
+                            verifiedCommitment, verifiedPub, verifiedIdentity, verifiedNonce,
+                        )
+                    }
                     deriveAndConfirm()
                     AppLog.log(TAG, "KEY_EXCHANGE commitment verified; key derivation completed")
                 } catch (e: PeerIdentityMismatchException) {
                     Log.w(TAG, "KEY_EXCHANGE identity proof or TOFU pin mismatch")
-                    fail(SessionError.AUTH_MISMATCH, "peer identity verification failed")
+                    fail(SessionError.AUTH_MISMATCH, "peer identity verification failed", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 } catch (e: KeyCommitmentMismatchException) {
                     Log.w(TAG, "KEY_EXCHANGE does not match prior commitment")
-                    fail(SessionError.AUTH_MISMATCH, "KEY_EXCHANGE commitment mismatch")
+                    fail(SessionError.AUTH_MISMATCH, "KEY_EXCHANGE commitment mismatch", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                     return
                 } catch (e: Exception) {
                     Log.w(TAG, "bad KEY_EXCHANGE or key derivation failed", e)
@@ -1448,6 +2007,7 @@ class SessionManager(
                         SessionError.PROTOCOL_ERROR,
                         "KEY_EXCHANGE processing failed (payloadBytes=${frame.payload.size}, " +
                             "cause=${e.javaClass.simpleName}: ${e.message})",
+                        origin = FailureOrigin.UNAUTHENTICATED_PEER,
                     )
                     return
                 }
@@ -1456,23 +2016,80 @@ class SessionManager(
                 // A peer can verify our KEY_CONFIRM and send confirmation just
                 // before we process its KEY_CONFIRM. Defer until transcript
                 // verification makes the SAS-phase state transition.
-                if (hs.keys == null) {
-                    fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM received before key derivation")
+                val activeKeys = hs.keys
+                if (activeKeys == null) {
+                    // No keys yet: this cannot be the legitimate peer
+                    // (it can only confirm after verifying our
+                    // KEY_CONFIRM, which we send only after deriving).
+                    // Count and drop it instead of failing the whole
+                    // handshake on one unauthenticated frame.
+                    frame.payload.fill(0)
+                    recordAuthFailure()
                     return
                 }
-                if (pendingSasConfirmFrame == null) {
-                    pendingSasConfirmFrame = frame.copy(payload = frame.payload.copyOf())
-                } else {
-                    _authFailures.value += 1
+                // Keys exist, so authenticate NOW, before stashing
+                // (pass-4): a forged SAS_CONFIRM must never occupy
+                // the stash ahead of the legitimate one and stall
+                // the session until the SAS deadline. Only frames
+                // that open under the session keys are held; the
+                // replay window is consumed at drain time, exactly
+                // once, by handleSasPhaseFrame.
+                val plaintext = try {
+                    openControl(frame, activeKeys)
+                } catch (e: Exception) {
+                    frame.payload.fill(0)
+                    recordAuthFailure()
+                    AppLog.log(
+                        TAG,
+                        "unauthenticated early SAS_CONFIRM rejected (${e.javaClass.simpleName})",
+                    )
+                    return
+                }
+                val empty = plaintext.isEmpty()
+                plaintext.fill(0)
+                if (!empty) {
+                    // Authenticated but malformed: same verdict as
+                    // the SAS-phase handler.
+                    frame.payload.fill(0)
+                    fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM payload must be empty", origin = FailureOrigin.AUTHENTICATED_PEER)
+                    return
+                }
+                when (pendingSasConfirms.offer(frame, elapsedClock())) {
+                    HandshakeConfirmStash.OfferResult.DUPLICATE -> {
+                        frame.payload.fill(0)
+                        recordAuthFailure()
+                    }
+                    HandshakeConfirmStash.OfferResult.STASHED_EVICTING_OLDEST ->
+                        recordAuthFailure()
+                    HandshakeConfirmStash.OfferResult.STASHED -> Unit
                 }
             }
             MessageType.KEY_CONFIRM -> {
                 // May arrive before we finished deriving (both sides race).
                 if (hs.keys == null) {
-                    // Wipe the stashed payload before overwrite: it carries
-                    // key-confirmation material and must not linger.
-                    pendingKeyConfirmFrame?.payload?.fill(0)
-                    pendingKeyConfirmFrame = frame
+                    // Cannot authenticate yet (no keys), so hold it
+                    // in the bounded multi-stash: deriveAndConfirm()
+                    // tries every held frame, forged ones fail AEAD
+                    // and are discarded, the legitimate one wins.
+                    // A single first-wins slot let one forged frame
+                    // block the real confirm and kill the handshake
+                    // at derivation (pass-4). The exact sealed size
+                    // is known up front (transcript 32 + trust byte,
+                    // sealed), so anything else is refused a slot.
+                    if (frame.payload.size != SessionCrypto.sealedLength(KEY_CONFIRM_PLAINTEXT_BYTES)) {
+                        frame.payload.fill(0)
+                        recordAuthFailure()
+                        return
+                    }
+                    when (pendingKeyConfirms.offer(frame, elapsedClock())) {
+                        HandshakeConfirmStash.OfferResult.DUPLICATE -> {
+                            frame.payload.fill(0)
+                            recordAuthFailure()
+                        }
+                        HandshakeConfirmStash.OfferResult.STASHED_EVICTING_OLDEST ->
+                            recordAuthFailure()
+                        HandshakeConfirmStash.OfferResult.STASHED -> Unit
+                    }
                 } else {
                     verifyPeerKeyConfirm(frame)
                 }
@@ -1491,7 +2108,7 @@ class SessionManager(
                     try {
                         openControl(frame, activeKeys)
                     } catch (e: Exception) {
-                        _authFailures.value += 1
+                        recordAuthFailure()
                         AppLog.log(
                             TAG,
                             "unauthenticated handshake DISCONNECT rejected (${e.javaClass.simpleName})",
@@ -1502,7 +2119,7 @@ class SessionManager(
                     if (frame.codecId != 0xFF.toByte() ||
                         frame.sessionId.any { it != 0.toByte() }
                     ) {
-                        fail(SessionError.PROTOCOL_ERROR, "invalid plaintext DISCONNECT during handshake")
+                        fail(SessionError.PROTOCOL_ERROR, "invalid plaintext DISCONNECT during handshake", origin = FailureOrigin.UNAUTHENTICATED_PEER)
                         return
                     }
                     frame.payload
@@ -1510,10 +2127,27 @@ class SessionManager(
                 val reason = decodeDisconnectReason(payload)
                 if (activeKeys != null) payload.fill(0)
                 if (reason == null) {
-                    fail(SessionError.PROTOCOL_ERROR, "invalid DISCONNECT reason during handshake")
+                    fail(
+                        SessionError.PROTOCOL_ERROR,
+                        "invalid DISCONNECT reason during handshake",
+                        origin = if (activeKeys != null) FailureOrigin.AUTHENTICATED_PEER else FailureOrigin.UNAUTHENTICATED_PEER,
+                    )
                     return
                 }
-                endSession(sessionErrorForDisconnect(reason), notifyPeer = false)
+                // Sealed DISCONNECT consumes replay-window state like any
+                // authenticated frame; the plaintext pre-key form cannot
+                // (nothing authenticates its sequence number, and letting
+                // it consume window state would let an injector poison
+                // the window against the legitimate peer).
+                if (activeKeys != null && !replay.accept(frame.seq)) {
+                    recordAuthFailure()
+                    return
+                }
+                endSessionInternal(
+                    sessionErrorForDisconnect(reason),
+                    notifyPeer = false,
+                    origin = if (activeKeys != null) FailureOrigin.AUTHENTICATED_PEER else FailureOrigin.UNAUTHENTICATED_PEER,
+                )
             }
             else -> {
                 Log.w(TAG, "unexpected ${frame.type} during handshake")
@@ -1521,6 +2155,7 @@ class SessionManager(
                     SessionError.PROTOCOL_ERROR,
                     "unexpected handshake frame (type=${frame.type.toInt() and 0xFF}, " +
                         "payloadBytes=${frame.payload.size})",
+                    origin = FailureOrigin.UNAUTHENTICATED_PEER,
                 )
             }
         }
@@ -1679,6 +2314,29 @@ class SessionManager(
                 throw PeerIdentityMismatchException()
             }
 
+            // Reflection / self-connection guard: a peer presenting OUR
+            // identity id, identity key, or ephemeral share is either a
+            // reflected handshake or a loopback to ourselves. Either way
+            // role assignment and TOFU semantics break down, and a
+            // legitimate distinct peer can never collide (128-bit random
+            // identity id, fresh ephemeral key).
+            if (MessageDigest.isEqual(identityId, hs.myIdentityId) ||
+                MessageDigest.isEqual(identityPublicKey, hs.myIdentityPublicKey) ||
+                MessageDigest.isEqual(pub, hs.myPubBytes)
+            ) {
+                throw PeerIdentityMismatchException()
+            }
+
+            // Cross-session replay under a fresh commitment salt: the
+            // same ephemeral share, or the same (identity, nonce) pair,
+            // was already verified in an earlier attempt. Checked only
+            // after commitment/signature/pin verification above, and
+            // recorded by the caller only on success, so unverified
+            // material can neither trigger nor poison this guard.
+            if (handshakeReplayGuard.isReplayedReveal(pub, identityId, nonce)) {
+                throw PeerIdentityMismatchException()
+            }
+
             hs.peerIdentityWasTrusted = pinnedKey != null
             _peerIdentityTrusted.value = hs.peerIdentityWasTrusted
             hs.peerPubBytes = pub
@@ -1715,19 +2373,32 @@ class SessionManager(
             if (!hs.keyConfirmSent) {
                 hs.keyConfirmSent = true
                 val confirmPayload = transcript + byteArrayOf(if (hs.peerIdentityWasTrusted) 1 else 0)
-                try {
+                val enqueued = try {
                     enqueueControl(MessageType.KEY_CONFIRM, confirmPayload)
                 } finally {
                     confirmPayload.fill(0)
                     transcript.fill(0)
                 }
+                if (!enqueued) {
+                    // Critical frame lost: fail now, not at handshake timeout.
+                    fail(SessionError.PROTOCOL_ERROR, "could not enqueue KEY_CONFIRM")
+                    return
+                }
             } else {
                 transcript.fill(0)
             }
-            pendingKeyConfirmFrame?.let { stashed ->
-                pendingKeyConfirmFrame = null
+            // Try every confirm that raced ahead of derivation, in
+            // arrival order. Forged entries fail AEAD inside
+            // verifyPeerKeyConfirm and are counted + discarded; the
+            // legitimate one authenticates and moves the phase.
+            // Stop as soon as one is accepted (or the session
+            // ended): anything still held is wiped, never tried
+            // against a later state.
+            for (stashed in pendingKeyConfirms.drain(elapsedClock())) {
                 try {
-                    verifyPeerKeyConfirm(stashed)
+                    if (_phase.value == Phase.HANDSHAKE) {
+                        verifyPeerKeyConfirm(stashed)
+                    }
                 } finally {
                     stashed.payload.fill(0)
                 }
@@ -1737,19 +2408,51 @@ class SessionManager(
         }
     }
 
-    // KEY_CONFIRM frames that arrive before we derived are stashed here.
-    private var pendingKeyConfirmFrame: Frame? = null
-    /** SAS confirmation can race ahead of local processing of peer KEY_CONFIRM. */
-    private var pendingSasConfirmFrame: Frame? = null
+    /**
+     * KEY_CONFIRM frames that arrive before we derived are stashed
+     * here (bounded, expiring — see [HandshakeConfirmStash]). They
+     * cannot be authenticated until keys exist, so several are
+     * held and each is tried at derivation; forged entries cannot
+     * block the legitimate one.
+     */
+    private val pendingKeyConfirms = HandshakeConfirmStash()
+
+    /**
+     * SAS confirmations that race ahead of local processing of the
+     * peer KEY_CONFIRM. Unlike KEY_CONFIRM these are authenticated
+     * before stashing (keys already exist), so only genuine peer
+     * frames are ever held.
+     */
+    private val pendingSasConfirms = HandshakeConfirmStash()
 
     private fun verifyPeerKeyConfirm(frame: Frame) {
         val k = hs.keys ?: return
         val opened = try {
             openControl(frame, k)
         } catch (e: Exception) {
+            // Unauthenticated: count and drop, do NOT end the
+            // session (pass-4). Anyone on the radio path can forge
+            // a KEY_CONFIRM-shaped frame; making its AEAD failure
+            // fatal handed them a one-frame handshake kill, and
+            // made the pre-derivation stash race lethal. This now
+            // matches forged SAS_CONFIRM/DISCONNECT handling. An
+            // AUTHENTICATED confirm with a wrong transcript is
+            // still fatal below (verifyKeyConfirm) — that is a
+            // real MITM/key-mismatch signal. If the legitimate
+            // peer's keys genuinely mismatch, no confirm ever
+            // authenticates and the handshake deadline ends the
+            // attempt instead.
             Log.w(TAG, "KEY_CONFIRM failed authentication (" + e.javaClass.simpleName + ")")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            recordAuthFailure()
+            return
+        }
+        // Authenticate first, then consume replay-window state (same
+        // order as in-session frames): a duplicate/replayed KEY_CONFIRM
+        // is dropped and counted, never re-verified, and its sequence
+        // stays consumed for the rest of the session.
+        if (!replay.accept(frame.seq)) {
+            opened.fill(0)
+            recordAuthFailure()
             return
         }
         val expected = hs.transcriptHash()
@@ -1765,20 +2468,26 @@ class SessionManager(
         val k = hs.keys ?: return
         when (frame.type) {
             MessageType.KEY_CONFIRM -> {
-                // Late/duplicate confirm — verify again, harmless.
+                // Late/duplicate confirm: verifyPeerKeyConfirm drops it
+                // via the replay window (its sequence was consumed when
+                // the first confirm authenticated).
                 verifyPeerKeyConfirm(frame)
             }
             MessageType.SAS_CONFIRM -> {
                 val plaintext = try {
                     openControl(frame, k)
                 } catch (e: Exception) {
-                    _authFailures.value += 1
+                    recordAuthFailure()
                     AppLog.log(TAG, "unauthenticated SAS_CONFIRM rejected (" + e.javaClass.simpleName + ")")
                     return
                 }
                 try {
                     if (plaintext.isNotEmpty()) {
-                        fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM payload must be empty")
+                        fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM payload must be empty", origin = FailureOrigin.AUTHENTICATED_PEER)
+                        return
+                    }
+                    if (!replay.accept(frame.seq)) {
+                        recordAuthFailure()
                         return
                     }
                     _peerSasConfirmed.value = true
@@ -1792,7 +2501,7 @@ class SessionManager(
                 val plaintext = try {
                     openControl(frame, k)
                 } catch (e: Exception) {
-                    _authFailures.value += 1
+                    recordAuthFailure()
                     AppLog.log(
                         TAG,
                         "unauthenticated SAS-phase DISCONNECT rejected (" + e.javaClass.simpleName + ")",
@@ -1802,10 +2511,14 @@ class SessionManager(
                 try {
                     val reason = decodeDisconnectReason(plaintext)
                     if (reason == null) {
-                        fail(SessionError.PROTOCOL_ERROR, "invalid authenticated DISCONNECT payload")
+                        fail(SessionError.PROTOCOL_ERROR, "invalid authenticated DISCONNECT payload", origin = FailureOrigin.AUTHENTICATED_PEER)
                         return
                     }
-                    endSession(sessionErrorForDisconnect(reason), notifyPeer = false)
+                    if (!replay.accept(frame.seq)) {
+                        recordAuthFailure()
+                        return
+                    }
+                    endSessionInternal(sessionErrorForDisconnect(reason), notifyPeer = false, origin = FailureOrigin.AUTHENTICATED_PEER)
                 } finally {
                     plaintext.fill(0)
                 }
@@ -1814,6 +2527,7 @@ class SessionManager(
                 SessionError.PROTOCOL_ERROR,
                 "unexpected SAS-phase frame (type=${frame.type.toInt() and 0xFF}, " +
                     "payloadBytes=${frame.payload.size})",
+                origin = FailureOrigin.AUTHENTICATED_PEER,
             )
         }
     }
@@ -1830,15 +2544,21 @@ class SessionManager(
     private fun verifyKeyConfirm(payload: ByteArray, expectedTranscript: ByteArray) {
         if (payload.size != expectedTranscript.size + 1) {
             Log.w(TAG, "KEY_CONFIRM payload length invalid")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            endSessionInternal(
+                SessionError.AUTH_MISMATCH, notifyPeer = true,
+                disconnectReason = DisconnectReason.AUTH_MISMATCH,
+                origin = FailureOrigin.AUTHENTICATED_PEER,
+            )
             return
         }
         val trustByte = payload[payload.lastIndex].toInt() and 0xFF
         if (trustByte !in 0..1) {
             Log.w(TAG, "KEY_CONFIRM trust flag invalid")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            endSessionInternal(
+                SessionError.AUTH_MISMATCH, notifyPeer = true,
+                disconnectReason = DisconnectReason.AUTH_MISMATCH,
+                origin = FailureOrigin.AUTHENTICATED_PEER,
+            )
             return
         }
         val receivedTranscript = payload.copyOfRange(0, expectedTranscript.size)
@@ -1849,8 +2569,11 @@ class SessionManager(
         }
         if (!matches) {
             Log.w(TAG, "KEY_CONFIRM transcript mismatch — possible MITM")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            endSessionInternal(
+                SessionError.AUTH_MISMATCH, notifyPeer = true,
+                disconnectReason = DisconnectReason.AUTH_MISMATCH,
+                origin = FailureOrigin.AUTHENTICATED_PEER,
+            )
             return
         }
 
@@ -1858,8 +2581,11 @@ class SessionManager(
         val priorReport = hs.peerReportedIdentityTrusted
         if (priorReport != null && priorReport != reportedTrust) {
             Log.w(TAG, "KEY_CONFIRM peer trust flag changed during session")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            endSessionInternal(
+                SessionError.AUTH_MISMATCH, notifyPeer = true,
+                disconnectReason = DisconnectReason.AUTH_MISMATCH,
+                origin = FailureOrigin.AUTHENTICATED_PEER,
+            )
             return
         }
         hs.peerReportedIdentityTrusted = reportedTrust
@@ -1868,6 +2594,8 @@ class SessionManager(
 
     private fun onKeyConfirmAccepted() {
         if (_phase.value != Phase.HANDSHAKE) return
+        // Authenticated from here on: no failure may auto-re-listen.
+        peerKeyConfirmAccepted = true
         _phase.value = Phase.AWAITING_SAS_CONFIRM
         // Skip SAS only when both endpoints attest—inside authenticated
         // KEY_CONFIRM frames—that each has already pinned the other's identity.
@@ -1876,7 +2604,10 @@ class SessionManager(
         if (mutuallyTrusted) {
             _sasCode.value = null
             selfSasConfirmed = true
-            enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
+            if (!enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))) {
+                fail(SessionError.PROTOCOL_ERROR, "could not enqueue SAS_CONFIRM")
+                return
+            }
             AppLog.log(TAG, "both peer identities pinned; SAS skipped")
         } else {
             // Invariant: SAS is only computed after hs.keys are established.
@@ -1884,11 +2615,18 @@ class SessionManager(
             AppLog.log(TAG, "first contact or asymmetric trust; awaiting SAS comparison")
         }
         startSasDeadline()
-        val pendingSas = pendingSasConfirmFrame
-        pendingSasConfirmFrame = null
-        if (pendingSas != null) {
+        // Replay early SAS confirmations (already authenticated
+        // before stashing) in arrival order. The first genuine one
+        // sets peerSasConfirmed; duplicates are dropped by the
+        // replay window inside handleSasPhaseFrame. Stop once
+        // confirmed or the phase moved; wipe the rest untried.
+        for (pendingSas in pendingSasConfirms.drain(elapsedClock())) {
             try {
-                handleSasPhaseFrame(pendingSas)
+                if (_phase.value == Phase.AWAITING_SAS_CONFIRM &&
+                    !_peerSasConfirmed.value
+                ) {
+                    handleSasPhaseFrame(pendingSas)
+                }
             } finally {
                 pendingSas.payload.fill(0)
             }
@@ -1911,7 +2649,8 @@ class SessionManager(
         }
         if (shouldStart) {
             AppLog.log(TAG, "both SAS confirmations accepted; initializing audio devices")
-            cleanupScope.launch { enterSession() }
+            val generation = sessionGeneration
+            cleanupScope.launch { enterSession(generation) }
         }
     }
 
@@ -1971,8 +2710,11 @@ class SessionManager(
         }
     }
 
-    private fun enterSession() = synchronized(sessionEntryLock) {
+    private fun enterSession(generation: Long) = synchronized(sessionEntryLock) {
         // maybeEnterSession() already atomically claimed ENTERING_SESSION.
+        // A stale bring-up (previous attempt, overtaken by teardown/restart)
+        // must not initialize audio for the newer session.
+        if (generation != sessionGeneration) return@synchronized
         if (_phase.value != Phase.ENTERING_SESSION) return@synchronized
         cancelDeadlines()
         val initializedCodec = try {
@@ -1982,7 +2724,7 @@ class SessionManager(
         } catch (e: Exception) {
             Log.e(TAG, "codec initialization failed: ${e.javaClass.simpleName}", e)
             AppLog.log(TAG, "codec initialization failed: ${e.javaClass.simpleName}")
-            endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
+            endSessionInternal(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
                 disconnectReason = DisconnectReason.PROTOCOL_ERROR)
             return@synchronized
         } catch (e: LinkageError) {
@@ -1990,7 +2732,7 @@ class SessionManager(
             // Error (not Exception) and otherwise could crash the app at PTT setup.
             Log.e(TAG, "native codec unavailable: ${e.javaClass.simpleName}", e)
             AppLog.log(TAG, "native codec unavailable: ${e.javaClass.simpleName}")
-            endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
+            endSessionInternal(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
                 disconnectReason = DisconnectReason.PROTOCOL_ERROR)
             return@synchronized
         }
@@ -2004,19 +2746,24 @@ class SessionManager(
             Log.e(TAG, "tx codec initialization failed: ${e.javaClass.simpleName}", e)
             initializedCodec.close()
             codec = null
-            endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
+            endSessionInternal(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
                 disconnectReason = DisconnectReason.PROTOCOL_ERROR)
             return@synchronized
         } catch (e: LinkageError) {
             Log.e(TAG, "tx native codec unavailable: ${e.javaClass.simpleName}", e)
             initializedCodec.close()
             codec = null
-            endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
+            endSessionInternal(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = true,
                 disconnectReason = DisconnectReason.PROTOCOL_ERROR)
             return@synchronized
         }
         jitter.reset()
-        replay.reset()
+        // Deliberately NO replay.reset() on session entry (pass-3
+        // priority 1): the window already holds the authenticated
+        // KEY_CONFIRM/SAS_CONFIRM sequence numbers, and clearing it here
+        // would let those captured frames be replayed into the live
+        // session. The peer's sequence space is continuous across the
+        // handshake/session boundary, so one window serves both.
         lastPeerSeen = elapsedClock()
         receivedAudioSeq = 0
         resetAudioReceiveTiming()
@@ -2032,7 +2779,7 @@ class SessionManager(
         if (!playbackOk) {
             Log.w(TAG, "playback failed to start; ending session")
             AppLog.log(TAG, "playback failed to start")
-            endSession(
+            endSessionInternal(
                 SessionError.PLAYBACK_UNAVAILABLE,
                 notifyPeer = true,
                 disconnectReason = DisconnectReason.PROTOCOL_ERROR,
@@ -2048,7 +2795,9 @@ class SessionManager(
         // newly arriving frame cannot overtake the frames buffered during audio setup.
         val entered = synchronized(handshakeFrameLock) {
             val transitioned = synchronized(lifecycleLock) {
-                if (_phase.value == Phase.ENTERING_SESSION) {
+                if (generation == sessionGeneration &&
+                    _phase.value == Phase.ENTERING_SESSION
+                ) {
                     _phase.value = Phase.IN_SESSION
                     true
                 } else false
@@ -2086,8 +2835,11 @@ class SessionManager(
                 "connectedToSessionMs=$connectedToSessionMs, transport=${transportType.value}",
         )
         livenessJob = scope.launch {
-            while (isActive && _phase.value == Phase.IN_SESSION) {
+            while (isActive && generation == sessionGeneration &&
+                _phase.value == Phase.IN_SESSION
+            ) {
                 delay(1_000)
+                if (generation != sessionGeneration) return@launch
                 floor.checkTimeouts()
                 val now = elapsedClock()
                 val peerSilenceMs = now - lastPeerSeen
@@ -2097,7 +2849,7 @@ class SessionManager(
                         "peer liveness timeout: silenceMs=$peerSilenceMs, " +
                             "thresholdMs=${Protocol.PEER_TIMEOUT_MS}",
                     )
-                    endSession(SessionError.PEER_TIMEOUT, notifyPeer = false)
+                    endSessionInternal(SessionError.PEER_TIMEOUT, notifyPeer = false, origin = FailureOrigin.AUTHENTICATED_PEER)
                     return@launch
                 }
                 if (now - lastPingSent > Protocol.PING_INTERVAL_MS) {
@@ -2119,7 +2871,7 @@ class SessionManager(
         val k = hs.keys ?: return
         // 1. Session binding (no state mutation).
         if (!MessageDigest.isEqual(frame.sessionId, k.sessionId)) {
-            _authFailures.value += 1
+            recordAuthFailure()
             return
         }
         // 2. Authenticate FIRST — before replay, liveness, or floor state.
@@ -2134,7 +2886,7 @@ class SessionManager(
                 else -> openControl(frame, k)
             }
         } catch (e: Exception) {
-            _authFailures.value += 1
+            recordAuthFailure()
             return
         }
         try {
@@ -2142,24 +2894,32 @@ class SessionManager(
             // state or refreshing liveness.
             val payloadError = validateSessionPayload(frame, plaintext)
             if (payloadError != null) {
-                fail(SessionError.PROTOCOL_ERROR, payloadError)
+                fail(SessionError.PROTOCOL_ERROR, payloadError, origin = FailureOrigin.AUTHENTICATED_PEER)
                 return
             }
             if (!replay.accept(frame.seq)) {
-                _authFailures.value += 1
+                recordAuthFailure()
                 return
             }
             lastPeerSeen = elapsedClock()
             when (frame.type) {
                 MessageType.AUDIO -> {
                     if (floor.holder != FloorController.Holder.PEER) return
-                    floor.onPeerAudio()
+                    // False at the continuous-hold cap: floor released
+                    // locally, drop this and further audio until it cycles.
+                    if (!floor.onPeerAudio()) return
                     recordAudioReceiveTiming()
                     // JitterBuffer owns a copy; this decrypted temporary is cleared below.
                     jitter.push(receivedAudioSeq++, plaintext)
                 }
                 MessageType.FLOOR_REQUEST -> {
-                    val granted = floor.onPeerRequest()
+                    val wasPending = floor.selfRequestPending
+                    val granted = floor.onPeerRequest(localWinsGlare())
+                    if (granted && wasPending && pttHeld) {
+                        // Glare yield: we let the peer go first and take the
+                        // floor when it releases, PTT still held.
+                        pttRequestQueued = true
+                    }
                     _floorHolder.value = floor.holder
                     val t = if (granted) MessageType.FLOOR_GRANT else MessageType.FLOOR_DENY
                     val response = if (granted) {
@@ -2170,7 +2930,14 @@ class SessionManager(
                 }
                 MessageType.FLOOR_GRANT -> {
                     val lease = ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).int.toLong()
-                    floor.onGrant(lease)
+                    val accepted = floor.onGrant(lease)
+                    if (!accepted && floor.holder == FloorController.Holder.NONE) {
+                        // Late grant after PTT release: hand the floor back
+                        // immediately instead of leaving the peer locked for
+                        // its whole lease. (Duplicate grant while we hold
+                        // the floor is ignored — holder is SELF, not NONE.)
+                        enqueueControl(MessageType.FLOOR_RELEASE, ByteArray(0))
+                    }
                 }
                 MessageType.FLOOR_RELEASE -> {
                     floor.onPeerRelease()
@@ -2190,7 +2957,7 @@ class SessionManager(
                 MessageType.ATTACHMENT_END, MessageType.FILE_TRANSFER_ENDPOINT ->
                     messagingListener?.onMessagingFrame(frame.type, plaintext.copyOf())
                 MessageType.DISCONNECT -> {
-                    endSession(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false)
+                    endSessionInternal(sessionErrorForDisconnect(plaintext[0]), notifyPeer = false, origin = FailureOrigin.AUTHENTICATED_PEER)
                 }
                 MessageType.ERROR -> Log.w(TAG, "peer error frame")
                 MessageType.KEY_CONFIRM -> verifyKeyConfirmPayload(plaintext)
@@ -2268,9 +3035,11 @@ class SessionManager(
                 if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
+                // Total plaintext (header + bytes) is capped at
+                // MSG_CHUNK_PLAINTEXT, matching MessagingCodec.chunk() /
+                // decodeChunk() geometry exactly.
                 if (plaintext.size in
-                    (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..
-                    (Protocol.MSG_CHUNK_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
+                    (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
                 ) null else "invalid CHUNK payload length"
             MessageType.REACTION ->
                 if (plaintext.size in Protocol.REACTION_MIN_PAYLOAD_BYTES..Protocol.REACTION_MAX_PAYLOAD_BYTES) null
@@ -2287,9 +3056,9 @@ class SessionManager(
                 else "invalid PROFILE payload length"
             // Profile photo chunks: photoId(16) + index(4) + total(4) + bytes.
             MessageType.PROFILE_PHOTO ->
+                // Same total-plaintext cap as MessagingCodec.chunkPhoto().
                 if (plaintext.size in
-                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
-                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
+                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
                 ) null else "invalid PROFILE_PHOTO payload length"
             // Attachment frames are authenticated before this validation but
             // must pass basic geometry checks before replay/liveness state moves.
@@ -2335,6 +3104,10 @@ class SessionManager(
         when (event) {
             is FloorController.Event.GrantedToSelf -> {
                 _floorHolder.value = FloorController.Holder.SELF
+                pttRequestQueued = false
+                floorRetryAttempt = 0
+                floorRetryJob?.cancel(); floorRetryJob = null
+                if (_error.value == SessionError.PEER_BUSY) _error.value = null
                 startTransmit()
             }
             FloorController.Event.SelfReleased -> {
@@ -2347,12 +3120,27 @@ class SessionManager(
             }
             is FloorController.Event.Denied -> {
                 _error.value = SessionError.PEER_BUSY
+                // Still holding PTT (e.g. glare): retry with backoff rather
+                // than leaving the user talking to nobody until re-press.
+                if (event.reason == DenyReason.PEER_BUSY) scheduleFloorRetry()
             }
             FloorController.Event.PeerTookFloor -> {
                 _floorHolder.value = FloorController.Holder.PEER
             }
             FloorController.Event.PeerReleasedFloor -> {
                 _floorHolder.value = FloorController.Holder.NONE
+                if (pttHeld && pttRequestQueued &&
+                    _phase.value == Phase.IN_SESSION &&
+                    !_isTransmitting.value && !floor.selfRequestPending
+                ) {
+                    pttRequestQueued = false
+                    floorRetryJob?.cancel(); floorRetryJob = null
+                    if (floor.requestFloor()) {
+                        enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+                    } else {
+                        pttRequestQueued = true
+                    }
+                }
             }
         }
     }
@@ -2466,16 +3254,59 @@ class SessionManager(
      * Use [endSession] with notifyPeer=true for user-initiated hangups where
      * the peer should be told.
      */
-    private fun fail(error: SessionError, detail: String? = null) {
+    /**
+     * Counts one inbound authentication failure (bad AEAD tag, wrong
+     * session id, replayed sequence, malformed in-session envelope,
+     * duplicate handshake frame) and tears the attempt down when the
+     * per-attempt cap in [AuthFailureLimiter] is crossed, so a fake-frame
+     * flood cannot burn CPU indefinitely. The limiter resets on the next
+     * handshake attempt: this is a flood bound, not a peer ban, and a
+     * legitimate reconnect is never locked out by it.
+     */
+    private fun recordAuthFailure() {
+        _authFailures.value += 1
+        if (authFailureLimiter.recordFailure(elapsedClock())) {
+            AppLog.log(
+                TAG,
+                "auth failure cap exceeded " +
+                    "(${AuthFailureLimiter.MAX_FAILURES} in ${AuthFailureLimiter.WINDOW_MS} ms); " +
+                    "ending session attempt",
+            )
+            fail(SessionError.PROTOCOL_ERROR, "auth failure cap exceeded", origin = FailureOrigin.UNAUTHENTICATED_PEER)
+        }
+    }
+
+    /**
+     * Fail the attempt without notifying the peer. [origin] defaults to
+     * [FailureOrigin.LOCAL] (terminal); peer/transport call sites classify
+     * explicitly so a recoverable incoming failure re-listens instead of
+     * burning the listen intent.
+     */
+    private fun fail(
+        error: SessionError,
+        detail: String? = null,
+        origin: FailureOrigin = FailureOrigin.LOCAL,
+    ) {
         // Mark ENDED synchronously before scheduling cleanup. A burst of bad
         // frames must not queue multiple teardowns that could affect a new session.
-        if (!markEndedIfActive()) return
+        val (claimed, plan) = claimEndedAndRecovery(origin)
+        if (!claimed) return
+        onAttemptEnded(origin, plan)
         if (detail.isNullOrBlank()) {
-            AppLog.log(TAG, "session failed: attempt=$sessionGeneration, error=$error")
+            AppLog.log(
+                TAG,
+                "session failed: attempt=$sessionGeneration, error=$error, " +
+                    "origin=$origin, relisten=${plan != null}",
+            )
         } else {
-            AppLog.log(TAG, "session failed: attempt=$sessionGeneration, error=$error ($detail)")
+            AppLog.log(
+                TAG,
+                "session failed: attempt=$sessionGeneration, error=$error ($detail), " +
+                    "origin=$origin, relisten=${plan != null}",
+            )
         }
-        scope.launch { teardown(error) }
+        val generation = sessionGeneration
+        scope.launch { teardown(error, generation, plan) }
     }
 
     // ------------------------------------------------------- pipeline events
@@ -2500,7 +3331,7 @@ class SessionManager(
         Log.w(TAG, "playback error: $message")
         AppLog.log(TAG, "playback error: $message")
         if (_phase.value == Phase.IN_SESSION || _phase.value == Phase.ENTERING_SESSION) {
-            endSession(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = false)
+            endSessionInternal(SessionError.PLAYBACK_UNAVAILABLE, notifyPeer = false)
         }
     }
 
@@ -2522,6 +3353,16 @@ class SessionManager(
         private const val AUDIO_BURST_GAP_THRESHOLD_MS = 250L
         /** Bounded join for the sender coroutine before key wipe (see stopSenderAndJoin). */
         private const val SENDER_JOIN_TIMEOUT_MS = 1000L
+        /** KEY_CONFIRM plaintext: 32-byte transcript hash + 1 trust byte. */
+        private const val KEY_CONFIRM_PLAINTEXT_BYTES = 33
+        /** Bounded re-listen: at most this many recoveries per window. */
+        private const val MAX_RELISTEN_RECOVERIES = 8
+        private const val RELISTEN_WINDOW_MS = 15L * 60L * 1000L
+        /** Backoff 0.5/1/2/4/8s, capped at the last step. */
+        private const val RELISTEN_BASE_BACKOFF_MS = 500L
+        private const val RELISTEN_MAX_BACKOFF_MS = 8_000L
+        /** Cancel-during-backoff poll slice. */
+        private const val RELISTEN_CANCEL_POLL_MS = 50L
         private const val TAG = "HamSedaSession"
     }
 }

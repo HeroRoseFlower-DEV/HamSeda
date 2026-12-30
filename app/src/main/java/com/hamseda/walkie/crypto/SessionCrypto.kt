@@ -102,7 +102,35 @@ object SessionCrypto {
         if (!isP256(ecKey.params)) {
             throw InvalidKeyException("peer key must use secp256r1/P-256")
         }
+        if (!isPointOnCurve(ecKey)) {
+            throw InvalidKeyException("peer key point is not on secp256r1/P-256")
+        }
         return ecKey
+    }
+
+    /**
+     * Explicit curve-equation check (y^2 == x^3 + a*x + b mod p, with
+     * coordinates inside the field). Most providers validate the point
+     * during ECDH/ECDSA, but that is provider behaviour, not a contract
+     * this code should silently depend on: an off-curve point fed to a
+     * lax ECDH implementation is the classic invalid-curve setup.
+     * P-256 has cofactor 1, so an on-curve non-identity point is in the
+     * prime-order group; the X.509 encoding cannot represent the point
+     * at infinity, so no separate identity check is needed.
+     */
+    private fun isPointOnCurve(key: ECPublicKey): Boolean {
+        val curve = key.params.curve
+        val field = curve.field as? java.security.spec.ECFieldFp ?: return false
+        val p = field.p
+        val x = key.w.affineX
+        val y = key.w.affineY
+        if (x.signum() < 0 || x >= p || y.signum() < 0 || y >= p) return false
+        val left = y.multiply(y).mod(p)
+        val right = x.multiply(x).multiply(x)
+            .add(curve.a.multiply(x))
+            .add(curve.b)
+            .mod(p)
+        return left == right
     }
 
     /** Reject provider-accepted EC encodings that negotiate a different curve. */
@@ -150,6 +178,14 @@ object SessionCrypto {
      */
     fun deriveKeys(sharedSecret: ByteArray, nonceA: ByteArray, nonceB: ByteArray): SessionKeys {
         require(nonceA.size == 16 && nonceB.size == 16) { "nonces must be 16 bytes" }
+        // An all-zero (or empty) ECDH output means the peer share was the
+        // identity element or otherwise degenerate; deriving predictable
+        // keys from it must fail closed. Length is not pinned to 32:
+        // providers differ on leading-zero padding, and both sides derive
+        // from the same value either way.
+        require(sharedSecret.isNotEmpty() && sharedSecret.any { it != 0.toByte() }) {
+            "degenerate ECDH shared secret"
+        }
         val (first, second) = ordered(nonceA, nonceB)
         val salt = Hkdf.sha256(first, second)
         var okm: ByteArray? = null
@@ -225,6 +261,7 @@ object SessionCrypto {
      * users must still compare the displayed code on every untrusted session.
      */
     fun shortAuthString(sasSeed: ByteArray): String {
+        require(sasSeed.size == 32) { "SAS seed must be 32 bytes" }
         val mac = javax.crypto.Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(sasSeed, "HmacSHA256"))
         val digest = mac.doFinal(SAS_INFO.toByteArray())

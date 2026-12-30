@@ -208,6 +208,89 @@ class OpusComplexityControllerTest {
         assertTrue(completed.wallMetricMillis <= 2.0)
     }
 
+    @Test
+    fun zeroElapsedCpuSampleIsValidNotUnreliable() {
+        // Fast encode on a coarse clock: elapsed 0 must count as a real
+        // (cheap) CPU sample, not flip the reliability flag.
+        assertEquals(0L, cpuClockElapsedNanos(1_000L, 1_000L))
+        assertEquals(5L, cpuClockElapsedNanos(1_000L, 1_005L))
+        assertNull(cpuClockElapsedNanos(-1L, 1_000L)) // unsupported clock
+        assertNull(cpuClockElapsedNanos(1_000L, -1L))
+        assertNull(cpuClockElapsedNanos(1_005L, 1_000L)) // backwards
+    }
+
+    @Test
+    fun alternatingClockFlagsStillCompleteWindowInEstablishedMode() {
+        val controller = OpusComplexityController(initialComplexity = 10)
+        var result: OpusComplexityWindow? = null
+        // Alternate reliable/unreliable every frame. The first sample
+        // establishes CPU mode; unreliable flips are excluded, never
+        // discarding the window, so 50 counted samples need 99 frames
+        // (the 50 reliable ones at even indices 0..98).
+        for (frame in 0 until 99) {
+            val reliable = frame % 2 == 0
+            val window = controller.observeFrame(
+                cpuTimeNanos = 1_000_000L,
+                wallTimeNanos = 2_000_000L,
+                hasVoiceActivity = true,
+                cpuClockReliable = reliable,
+            )
+            if (frame < 98) {
+                assertNull("window completed early at frame $frame", window)
+            } else {
+                result = window
+            }
+        }
+        assertNotNull(result)
+        assertEquals(50, result!!.sampleCount)
+        assertTrue(result.cpuClockReliable)
+        assertEquals(50, result.activeFrames)
+    }
+
+    @Test
+    fun singleClockFlipDoesNotDiscardPartialWindow() {
+        val controller = OpusComplexityController(initialComplexity = 10)
+        repeat(OpusComplexityController.WINDOW_FRAMES - 1) {
+            assertNull(controller.observeFrame(1_000_000L, 2_000_000L, true, cpuClockReliable = true))
+        }
+        // One flipped flag: excluded, window intact.
+        assertNull(controller.observeFrame(2_000_000L, 2_000_000L, true, cpuClockReliable = false))
+        val completed = controller.observeFrame(1_000_000L, 2_000_000L, true, cpuClockReliable = true)
+        assertNotNull(completed)
+        assertEquals(50, completed!!.sampleCount)
+        assertTrue(completed.cpuClockReliable)
+    }
+
+    @Test
+    fun sustainedClockFlipSwitchesModeAfterHysteresis() {
+        val controller = OpusComplexityController(initialComplexity = 10)
+        // Establish CPU mode.
+        assertNull(controller.observeFrame(1_000_000L, 2_000_000L, true, cpuClockReliable = true))
+        // Fewer than CLOCK_MODE_SWITCH_FRAMES unreliable samples: still
+        // CPU mode, samples excluded, no window.
+        repeat(OpusComplexityController.CLOCK_MODE_SWITCH_FRAMES - 1) {
+            assertNull(
+                controller.observeFrame(11_000_000L, 11_000_000L, true, cpuClockReliable = false),
+            )
+        }
+        // The switch frame itself counts toward the new wall-mode window;
+        // feed the remaining frames to complete it. Wall P95 11 ms is
+        // pressure in wall mode, so this is a pressure-watch window.
+        var result: OpusComplexityWindow? = null
+        repeat(OpusComplexityController.WINDOW_FRAMES) {
+            result = controller.observeFrame(
+                cpuTimeNanos = 11_000_000L,
+                wallTimeNanos = 11_000_000L,
+                hasVoiceActivity = true,
+                cpuClockReliable = false,
+            ) ?: result
+        }
+        assertNotNull(result)
+        assertFalse(result!!.cpuClockReliable)
+        assertEquals(50, result.sampleCount)
+        assertEquals("pressure-watch", result.decision)
+    }
+
     private fun feedWindow(
         controller: OpusComplexityController,
         cpuMs: Double,

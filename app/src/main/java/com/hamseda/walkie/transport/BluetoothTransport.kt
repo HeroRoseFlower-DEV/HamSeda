@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import com.hamseda.walkie.proto.FrameException
 import com.hamseda.walkie.proto.FramedSocket
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.util.AppLog
@@ -32,12 +33,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -51,6 +54,10 @@ import java.util.concurrent.atomic.AtomicReference
  *   fixed [Protocol.BLUETOOTH_SERVICE_UUID].
  * - Incoming: [BluetoothAdapter.listenUsingRfcommWithServiceRecord] accept
  *   loop on a dedicated thread; closing the server socket unblocks accept.
+ *   An accepted peer must send its HELLO preamble within the pending-peer
+ *   gate deadline before CONNECTED is published; stalling/garbage peers
+ *   are evicted (with a cooldown for repeat offenders) and the listener
+ *   keeps accepting, mirroring the LE GATT gate.
  * - Disconnect detection: RFCOMM delivers orderly shutdown as
  *   `InputStream.read() == -1` (EOF), which [FramedSocket] reports as
  *   [FramedSocket.ReadResult.Closed] — we do **not** rely on IOException
@@ -95,16 +102,36 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
     }
 
     private var framed: FramedSocket? = null
-    private var btSocket: BluetoothSocket? = null
-    private var serverSocket: BluetoothServerSocket? = null
-    private var acceptThread: Thread? = null
+    // Volatile: read/closed from accept/connect threads and disconnect.
+    @Volatile private var btSocket: BluetoothSocket? = null
+    @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
+
+    /**
+     * Deadline/cooldown gate for the unauthenticated RFCOMM peer holding
+     * the incoming slot while it sends its HELLO preamble. Without it the
+     * first nearby device to connect was installed as CONNECTED and burned
+     * the whole listen session (mirrors the LE GATT pending-peer gate).
+     */
+    private val pendingPeerGate = PendingPeerGate(
+        pendingTimeoutMs = PENDING_PEER_TIMEOUT_MS,
+        // No progress stage on a stream socket: the HELLO preamble either
+        // arrives within the pending timeout or the peer is evicted.
+        progressExtensionMs = 0L,
+        maxStalls = PENDING_PEER_MAX_STALLS,
+        stallWindowMs = PENDING_PEER_STALL_WINDOW_MS,
+        cooldownMs = PENDING_PEER_COOLDOWN_MS,
+    )
+
+    /** Accepted socket still proving itself to the gate; closed by Stop. */
+    @Volatile private var pendingAcceptedSocket: BluetoothSocket? = null
 
     // Outgoing RFCOMM connect() is a blocking platform call. Keep its job and
     // socket reference so disconnect() can close it immediately instead of
     // allowing a delayed connection to resurrect CONNECTED afterwards.
     private val connectionGeneration = AtomicLong(0L)
-    private var connectJob: Job? = null
-    private var pendingConnectSocket: AtomicReference<BluetoothSocket?>? = null
+    @Volatile private var connectJob: Job? = null
+    @Volatile private var pendingConnectSocket: AtomicReference<BluetoothSocket?>? = null
     private var receiverRegistered = false
     // Receiver callbacks and scan coroutines can touch these maps on different
     // dispatchers. Bound the cache even though ACTION_FOUND is a protected
@@ -510,6 +537,12 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun connect(peer: PeerDevice) {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING
+        ) {
+            AppLog.log(TAG, "connect ignored: already ${_state.value}")
+            return
+        }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
         if (missing.isNotEmpty()) {
             AppLog.log(TAG, "connect blocked: missing permissions $missing")
@@ -547,6 +580,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 _state.value = TransportState.FAILED
                 return
             }
+            registerReceiver()
             // Invalidate any discovery retry that could otherwise publish
             // DISCOVERING after the outgoing attempt has entered CONNECTING.
             invalidateDiscovery(clearError = false)
@@ -675,6 +709,12 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun listen() {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING
+        ) {
+            AppLog.log(TAG, "listen() ignored: state=${_state.value}")
+            return
+        }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
@@ -712,6 +752,10 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 return
             }
             if (acceptThread?.isAlive == true) return
+            // Adapter-state receiver must be live while listening so a
+            // Bluetooth-off mid-listen surfaces FAILED/RadioDisabled
+            // instead of silently leaving a dead acceptor.
+            registerReceiver()
             // A pending discovery retry must not restart inquiry after the
             // RFCOMM server has begun accepting an incoming connection.
             invalidateDiscovery(clearError = false)
@@ -747,32 +791,176 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         // after accept() could accidentally bless that stale socket with the
         // new generation and let it reconnect after Stop.
         val acceptGeneration = connectionGeneration.get()
-        acceptThread = Thread({
-            try {
-                val socket: BluetoothSocket = server.accept()
-                val gen = acceptGeneration
-                Log.i(TAG, "incoming RFCOMM connection accepted")
-                scope.launch {
-                    try {
-                        adapter?.cancelDiscovery()
-                    } catch (_: SecurityException) {}
-                    onSocketReady(
-                        socket,
-                        expectedGeneration = gen,
-                        requireConnectingState = false,
-                    )
+        acceptThread = Thread(
+            { acceptLoop(server, acceptGeneration) },
+            "HamSeda-BtAccept",
+        ).also { it.start() }
+    }
+
+    /**
+     * Accept loop with the pending-peer gate. The server socket stays open
+     * across evictions: a peer that connects but does not send a HELLO
+     * preamble within the pending deadline (or sends garbage, or drops) is
+     * evicted and the loop accepts the next peer, so the legitimate peer
+     * queued behind it still gets in without the user re-tapping Listen.
+     * The loop exits once a peer passes the gate (installed, or discarded
+     * as a glare/stale socket — either way the 1-to-1 listener is done),
+     * or when Stop/disconnect/connect closes the server socket.
+     */
+    @SuppressLint("MissingPermission")
+    private fun acceptLoop(server: BluetoothServerSocket, acceptGeneration: Long) {
+        try {
+            while (connectionGeneration.get() == acceptGeneration) {
+                val socket: BluetoothSocket = try {
+                    server.accept()
+                } catch (e: IOException) {
+                    Log.i(TAG, "rfcomm accept ended: ${e.message}")
+                    return
                 }
-            } catch (e: IOException) {
-                Log.i(TAG, "rfcomm accept ended: ${e.message}")
-            } finally {
-                // Close listening server socket immediately after accepting one
-                // 1-to-1 peer (or on failure) so no background acceptor stays
-                // open during a session or after teardown.
-                try { server.close() } catch (_: IOException) {}
-                if (serverSocket === server) serverSocket = null
-                if (acceptThread === Thread.currentThread()) acceptThread = null
+                if (connectionGeneration.get() != acceptGeneration) {
+                    try { socket.close() } catch (_: IOException) {}
+                    return
+                }
+                val address = try {
+                    socket.remoteDevice.address
+                } catch (_: SecurityException) {
+                    null
+                } ?: UNKNOWN_PENDING_PEER
+                when (val claim = pendingPeerGate.tryClaim(
+                    address,
+                    SystemClock.elapsedRealtime(),
+                )) {
+                    is PendingPeerGate.Claim.Accepted -> {
+                        Log.i(TAG, "incoming RFCOMM connection accepted; awaiting HELLO preamble")
+                        pendingAcceptedSocket = socket
+                        // Stop may have landed between accept() and the
+                        // assignment above, before it could close this
+                        // socket; do not sit in the gate read (holding
+                        // acceptThread, which blocks a fresh listen()).
+                        if (connectionGeneration.get() != acceptGeneration) {
+                            if (pendingAcceptedSocket === socket) {
+                                pendingAcceptedSocket = null
+                            }
+                            try { socket.close() } catch (_: IOException) {}
+                            pendingPeerGate.release(
+                                address,
+                                SystemClock.elapsedRealtime(),
+                                countAsStall = false,
+                            )
+                            return
+                        }
+                        val hello = awaitHelloPreamble(socket, claim.deadlineMs)
+                        if (pendingAcceptedSocket === socket) pendingAcceptedSocket = null
+                        if (hello == null) {
+                            try { socket.close() } catch (_: IOException) {}
+                            // A user Stop supersedes the gate: it bumps the
+                            // generation before closing the pending socket,
+                            // and must not count as a peer stall.
+                            val stillListening =
+                                connectionGeneration.get() == acceptGeneration
+                            pendingPeerGate.release(
+                                address,
+                                SystemClock.elapsedRealtime(),
+                                countAsStall = stillListening,
+                            )
+                            if (!stillListening) return
+                            AppLog.log(
+                                TAG,
+                                "evicted unauthenticated RFCOMM peer without a HELLO " +
+                                    "preamble; listener stays up",
+                            )
+                            continue
+                        }
+                        // Session setup proven: the pending deadline and
+                        // stall accounting no longer apply to this peer.
+                        pendingPeerGate.clear()
+                        try {
+                            adapter?.cancelDiscovery()
+                        } catch (_: SecurityException) {}
+                        // The accept thread may block on the transport
+                        // mutex; disconnect holds it only for short
+                        // sections and closes the pending/server sockets
+                        // first, so this cannot deadlock teardown.
+                        runBlocking {
+                            onSocketReady(
+                                socket,
+                                expectedGeneration = acceptGeneration,
+                                requireConnectingState = false,
+                                firstFrame = hello,
+                            )
+                        }
+                        return
+                    }
+                    PendingPeerGate.Claim.RejectedOccupied -> {
+                        // The serial loop holds the slot itself, so this is
+                        // defensive only; never queue a second pending peer.
+                        AppLog.log(TAG, "rejecting RFCOMM peer while the pending slot is held")
+                        try { socket.close() } catch (_: IOException) {}
+                    }
+                    PendingPeerGate.Claim.RejectedCooldown -> {
+                        AppLog.log(TAG, "rejecting RFCOMM peer in stall cooldown")
+                        try { socket.close() } catch (_: IOException) {}
+                    }
+                }
             }
-        }, "HamSeda-BtAccept").also { it.start() }
+        } finally {
+            // Close the listening server socket when the loop exits (peer
+            // installed/discarded, or teardown) so no background acceptor
+            // stays open during a session or after Stop.
+            try { server.close() } catch (_: IOException) {}
+            if (serverSocket === server) serverSocket = null
+            if (acceptThread === Thread.currentThread()) acceptThread = null
+        }
+    }
+
+    /**
+     * Read the pending peer's first frame, bounded by [deadlineMs]: a
+     * timer closes the socket at the deadline to unblock the read.
+     * Returns the frame only when it is a HELLO preamble; null on timeout,
+     * disconnect, framing error, or a non-HELLO first frame. Exactly one
+     * of the timer and a valid HELLO wins, so a HELLO read in the same
+     * instant the deadline expires is never installed on a closed socket.
+     */
+    private fun awaitHelloPreamble(socket: BluetoothSocket, deadlineMs: Long): ByteArray? {
+        val settled = AtomicBoolean(false)
+        val timer = scope.launch {
+            delay((deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            if (settled.compareAndSet(false, true)) {
+                AppLog.log(TAG, "pending RFCOMM peer sent no HELLO in time; evicting it")
+                try { socket.close() } catch (_: IOException) {}
+            }
+        }
+        try {
+            // No onClosed callback: evicting a pending peer must not look
+            // like a session loss. The installed socket gets its own
+            // FramedSocket (with the callback) in onSocketReady.
+            val pending = FramedSocket.fromStreams(socket.inputStream, socket.outputStream)
+            return when (val result = pending.readFrame()) {
+                is FramedSocket.ReadResult.Frame ->
+                    if (isHelloPreambleFrame(result.frame) &&
+                        settled.compareAndSet(false, true)
+                    ) {
+                        result.frame
+                    } else {
+                        discardStaleFrame(result.frame)
+                        AppLog.log(TAG, "pending RFCOMM peer's first frame was not a HELLO preamble")
+                        null
+                    }
+                is FramedSocket.ReadResult.Closed -> null
+                is FramedSocket.ReadResult.Error -> null
+            }
+        } catch (e: FrameException) {
+            AppLog.log(TAG, "pending RFCOMM peer sent a malformed first frame: ${e.message}")
+            return null
+        } catch (e: Exception) {
+            AppLog.log(
+                TAG,
+                "pending RFCOMM peer first-frame read failed: ${e.javaClass.simpleName}",
+            )
+            return null
+        } finally {
+            timer.cancel()
+        }
     }
 
     private fun stopAcceptLocked() {
@@ -785,12 +973,19 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         connectionGeneration.incrementAndGet()
         acceptThread?.interrupt()
         acceptThread = null
+        // Unblock a pending peer still inside its HELLO-preamble read, and
+        // free its gate slot without penalty (teardown is not a peer
+        // stall; the cooldown history itself is preserved).
+        try { pendingAcceptedSocket?.close() } catch (_: IOException) {}
+        pendingAcceptedSocket = null
+        pendingPeerGate.clear()
         try { serverSocket?.close() } catch (_: IOException) {}
         serverSocket = null
     }
 
     // --------------------------------------------------------------- socket
 
+    /** Returns true when [socket] was installed as the live connection. */
     private suspend fun onSocketReady(
         socket: BluetoothSocket,
         expectedGeneration: Long? = null,
@@ -799,8 +994,11 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         // check below still applies: only the generation that was current
         // when accept() returned may install the socket.
         requireConnectingState: Boolean = true,
-    ) {
-        mutex.withLock {
+        // HELLO preamble already read by the pending-peer gate (incoming
+        // path only); replayed to the session before any reader frame.
+        firstFrame: ByteArray? = null,
+    ): Boolean {
+        return mutex.withLock {
             // A socket may finish connecting (or be accepted) at the same
             // moment as Stop or disconnect. Validate generation AND install
             // the socket inside this single critical section so no disconnect
@@ -812,13 +1010,21 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             ) {
                 try { socket.close() } catch (_: IOException) {}
                 AppLog.log(TAG, "discarding stale RFCOMM socket after disconnect/retry")
-                return@withLock
+                firstFrame?.let(::discardStaleFrame)
+                return@withLock false
             }
-            if (!requireConnectingState && framed != null) {
-                // An incoming socket must never displace a live connection.
+            if (!requireConnectingState &&
+                (framed != null || _state.value == TransportState.CONNECTING)
+            ) {
+                // An incoming socket must never displace a live connection
+                // or an outgoing attempt: in a glare (both sides connect
+                // and accept simultaneously) installing the incoming socket
+                // here let the outgoing socket replace it moments later,
+                // silently swapping the session peer mid-handshake.
                 try { socket.close() } catch (_: IOException) {}
-                AppLog.log(TAG, "discarding incoming RFCOMM socket: already connected")
-                return@withLock
+                AppLog.log(TAG, "discarding incoming RFCOMM socket: already connected/connecting")
+                firstFrame?.let(::discardStaleFrame)
+                return@withLock false
             }
             closeSocketLocked()
             btSocket = socket
@@ -842,7 +1048,9 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 newFramed,
                 connectionGeneration.get(),
                 Protocol.TRANSPORT_IDLE_TIMEOUT_MS,
+                firstFrame = firstFrame,
             )
+            true
         }
     }
 
@@ -1060,6 +1268,13 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
     }
 
     override suspend fun disconnect() {
+        // Invalidate and unblock a pending outgoing connect before waiting
+        // for the mutex, so Stop is prompt and no delayed connect can
+        // install a socket while teardown is queued.
+        connectionGeneration.incrementAndGet()
+        pendingConnectSocket?.getAndSet(null)?.let { socket ->
+            try { socket.close() } catch (_: IOException) {}
+        }
         invalidateDiscovery()
         mutex.withLock {
             cancelPendingConnectLocked()
@@ -1072,6 +1287,45 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             synchronized(peerLock) {
                 found.clear()
                 foundSeenAt.clear()
+            }
+        }
+    }
+
+    override fun noteUnauthenticatedPeerFailure() {
+        val address = try {
+            btSocket?.remoteDevice?.address
+        } catch (_: SecurityException) {
+            null
+        } ?: return
+        pendingPeerGate.recordStallFor(address, SystemClock.elapsedRealtime())
+        AppLog.log(TAG, "recorded unauthenticated peer failure toward gate cooldown")
+    }
+
+    /**
+     * Bluetooth turned off while listening/connecting/connected/discovering:
+     * publish FAILED/RadioDisabled (terminal — the session layer must not
+     * re-listen into a dead radio) and tear the acceptor/socket down.
+     * Previously nothing observed the adapter, so mid-listen BT-off left a
+     * silent zombie listener and the session hung until timeout.
+     */
+    private fun onAdapterOff() {
+        scope.launch {
+            mutex.withLock {
+                val wasActive = acceptThread?.isAlive == true ||
+                    framed != null ||
+                    _state.value == TransportState.CONNECTING ||
+                    _state.value == TransportState.CONNECTED ||
+                    _state.value == TransportState.DISCOVERING
+                _discoverable.value = false
+                if (!wasActive) return@withLock
+                AppLog.log(TAG, "Bluetooth adapter off while active (state=${_state.value}); failing")
+                connectionGeneration.incrementAndGet()
+                cancelPendingConnectLocked()
+                closeSocketLocked()
+                stopAcceptLocked()
+                invalidateDiscovery()
+                _error.value = TransportError.RadioDisabled(TransportType.BLUETOOTH)
+                _state.value = TransportState.FAILED
             }
         }
     }
@@ -1129,6 +1383,11 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                     val seenAtMs = SystemClock.elapsedRealtime()
                     synchronized(peerLock) {
                         if (address in found || found.size < MAX_DISCOVERED_PEERS) {
+                            // Re-insert so insertion order tracks the latest
+                            // sighting; publishPeers shows the first
+                            // MAX_DISCOVERED_PEERS and must not drop a
+                            // freshly seen peer behind stale entries.
+                            found.remove(address)
                             found[address] = peer
                             foundSeenAt[address] = seenAtMs
                         }
@@ -1166,6 +1425,32 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
                     updateDiscoverable()
                 }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val extraState = intent.getIntExtra(
+                        BluetoothAdapter.EXTRA_STATE,
+                        BluetoothAdapter.STATE_ON,
+                    )
+                    if (extraState == BluetoothAdapter.STATE_OFF ||
+                        extraState == BluetoothAdapter.STATE_TURNING_OFF
+                    ) {
+                        // Confirm against the adapter itself: this receiver
+                        // is EXPORTED (for ACTION_FOUND), so a spoofed
+                        // broadcast must not kill a live session while
+                        // Bluetooth is actually on.
+                        val adapterState = try {
+                            adapter?.state
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                        if (adapterState == null ||
+                            adapterState != BluetoothAdapter.STATE_ON
+                        ) {
+                            onAdapterOff()
+                        }
+                    } else if (extraState == BluetoothAdapter.STATE_ON) {
+                        updateDiscoverable()
+                    }
+                }
             }
         }
     }
@@ -1177,6 +1462,7 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
             addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
         try {
             if (Build.VERSION.SDK_INT >= 33) {
@@ -1223,24 +1509,19 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
         private const val MAX_PEER_NAME_CHARS = 64
         /** Discovered peers expire after two minutes without a fresh sighting. */
         const val FOUND_PEER_TTL_MS = 120_000L
+
+        // Pending RFCOMM peer budget, mirroring the LE GATT gate: a
+        // legitimate peer sends its HELLO preamble immediately on
+        // connect, so 20s is generous while still bounding how long a
+        // stalling device can hold the incoming slot.
+        private const val PENDING_PEER_TIMEOUT_MS = 20_000L
+        private const val PENDING_PEER_MAX_STALLS = 4
+        private const val PENDING_PEER_STALL_WINDOW_MS = 300_000L
+        private const val PENDING_PEER_COOLDOWN_MS = 60_000L
+
+        /** Gate key when the remote address cannot be read (shared slot). */
+        private const val UNKNOWN_PENDING_PEER = "unknown-rfcomm-peer"
     }
-}
-
-
-/**
- * Returns discovered peer IDs older than the freshness window. Uses elapsed
- * realtime values supplied by Android so wall-clock changes cannot retain or
- * prematurely evict a peer. Exact TTL equality is still considered fresh.
- */
-internal fun stalePeerIds(
-    lastSeenMs: Map<String, Long>,
-    nowMs: Long,
-    ttlMs: Long,
-): Set<String> {
-    require(ttlMs >= 0L) { "ttlMs must be non-negative" }
-    return lastSeenMs.filterValues { lastSeen ->
-        nowMs >= lastSeen && nowMs - lastSeen > ttlMs
-    }.keys.toSet()
 }
 
 

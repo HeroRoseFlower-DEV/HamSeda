@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
@@ -18,6 +19,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -76,6 +78,32 @@ internal class LocalSendStorage(
                 else -> createLegacyDownloadsPending(metadata, safeName)
             }
         }
+
+    /**
+     * Free bytes on the volume a received file would land on, or null when
+     * it cannot be determined (callers then fail open and let the write
+     * itself report any shortage). A custom SAF folder stages bytes in the
+     * app cache first, so the cache volume is the binding constraint
+     * there; the final folder's volume is not portably queryable.
+     */
+    suspend fun availableSpaceBytes(): Long? = withContext(Dispatchers.IO) {
+        // Fail open on ANY error (settings read included), per the
+        // contract above: callers treat null as "unknown, let the write
+        // report shortage". Previously a settings-flow failure escaped
+        // into handleUpload after the ticket was claimed, leaving it
+        // claimed forever and blocking every later offer.
+        runCatching {
+            val customTree = settings.downloadTreeUriFlow.first()
+                ?.takeIf { it.isNotBlank() }
+            val directory = if (customTree != null) {
+                context.cacheDir
+            } else {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStorageDirectory()
+            }
+            StatFs(directory.absolutePath).availableBytes
+        }.getOrNull()?.takeIf { it >= 0L }
+    }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun createMediaStorePending(
@@ -155,10 +183,18 @@ internal class LocalSendStorage(
                     put(MediaStore.MediaColumns.MIME_TYPE, safeMimeType(metadata.fileType))
                     put(MediaStore.MediaColumns.SIZE, metadata.size)
                 }
-                val uri = context.contentResolver.insert(
-                    MediaStore.Files.getContentUri("external"),
-                    values,
-                ) ?: run {
+                val uri = try {
+                    context.contentResolver.insert(
+                        MediaStore.Files.getContentUri("external"),
+                        values,
+                    )
+                } catch (error: Exception) {
+                    // Insert throwing (not just returning null) used to
+                    // orphan the published file in Downloads: abort()
+                    // only deletes the .part temporary, already moved.
+                    target.delete()
+                    throw error
+                } ?: run {
                     target.delete()
                     throw IOException("Android could not index the completed Downloads file")
                 }
@@ -191,7 +227,14 @@ internal class LocalSendStorage(
         if (!stagingDir.exists() && !stagingDir.mkdirs()) {
             throw IOException("Could not create temporary transfer storage")
         }
-        val stagingFile = File(stagingDir, "${metadata.id}.part")
+        // metadata.id is sender-controlled (prepare-upload JSON): using it
+        // verbatim as a path component allows "../../" traversal out of the
+        // staging dir and truncation of other .part files in app-private
+        // storage. Derive the staging name from a hash of the id instead.
+        val stagingName = MessageDigest.getInstance("SHA-256")
+            .digest(metadata.id.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val stagingFile = File(stagingDir, "$stagingName.part")
         val output = FileOutputStream(stagingFile, false)
         return PendingDownload(
             output = output,
@@ -254,8 +297,10 @@ internal class LocalSendStorage(
         val cleaned = value
             .replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
             .trim()
-            .take(180)
-        return cleaned.ifBlank { "received-file" }
+        // Truncate by UTF-8 bytes, not chars: 180 Persian chars are ~360
+        // bytes, past the 255-byte filename limit of common Android
+        // filesystems, which made saving such files fail outright.
+        return truncateFileNameToUtf8Bytes(cleaned).ifBlank { "received-file" }
     }
 
     private fun safeMimeType(value: String): String =
@@ -263,4 +308,77 @@ internal class LocalSendStorage(
             it.length in 3..128 && it.contains('/') &&
                 it.none { ch -> ch.isWhitespace() || ch == '\r' || ch == '\n' }
         } ?: "application/octet-stream"
+}
+
+/** Byte budget for a received filename; matches the old 180-char cap for ASCII. */
+internal const val MAX_FILE_NAME_BYTES = 180
+
+private const val MAX_PRESERVED_EXTENSION_BYTES = 32
+private const val FREE_SPACE_MARGIN_BYTES = 32L * 1024 * 1024
+
+/**
+ * Truncates [name] to at most [maxBytes] UTF-8 bytes, preserving a short
+ * trailing extension (".pdf") when present. Never splits a code point, so
+ * surrogate pairs (emoji) and multi-byte scripts (Persian/Arabic at two
+ * bytes per char) stay intact. Names already within budget are returned
+ * unchanged.
+ */
+internal fun truncateFileNameToUtf8Bytes(
+    name: String,
+    maxBytes: Int = MAX_FILE_NAME_BYTES,
+): String {
+    require(maxBytes > 0) { "maxBytes must be positive" }
+    if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+
+    val dotIndex = name.lastIndexOf('.')
+    val extension = if (dotIndex > 0 && dotIndex < name.lastIndex) {
+        name.substring(dotIndex + 1).takeIf { candidate ->
+            candidate.none { it.isWhitespace() } &&
+                candidate.toByteArray(Charsets.UTF_8).size <= MAX_PRESERVED_EXTENSION_BYTES
+        }
+    } else {
+        null
+    }
+    val suffix = extension?.let { ".$it" } ?: ""
+    val baseBudget = (maxBytes - suffix.toByteArray(Charsets.UTF_8).size).coerceAtLeast(0)
+    val base = name.substring(0, if (extension == null) name.length else dotIndex)
+
+    val truncated = StringBuilder()
+    var usedBytes = 0
+    var index = 0
+    while (index < base.length) {
+        val codePoint = Character.codePointAt(base, index)
+        val codePointBytes = when {
+            codePoint < 0x80 -> 1
+            codePoint < 0x800 -> 2
+            codePoint < 0x10000 -> 3
+            else -> 4
+        }
+        if (usedBytes + codePointBytes > baseBudget) break
+        truncated.appendCodePoint(codePoint)
+        usedBytes += codePointBytes
+        index += Character.charCount(codePoint)
+    }
+    val trimmedBase = truncated.toString().trimEnd(' ', '.')
+    if (trimmedBase.isNotEmpty()) return trimmedBase + suffix
+    // Degenerate budget (smaller than a placeholder name plus extension):
+    // fall back to as much of "file" as fits, still within budget.
+    val placeholder = "file" + suffix
+    return if (placeholder.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+        placeholder
+    } else {
+        "file".take(maxBytes)
+    }
+}
+
+/**
+ * Whether a declared transfer of [declaredBytes] fits in [availableBytes]
+ * of free space while keeping a safety margin, so accepting a file cannot
+ * fill the volume to the last byte. The margin shrinks on nearly-full
+ * volumes so small files are still accepted there.
+ */
+internal fun transferFitsInAvailableSpace(declaredBytes: Long, availableBytes: Long): Boolean {
+    if (declaredBytes < 0L || availableBytes < 0L) return false
+    val margin = minOf(FREE_SPACE_MARGIN_BYTES, availableBytes / 10)
+    return declaredBytes <= availableBytes - margin
 }

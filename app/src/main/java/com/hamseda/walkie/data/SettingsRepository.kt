@@ -1,14 +1,18 @@
 package com.hamseda.walkie.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.data.security.LocalContentCipher
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.util.takeUtf8Bytes
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
@@ -22,7 +26,33 @@ internal fun normalizeLanguageCode(value: String?): String = when (value) {
     else -> ""
 }
 
-private val Context.dataStore by preferencesDataStore("hamseda_settings")
+/**
+ * A corrupted settings file must degrade to defaults, never crash-loop
+ * every launch: without recovery, the read exception escapes into every
+ * collector (theme/language at startup included) and the bad file is
+ * still there on the next launch. [ReplaceFileCorruptionHandler] makes
+ * DataStore replace the unreadable file with empty preferences, so both
+ * reads and later writes keep working; [recoverWithDefaults] below is
+ * the second line of defence for other I/O read failures.
+ */
+private val Context.dataStore by preferencesDataStore(
+    name = "hamseda_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
+
+/**
+ * Emits empty preferences (i.e. every setting at its default) when the
+ * persisted file cannot be read, instead of terminating collectors with
+ * the [IOException] — DataStore's CorruptionException is an IOException.
+ * Non-I/O errors (including cancellation) still propagate.
+ */
+internal fun Flow<Preferences>.recoverWithDefaults(
+    onReadFailure: (IOException) -> Unit = {},
+): Flow<Preferences> = catch { error ->
+    if (error !is IOException) throw error
+    onReadFailure(error)
+    emit(emptyPreferences())
+}
 
 /**
  * Persisted settings. Only non-sensitive UI preferences are stored —
@@ -44,27 +74,41 @@ class SettingsRepository(private val context: Context) {
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
     }
 
+    /**
+     * Single read path for every setting, so corruption/I/O recovery
+     * applies to all collectors. Writes still go through edit {} —
+     * the corruption handler above lets those recover too.
+     */
+    private val preferencesFlow: Flow<Preferences> =
+        context.dataStore.data.recoverWithDefaults { error ->
+            android.util.Log.e(
+                "SettingsRepository",
+                "Could not read persisted settings; using defaults",
+                error,
+            )
+        }
+
     val transportPreferenceFlow: Flow<TransportPreference> =
-        context.dataStore.data.map {
+        preferencesFlow.map {
             runCatching { TransportPreference.valueOf(it[Keys.TRANSPORT] ?: "") }
                 .getOrDefault(TransportPreference.AUTO_RECOMMEND)
         }
 
     val speakerphoneFlow: Flow<Boolean> =
-        context.dataStore.data.map { it[Keys.SPEAKERPHONE] ?: true }
+        preferencesFlow.map { it[Keys.SPEAKERPHONE] ?: true }
 
     val vibrationFlow: Flow<Boolean> =
-        context.dataStore.data.map { it[Keys.VIBRATION] ?: true }
+        preferencesFlow.map { it[Keys.VIBRATION] ?: true }
 
     val themeFlow: Flow<ThemeMode> =
-        context.dataStore.data.map {
+        preferencesFlow.map {
             runCatching { ThemeMode.valueOf(it[Keys.THEME] ?: "") }
                 .getOrDefault(ThemeMode.SYSTEM)
         }
 
     /** "fa", "en", or "" for system default. */
     val languageFlow: Flow<String> =
-        context.dataStore.data.map { normalizeLanguageCode(it[Keys.LANGUAGE]) }
+        preferencesFlow.map { normalizeLanguageCode(it[Keys.LANGUAGE]) }
 
     /**
      * Raw persisted language value; null when the user never chose
@@ -72,7 +116,7 @@ class SettingsRepository(private val context: Context) {
      * without overriding an explicit "System" choice ("").
      */
     suspend fun rawLanguageCode(): String? =
-        context.dataStore.data.map { it[Keys.LANGUAGE] }.first()
+        preferencesFlow.map { it[Keys.LANGUAGE] }.first()
 
     /**
      * Whether to send read receipts for incoming chat messages. Default on.
@@ -80,14 +124,14 @@ class SettingsRepository(private val context: Context) {
      * never from notifications or the background.
      */
     val readReceiptsFlow: Flow<Boolean> =
-        context.dataStore.data.map { it[Keys.READ_RECEIPTS] ?: true }
+        preferencesFlow.map { it[Keys.READ_RECEIPTS] ?: true }
 
     /**
      * The user's own display name, shared with peers over the sealed
      * control channel on session setup. Empty = not set.
      */
     val profileNameFlow: Flow<String> =
-        context.dataStore.data
+        preferencesFlow
             .map { preferences ->
                 (preferences[Keys.PROFILE_NAME] ?: "") to
                     (preferences[Keys.PROFILE_NAME_ENCRYPTED] ?: false)
@@ -153,7 +197,7 @@ class SettingsRepository(private val context: Context) {
 
     /** Persisted SAF tree used as the incoming-file destination; null means Downloads. */
     val downloadTreeUriFlow: Flow<String?> =
-        context.dataStore.data.map { it[Keys.DOWNLOAD_TREE_URI] }
+        preferencesFlow.map { it[Keys.DOWNLOAD_TREE_URI] }
 
     suspend fun setDownloadTreeUri(uri: String?) {
         context.dataStore.edit { preferences ->

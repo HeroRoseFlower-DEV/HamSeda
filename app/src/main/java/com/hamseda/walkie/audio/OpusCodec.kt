@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Debug
 import com.hamseda.walkie.proto.CodecId
 import java.io.Closeable
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Real-time speech codec backed by the official native libopus 1.6.1 build.
@@ -15,7 +16,9 @@ import java.io.Closeable
  * and the following packet actually contains LBRR redundancy. This also covers
  * deliberate application-level freshness drops on otherwise reliable transports.
  * Complexity starts at libopus's recommended default of 10 on every supported
- * Android release. During a session, measured encoder CPU/wall time lowers
+ * Android release, unless AudioEngine restores the level a previous
+ * session learned on this device via [restoreLearnedComplexity]. During a
+ * session, measured encoder CPU/wall time lowers
  * complexity under pressure and raises it slowly when the actual device has
  * sustained headroom. Android version is not used as a CPU-speed proxy; the
  * encoder is adjusted from the current phone's measurements and is never reset.
@@ -35,8 +38,11 @@ class OpusCodec(
     override val frameSamples: Int = AudioCodec.FRAME_SAMPLES
 
     private val native = NativeOpusCodec()
-    private var encoderHandle: Long = 0L
-    private var decoderHandle: Long = 0L
+    // AtomicLong ownership: whoever getAndSet(0)s a handle destroys it, so
+    // close()/reset() are idempotent and can never double-free, even if a
+    // future caller drops the lock discipline below.
+    private val encoderHandle = AtomicLong(0L)
+    private val decoderHandle = AtomicLong(0L)
     private val encodeBuf = ByteArray(MAX_PACKET_BYTES)
     private val lock = Any()
     private val initialEncoderComplexity = recommendedEncoderComplexity(Build.VERSION.SDK_INT)
@@ -65,7 +71,7 @@ class OpusCodec(
             "need $frameSamples samples, got ${pcm.size}"
         }
         synchronized(lock) {
-            val enc = encoderHandle
+            val enc = encoderHandle.get()
             check(enc != 0L) {
                 "Native libopus is unavailable in this runtime; run codec I/O tests on Android."
             }
@@ -74,15 +80,17 @@ class OpusCodec(
             val n = native.encode(enc, pcm, frameSamples, encodeBuf)
             val wallElapsedNanos = (System.nanoTime() - wallStartedAt).coerceAtLeast(0L)
             val cpuEndedAt = Debug.threadCpuTimeNanos()
-            val cpuClockReliable = cpuStartedAt >= 0L && cpuEndedAt > cpuStartedAt
-            val cpuElapsedNanos = if (cpuClockReliable) {
-                cpuEndedAt - cpuStartedAt
-            } else {
-                // Some kernels do not expose per-thread CPU counters. Wall time
-                // remains a fallback on those devices; when CPU time is available,
-                // scheduler pre-emption is excluded from complexity decisions.
-                wallElapsedNanos
-            }
+            // Elapsed 0 is a valid sample (fast encode, coarse clock), not
+            // a broken clock; only negative/backwards readings are
+            // unreliable. See cpuClockElapsedNanos.
+            val cpuElapsedSample = cpuClockElapsedNanos(cpuStartedAt, cpuEndedAt)
+            val cpuClockReliable = cpuElapsedSample != null
+            val cpuElapsedNanos = cpuElapsedSample ?: wallElapsedNanos
+            // Some kernels do not expose per-thread CPU counters. Wall time
+            // remains a fallback on those devices; when CPU time is available,
+            // scheduler pre-emption is excluded from complexity decisions.
+            // The controller's clock-mode hysteresis decides which metric a
+            // given sample counts toward.
             try {
                 require(n in 1..encodeBuf.size) { "opus encode failed (native result=$n)" }
 
@@ -126,7 +134,7 @@ class OpusCodec(
             "Opus packet exceeds maximum size $MAX_PACKET_BYTES"
         }
         synchronized(lock) {
-            val dec = decoderHandle
+            val dec = decoderHandle.get()
             check(dec != 0L) {
                 "Native libopus is unavailable in this runtime; run codec I/O tests on Android."
             }
@@ -153,7 +161,7 @@ class OpusCodec(
             "Opus packet exceeds maximum size $MAX_PACKET_BYTES"
         }
         synchronized(lock) {
-            val dec = decoderHandle
+            val dec = decoderHandle.get()
             check(dec != 0L) {
                 "Native libopus is unavailable in this runtime; run codec I/O tests on Android."
             }
@@ -195,8 +203,8 @@ class OpusCodec(
             try {
                 newDecoder = native.createDecoder(sampleRate, channels)
                 check(newDecoder != 0L) { "libopus could not create a decoder" }
-                encoderHandle = newEncoder
-                decoderHandle = newDecoder
+                encoderHandle.set(newEncoder)
+                decoderHandle.set(newDecoder)
             } catch (error: Throwable) {
                 native.destroyDecoder(newDecoder)
                 native.destroyEncoder(newEncoder)
@@ -206,12 +214,37 @@ class OpusCodec(
     }
 
     private fun releaseHandlesLocked() {
-        val oldEncoder = encoderHandle
-        val oldDecoder = decoderHandle
-        encoderHandle = 0L
-        decoderHandle = 0L
-        native.destroyEncoder(oldEncoder)
-        native.destroyDecoder(oldDecoder)
+        // getAndSet(0) claims ownership: only the caller that observes a
+        // non-zero handle destroys it, so repeat close()/reset() calls
+        // destroy nothing twice.
+        native.destroyEncoder(encoderHandle.getAndSet(0L))
+        native.destroyDecoder(decoderHandle.getAndSet(0L))
+    }
+
+    /**
+     * Applies a complexity level learned by a previous session's codec
+     * (AudioEngine persists it across sessions) so this instance does not
+     * restart at maximum and re-learn the device's headroom from scratch.
+     * Call before capture starts; a no-op when [complexity] is already in
+     * use, so re-applying to the same instance never clears the
+     * controller's pressure/headroom streaks.
+     */
+    fun restoreLearnedComplexity(complexity: Int) {
+        require(complexity in MIN_ENCODER_COMPLEXITY..ENCODER_COMPLEXITY) {
+            "learned complexity must be in $MIN_ENCODER_COMPLEXITY..$ENCODER_COMPLEXITY"
+        }
+        synchronized(lock) {
+            if (complexity == currentEncoderComplexity) return
+            val enc = encoderHandle.get()
+            if (enc != 0L) {
+                val ctlResult = native.setEncoderComplexity(enc, complexity)
+                check(ctlResult == NativeOpusCodec.OPUS_OK) {
+                    "libopus rejected restored complexity $complexity (result=$ctlResult)"
+                }
+            }
+            complexityController.confirmAppliedComplexity(complexity)
+            currentEncoderComplexity = complexity
+        }
     }
 
     override fun close() {

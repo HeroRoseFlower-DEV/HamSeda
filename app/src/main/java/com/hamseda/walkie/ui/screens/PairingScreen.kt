@@ -31,16 +31,21 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,6 +78,12 @@ fun PairingScreen(
     val peerFingerprint by vm.peerIdentityFingerprint.collectAsStateWithLifecycle()
     val peerTrusted by vm.peerIdentityTrusted.collectAsStateWithLifecycle()
     val phase by deps.manager.phase.collectAsStateWithLifecycle()
+    // Disable both verdict buttons after the first tap: confirming shows
+    // the waiting row and shifts the buttons, so the second half of a
+    // double-tap could land on "mismatch" and abort the approved session.
+    // Keyed by code so a new pairing starts enabled. (The ViewModel also
+    // guards, in case a tap races recomposition.)
+    var verdictTapped by remember(sasCode) { mutableStateOf(false) }
 
     // Hide the one-time authentication string from screenshots and task snapshots.
     val context = LocalContext.current
@@ -146,23 +157,29 @@ fun PairingScreen(
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 ) {
-                    Text(
-                        text = sasCode?.chunked(3)?.joinToString(" ")?.toFaDigits()
-                            ?: stringResource(R.string.pairing_code_placeholder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = if (availableWidth < 360.dp) 12.dp else 20.dp,
-                                vertical = 20.dp,
-                            ),
-                        fontSize = codeSize,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = codeSpacing,
-                        maxLines = 2,
-                        softWrap = true,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        textAlign = TextAlign.Center,
-                    )
+                    // Force LTR: in the Persian RTL layout the bidi
+                    // algorithm would display the space-separated digit
+                    // groups in reverse order, so the two phones would
+                    // not show the code in the same reading order.
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = sasCode?.chunked(3)?.joinToString(" ")?.toFaDigits()
+                                ?: stringResource(R.string.pairing_code_placeholder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = if (availableWidth < 360.dp) 12.dp else 20.dp,
+                                    vertical = 20.dp,
+                                ),
+                            fontSize = codeSize,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = codeSpacing,
+                            maxLines = 2,
+                            softWrap = true,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -170,15 +187,19 @@ fun PairingScreen(
             // this session; this fingerprint pins the peer across sessions.
             // Compare it once via a trusted channel, then trust the pin.
             peerFingerprint?.let { fp ->
-                Text(
-                    text = (if (peerTrusted) stringResource(R.string.pairing_trusted_mark) else "") +
-                        fp.chunked(8).joinToString(" ").toFaDigits(),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
+                // Same LTR forcing as the SAS code above: hex groups
+                // must read in the same order on both phones.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = (if (peerTrusted) stringResource(R.string.pairing_trusted_mark) else "") +
+                            fp.chunked(8).joinToString(" ").toFaDigits(),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
             }
             if (phase == SessionManager.Phase.ENTERING_SESSION) {
@@ -212,8 +233,12 @@ fun PairingScreen(
                 Spacer(Modifier.height(16.dp))
             }
             Button(
-                onClick = { vm.confirm(true) },
-                enabled = sasCode != null && phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
+                onClick = {
+                    verdictTapped = true
+                    vm.confirm(true)
+                },
+                enabled = !verdictTapped && sasCode != null &&
+                    phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             ) {
@@ -225,8 +250,12 @@ fun PairingScreen(
             }
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
-                onClick = { vm.confirm(false) },
-                enabled = phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
+                onClick = {
+                    verdictTapped = true
+                    vm.confirm(false)
+                },
+                enabled = !verdictTapped &&
+                    phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(

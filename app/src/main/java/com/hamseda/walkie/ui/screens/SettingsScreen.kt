@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -56,13 +61,19 @@ import com.hamseda.walkie.R
 import com.hamseda.walkie.data.SettingsRepository
 import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.transport.TransportPreference
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.settingsLoadTimedOut
+import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.SettingsViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
 import com.hamseda.walkie.util.toFaDigits
 import com.hamseda.walkie.util.toLocalizedDigits
+
+/** How long the settings spinner may run before offering a retry. */
+private const val SETTINGS_LOAD_TIMEOUT_MS = 5_000L
 
 @Composable
 fun SettingsScreen(
@@ -75,22 +86,52 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     vm: SettingsViewModel = viewModel(factory = VmFactory(deps)),
 ) {
-    val transportPref by vm.transportPreference.collectAsStateWithLifecycle()
+    // Null until DataStore's first emit: show a loading indicator rather
+    // than default values that are not the user's choices.
+    val settings by vm.uiState.collectAsStateWithLifecycle()
     val phase by vm.phase.collectAsStateWithLifecycle()
-    val transportSelectionEnabled = phase == SessionManager.Phase.IDLE
-    val speakerphone by vm.speakerphone.collectAsStateWithLifecycle()
-    val vibration by vm.vibration.collectAsStateWithLifecycle()
-    val readReceipts by vm.readReceipts.collectAsStateWithLifecycle()
-    val theme by vm.theme.collectAsStateWithLifecycle()
-    val language by vm.language.collectAsStateWithLifecycle()
-    val downloadTreeUri by vm.downloadTreeUri.collectAsStateWithLifecycle()
+    val sessionStarting by vm.sessionStarting.collectAsStateWithLifecycle()
+    val transportSelectionEnabled = transportSwitchEnabled(
+        phaseIsIdle = phase == SessionManager.Phase.IDLE,
+        sessionStarting = sessionStarting,
+    )
+    // Fallbacks below are never rendered or tappable: the content is
+    // gated on settings != null. They only satisfy the non-null types.
+    val transportPref = settings?.transportPreference
+    val speakerphone = settings?.speakerphone ?: false
+    val vibration = settings?.vibration ?: false
+    val readReceipts = settings?.readReceipts ?: false
+    val theme = settings?.theme ?: SettingsRepository.ThemeMode.SYSTEM
+    val language = settings?.language ?: ""
+    val downloadTreeUri = settings?.downloadTreeUri
     val context = LocalContext.current
     val folderAccessFailedMessage = stringResource(R.string.settings_folder_access_failed)
     var previousFolderUriToRelease by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingForgetPeerId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Spinner timeout: settings normally emit immediately; if the first
+    // emit never arrives the screen must offer a retry (which restarts
+    // the VM collection) instead of spinning forever.
+    var settingsRetryNonce by remember { mutableIntStateOf(0) }
+    var settingsLoadTimedOutState by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsRetryNonce, settings == null) {
+        settingsLoadTimedOutState = false
+        if (settings == null) {
+            val startedAt = System.currentTimeMillis()
+            kotlinx.coroutines.delay(SETTINGS_LOAD_TIMEOUT_MS)
+            settingsLoadTimedOutState = settingsLoadTimedOut(
+                elapsedMs = System.currentTimeMillis() - startedAt,
+                loaded = settings != null,
+                timeoutMs = SETTINGS_LOAD_TIMEOUT_MS,
+            )
+        }
+    }
+    // One picker at a time: a double-tap before the system picker
+    // appears used to launch it twice.
+    val folderPickerGate = remember { SingleFlightGate() }
     val downloadFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
+        folderPickerGate.release()
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
@@ -108,7 +149,7 @@ fun SettingsScreen(
         }
     }
     val trustedPeers by vm.trustedPeers.collectAsStateWithLifecycle()
-    val profileName by vm.profileName.collectAsStateWithLifecycle()
+    val profileName = settings?.profileName ?: ""
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
     val profilePhotoRevision by vm.profilePhotoRevision.collectAsStateWithLifecycle()
 
@@ -152,6 +193,37 @@ fun SettingsScreen(
             HamSedaTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
         },
     ) { padding ->
+        if (settings == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (settingsLoadTimedOutState) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_load_failed),
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        OutlinedButton(onClick = {
+                            settingsRetryNonce++
+                            vm.retrySettingsLoad()
+                        }) {
+                            Text(stringResource(R.string.retry))
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator()
+                }
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -221,7 +293,12 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(onClick = { downloadFolderPicker.launch(null) }) {
+                    OutlinedButton(onClick = {
+                        if (folderPickerGate.tryAcquire()) {
+                            runCatching { downloadFolderPicker.launch(null) }
+                                .onFailure { folderPickerGate.release() }
+                        }
+                    }) {
                         Text(stringResource(R.string.settings_choose_folder))
                     }
                     if (!downloadTreeUri.isNullOrBlank()) {
@@ -339,14 +416,24 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
-                if (trustedPeers.isEmpty()) {
+                if (trustedPeers == null) {
+                    // Still loading: do not claim the list is empty.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.height(24.dp))
+                    }
+                } else if (trustedPeers?.isEmpty() == true) {
                     Text(
                         text = stringResource(R.string.settings_trusted_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                trustedPeers.forEach { peer ->
+                trustedPeers.orEmpty().forEach { peer ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -366,13 +453,15 @@ fun SettingsScreen(
                                 // SHA-256 of the identity public key, a
                                 // different value for the same peer.)
                                 text = peer.identityIdHex.lowercase(java.util.Locale.ROOT)
-                                    .chunked(4).joinToString(" ").toFaDigits(),
+                                    .chunked(4).joinToString(" ").toFaDigits().let { "\u2066$it\u2069" }, // LRI/PDI: match pairing screen order in RTL
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         OutlinedButton(
-                            enabled = phase == SessionManager.Phase.IDLE,
+                            // Not while a session is starting either: the
+                            // handshake may be pinning this very identity.
+                            enabled = transportSelectionEnabled,
                             onClick = {
                                 pendingForgetPeerId = peer.identityIdHex
                             },

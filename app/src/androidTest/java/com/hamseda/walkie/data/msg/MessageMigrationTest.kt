@@ -65,6 +65,26 @@ data class V1InboxEntity(
 abstract class V1MessageDatabase : RoomDatabase()
 
 /**
+ * The v6 schema: exactly the production entity set minus
+ * [ReceivedWatermarkEntity] (added in v7), pinned at version 6. No DAO
+ * is declared — the production DAO references the v7 entity, and the
+ * fixture only needs Room to generate the genuine v6 file (DDL,
+ * identity hash, room_master_table) for the migration to run against.
+ */
+@Database(
+    entities = [
+        MessageEntity::class, OutboxEntity::class, InboxEntity::class,
+        PeerEntity::class, MessageReactionEntity::class,
+        ContentSecurityEntity::class, PeerSequenceEntity::class,
+        ReceivedSeqEntity::class,
+    ],
+    version = 6,
+    exportSchema = false,
+)
+@androidx.room.TypeConverters(SecureTextConverter::class)
+abstract class V6MessageDatabase : RoomDatabase()
+
+/**
  * Verifies MIGRATION_1_2 through Room's real open path (round-7 L23).
  *
  * The previous version of this test created the v1 database with
@@ -85,7 +105,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To5_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
+    fun migrate1To7_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -104,6 +124,18 @@ class MessageMigrationTest {
                 "INSERT INTO `outbox` (`msgId`, `attempts`, `nextRetryAt`) " +
                     "VALUES ('m1', 1, 1700000000002)",
             )
+            // Incoming message (seq 1 from peer1) + its dedup inbox row:
+            // v5->v6 must backfill the received-seq tombstone and the
+            // inbox origin columns from these.
+            execSQL(
+                "INSERT INTO `messages` " +
+                    "(`id`, `peerId`, `peerName`, `isFromMe`, `senderSeq`, `body`, " +
+                    "`timestamp`, `state`, `createdAt`) VALUES " +
+                    "('m-in', 'peer1', 'Peer', 0, 1, 'incoming v1', 1700000000000, 2, 1700000000003)",
+            )
+            execSQL(
+                "INSERT INTO `inbox` (`msgId`, `seenAt`) VALUES ('m-in', 1700000000003)",
+            )
         }
         v1.close()
 
@@ -118,6 +150,8 @@ class MessageMigrationTest {
                 MessageDatabase.MIGRATION_2_3,
                 MessageDatabase.MIGRATION_3_4,
                 MessageDatabase.MIGRATION_4_5,
+                MessageDatabase.MIGRATION_5_6,
+                MessageDatabase.MIGRATION_6_7,
             )
             .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
             .build()
@@ -125,7 +159,7 @@ class MessageMigrationTest {
 
         // v1 message row survived with all columns intact.
         val conv = dao.observeConversation("peer1").first()
-        assertEquals(2, conv.size)
+        assertEquals(3, conv.size)
         val m1 = conv.single { it.id == "m1" }
         val emptyMessage = conv.single { it.id == "m-empty" }
         assertEquals("", emptyMessage.body.value)
@@ -185,11 +219,127 @@ class MessageMigrationTest {
             check(cursor.moveToFirst())
             assertEquals(8L, cursor.getLong(0))
         }
+        // v6: received-seq tombstone backfilled from the incoming row,
+        // inbox origin backfilled, watermark covers seq 1.
+        v2.openHelper.writableDatabase.query(
+            "SELECT senderSeq FROM received_seqs WHERE peerId = 'peer1'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals(1L, cursor.getLong(0))
+            assertTrue(!cursor.moveToNext())
+        }
+        v2.openHelper.writableDatabase.query(
+            "SELECT peerId, senderSeq FROM inbox WHERE msgId = 'm-in'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals("peer1", cursor.getString(0))
+            assertEquals(1L, cursor.getLong(1))
+        }
+        assertEquals(1L, dao.receivedWatermark("peer1"))
+        // v7: watermark-floor table exists and starts empty (no
+        // backfill — the first prune pass advances it from proven
+        // tombstones), so the watermark above came from tombstones.
+        v2.openHelper.writableDatabase.query(
+            "SELECT peerId, watermark FROM received_watermarks",
+        ).use { cursor ->
+            assertTrue(!cursor.moveToFirst())
+        }
+        org.junit.Assert.assertNull(dao.receivedWatermarkFloor("peer1"))
+        // Composite indices replaced the single-column ones.
+        v2.openHelper.writableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'",
+        ).use { cursor ->
+            val names = ArrayList<String>()
+            while (cursor.moveToNext()) names.add(cursor.getString(0))
+            assertTrue(names.contains("index_messages_peerId_createdAt_id"))
+            assertTrue(names.contains("index_messages_peerId_isFromMe_senderSeq"))
+            assertTrue(names.contains("index_messages_isFromMe_state_peerId"))
+            assertTrue(!names.contains("index_messages_peerId"))
+            assertTrue(!names.contains("index_messages_senderSeq"))
+        }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))
         assertEquals("Peer", dao.getPeer("peer1")?.displayName?.value)
 
         v2.close()
+        context.deleteDatabase(TEST_DB)
+    }
+
+    /**
+     * MIGRATION_6_7 through Room's real open path: a genuine v6 file
+     * (Room-generated) with received history migrates to v7 with data
+     * intact, an empty watermark-floor table, and a watermark still
+     * computed from tombstones — then the first prune pass advances
+     * the floor and pruning becomes safe.
+     */
+    @Test
+    fun migrate6To7_preservesReceivedHistoryAndEnablesPruning() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(TEST_DB)
+
+        val v6 = Room.databaseBuilder(context, V6MessageDatabase::class.java, TEST_DB)
+            .build()
+        v6.openHelper.writableDatabase.apply {
+            // Content already encrypted + marker at 2, as a real v6
+            // install would have it; body values are opaque here
+            // because this test never decrypts them (raw/meta reads).
+            execSQL("INSERT INTO `content_security` (`id`, `version`) VALUES (1, 2)")
+            for (seq in 1..5) {
+                execSQL(
+                    "INSERT INTO `messages` (`id`, `peerId`, `peerName`, `isFromMe`, " +
+                        "`senderSeq`, `body`, `timestamp`, `state`, `createdAt`) VALUES " +
+                        "('in-$seq', 'peer1', 'hsenc1:peer', 0, $seq, 'hsenc1:body$seq', " +
+                        "1700000000000, 2, ${1700000000000L + seq})",
+                )
+                execSQL(
+                    "INSERT INTO `inbox` (`msgId`, `seenAt`, `peerId`, `senderSeq`) " +
+                        "VALUES ('in-$seq', 1700000000000, 'peer1', $seq)",
+                )
+                execSQL(
+                    "INSERT INTO `received_seqs` (`peerId`, `senderSeq`) VALUES ('peer1', $seq)",
+                )
+            }
+        }
+        v6.close()
+
+        val v7 = Room.databaseBuilder(context, MessageDatabase::class.java, TEST_DB)
+            .addMigrations(
+                MessageDatabase.MIGRATION_1_2,
+                MessageDatabase.MIGRATION_2_3,
+                MessageDatabase.MIGRATION_3_4,
+                MessageDatabase.MIGRATION_4_5,
+                MessageDatabase.MIGRATION_5_6,
+                MessageDatabase.MIGRATION_6_7,
+            )
+            .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
+            .build()
+        val dao = v7.messageDao()
+
+        // History intact; floor table exists but empty; watermark from
+        // tombstones exactly as in v6.
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), dao.receivedSeqs("peer1"))
+        org.junit.Assert.assertNull(dao.receivedWatermarkFloor("peer1"))
+        assertEquals(5L, dao.receivedWatermark("peer1"))
+        assertTrue(dao.inboxContains("in-3"))
+
+        // First prune pass: floor advances to the proven watermark in
+        // the same transaction that deletes covered tombstones.
+        val result = dao.pruneReceivedHistory(
+            retainBehindWatermark = 1L,
+            minInboxAgeMs = Long.MAX_VALUE / 2,
+            keepNewestInboxRows = Int.MAX_VALUE,
+            batchLimit = 100,
+        )
+        assertEquals(4, result.tombstonesDeleted)
+        assertEquals(5L, dao.receivedWatermarkFloor("peer1"))
+        assertEquals(5L, dao.receivedWatermark("peer1"))
+        assertEquals(listOf(5L), dao.receivedSeqs("peer1"))
+
+        v7.close()
+        // The seeded ciphertext is opaque, so the open callback's key
+        // probe reports key loss; do not leak that state into other
+        // instrumented tests sharing this process.
+        com.hamseda.walkie.data.security.ContentKeyHealth.reset()
         context.deleteDatabase(TEST_DB)
     }
 }

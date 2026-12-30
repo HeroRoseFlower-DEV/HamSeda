@@ -126,7 +126,11 @@ class ProfilePhotoStore(private val appContext: Context) {
      */
     fun readOwnPhotoBytes(): ByteArray? = synchronized(FILE_LOCK) {
         try {
-            ownPhotoFile()?.readBytes()
+            // Bounded read: a corrupted/replaced own.jpg must not be
+            // loaded (and then hashed/sent) without a size check.
+            ownPhotoFile()
+                ?.takeIf { it.length() <= Protocol.PROFILE_PHOTO_MAX_BYTES }
+                ?.readBytes()
         } catch (e: Exception) {
             Log.w(TAG, "readOwnPhotoBytes failed", e)
             null
@@ -144,6 +148,12 @@ class ProfilePhotoStore(private val appContext: Context) {
             // delete racing this write must not interleave with it.
             synchronized(FILE_LOCK) {
                 try {
+                    // Defense in depth: callers cap reassembly, but the
+                    // store must never persist an oversize photo.
+                    if (bytes.size > Protocol.PROFILE_PHOTO_MAX_BYTES) {
+                        Log.w(TAG, "peer photo over size cap; discarding")
+                        return@withContext null
+                    }
                     val out = peerPhotoTarget(fingerprint) ?: return@withContext null
                     val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
                     val matches = MessageDigest.isEqual(actual, expectedHash)
@@ -185,7 +195,12 @@ class ProfilePhotoStore(private val appContext: Context) {
             synchronized(FILE_LOCK) {
                 try {
                     if (!file.isFile) return@withContext false
-                    val fileBytes = file.readBytes()
+                    // Bounded read: a corrupted/replaced photo file must
+                    // not be loaded whole just to hash-compare it. An
+                    // oversize file cannot match a valid photo hash, so
+                    // it is left in place (never blindly deleted).
+                    val fileBytes = readBytesCapped(file, Protocol.PROFILE_PHOTO_MAX_BYTES)
+                        ?: return@withContext false
                     val actual = try {
                         MessageDigest.getInstance("SHA-256").digest(fileBytes)
                     } finally {
@@ -203,6 +218,33 @@ class ProfilePhotoStore(private val appContext: Context) {
                 }
             }
         }
+
+    /**
+     * Deletes peer photos no peer row references anymore (hash changed
+     * before the replacement transfer linked, crash between save and
+     * DB link, …) and stale atomic-write temp files. The own photo is
+     * never collected — it is not DB-referenced. [referencedPaths]
+     * must come from a successful DAO query; see OrphanFileGc.
+     * Returns files deleted.
+     */
+    fun collectOrphans(
+        referencedPaths: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int = synchronized(FILE_LOCK) {
+        OrphanFileGc.collect(
+            directories = listOf(peersDir()),
+            referencedPaths = referencedPaths,
+            extensions = setOf("jpg"),
+            nowMs = nowMs,
+            minAgeMs = ORPHAN_MIN_AGE_MS,
+        ) + OrphanFileGc.collect(
+            directories = listOf(profileDir(), peersDir()),
+            referencedPaths = referencedPaths,
+            extensions = setOf("tmp"),
+            nowMs = nowMs,
+            minAgeMs = STAGING_MAX_AGE_MS,
+        )
+    }
 
     /** SHA-256 of raw bytes; used to advertise the own photo in PROFILE. */
     fun sha256(bytes: ByteArray): ByteArray =
@@ -265,6 +307,12 @@ class ProfilePhotoStore(private val appContext: Context) {
         private const val JPEG_QUALITY = 85
         private const val MIN_JPEG_QUALITY = 35
 
+        /** Grace period before an unreferenced peer photo is collected. */
+        private const val ORPHAN_MIN_AGE_MS = 24L * 60 * 60 * 1000
+
+        /** Atomic-write temp files older than this are abandoned. */
+        private const val STAGING_MAX_AGE_MS = 60L * 60 * 1000
+
         /**
          * Serializes photo file mutations across ALL store instances
          * (engine + view models each build their own): a delete must never
@@ -274,4 +322,25 @@ class ProfilePhotoStore(private val appContext: Context) {
          */
         private val FILE_LOCK = Any()
     }
+}
+
+/**
+ * Reads [file] fully only if it is at most [maxBytes] long; returns
+ * null without loading the whole file when it exceeds the cap. The
+ * length pre-check is backed by a bounded stream read so a file that
+ * grows between check and read still cannot exceed the cap in memory.
+ */
+internal fun readBytesCapped(file: File, maxBytes: Int): ByteArray? {
+    if (maxBytes < 0 || file.length() > maxBytes) return null
+    val out = ByteArrayOutputStream()
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toByteArray()
 }

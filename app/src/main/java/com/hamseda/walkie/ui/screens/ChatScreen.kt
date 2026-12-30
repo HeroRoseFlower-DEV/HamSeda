@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,8 +63,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +77,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,7 +98,10 @@ import com.hamseda.walkie.R
 import com.hamseda.walkie.data.msg.MessageState
 import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.ChatWallpaper
+import com.hamseda.walkie.ui.components.ContentKeyHealthGate
 import com.hamseda.walkie.ui.components.PeerAvatar
+import com.hamseda.walkie.ui.SingleFlightGate
+import com.hamseda.walkie.ui.shouldLoadOlderMessages
 import com.hamseda.walkie.ui.components.TelegramBubble
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.vm.ChatViewModel
@@ -143,10 +154,13 @@ fun ChatScreen(
     }
 
     val messages by vm.messages.collectAsStateWithLifecycle()
+    val canLoadOlderMessages by vm.canLoadOlderMessages.collectAsStateWithLifecycle()
     val peerTyping by vm.peerTyping.collectAsStateWithLifecycle()
     val online by vm.online.collectAsStateWithLifecycle()
     val attachmentSending by vm.attachmentSending.collectAsStateWithLifecycle()
     val attachmentSendFailed by vm.attachmentSendFailed.collectAsStateWithLifecycle()
+    val retryingMessageIds by vm.retryingMessageIds.collectAsStateWithLifecycle()
+    val retryFailure by vm.retryFailure.collectAsStateWithLifecycle()
     val sendUiState by vm.sendUiState.collectAsStateWithLifecycle()
     val peerProfile by vm.peerProfile.collectAsStateWithLifecycle()
     val peerName by vm.peerName.collectAsStateWithLifecycle()
@@ -157,9 +171,16 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    // One picker at a time: a double-tap on Attach before the system
+    // picker appears used to launch it twice (two stacked pickers, and
+    // the first result could send while the second was still open).
+    val attachmentPickerGate = remember { SingleFlightGate() }
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
+        onResult = { uri ->
+            attachmentPickerGate.release()
+            if (uri != null) vm.sendAttachment(uri)
+        },
     )
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -167,6 +188,54 @@ fun ChatScreen(
     // Popup visibility is transient; do not restore an open menu after recreation.
     var menuMessageId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // A retry that can never succeed (e.g. attachment file gone) must say
+    // so; the FAILED label alone would look like the tap did nothing.
+    // The handled tick survives recreation so re-entering the chat does
+    // not re-toast an old failure (the VM is activity-scoped/cached).
+    val retryFailedMessage = stringResource(R.string.msg_retry_failed)
+    var handledRetryFailureTick by rememberSaveable {
+        mutableStateOf(retryFailure?.tick ?: 0L)
+    }
+    LaunchedEffect(retryFailure) {
+        val failure = retryFailure ?: return@LaunchedEffect
+        if (failure.tick > handledRetryFailureTick) {
+            handledRetryFailureTick = failure.tick
+            android.widget.Toast.makeText(
+                context,
+                retryFailedMessage,
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    // Message-action labels, hoisted for the TalkBack custom actions on
+    // each bubble (the long-press menu is unreachable without touch).
+    val actionReplyLabel = stringResource(R.string.msg_action_reply)
+    val actionCopyLabel = stringResource(R.string.msg_action_copy)
+    val actionReactLabel = stringResource(R.string.msg_action_react)
+    val actionPinLabel = stringResource(R.string.msg_action_pin)
+    val actionUnpinLabel = stringResource(R.string.msg_action_unpin)
+    val actionStarLabel = stringResource(R.string.msg_action_star)
+    val actionUnstarLabel = stringResource(R.string.msg_action_unstar)
+    val actionDeleteLabel = stringResource(R.string.msg_action_delete_local)
+    val actionRetryLabel = stringResource(R.string.msg_action_retry)
+    val actionOpenAttachmentLabel = stringResource(R.string.msg_open_attachment)
+    val stateQueuedLabel = stringResource(R.string.msg_state_queued)
+    val stateFailedLabel = stringResource(R.string.msg_state_failed)
+    val corruptLabel = stringResource(R.string.msg_corrupt_label)
+
+    fun cycleReaction(msg: MessagingEngine.MessageView) {
+        val current = msg.reactions.firstOrNull { it.fromMe }?.emoji
+        val next = when (current) {
+            "👍" -> "❤️"
+            "❤️" -> "😂"
+            "😂" -> "🔥"
+            "🔥" -> null
+            else -> "👍"
+        }
+        vm.setReaction(msg.id, next)
+    }
 
     // Only index messages that are actually referenced by a reply, plus the
     // currently selected composer target. Visible reply rows used to scan the
@@ -200,7 +269,11 @@ fun ChatScreen(
     // the previous search's scroll offset (which could leave a short result
     // set looking blank near its end).
     LaunchedEffect(searchQuery) {
-        listState.scrollToItem(0)
+        // Guard the empty list (no matches / empty chat): scrollToItem(0)
+        // with zero items is not a defined no-op on every Compose version.
+        if (listState.layoutInfo.totalItemsCount > 0) {
+            listState.scrollToItem(0)
+        }
     }
 
     val displayName = peerProfile?.displayName?.takeIf { it.isNotEmpty() } ?: peerName
@@ -213,6 +286,31 @@ fun ChatScreen(
             vm.onMessagesVisible()
             if (listState.firstVisibleItemIndex == 0) {
                 listState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    // Page older history in when the user scrolls to the top of the
+    // loaded window (the last index of the reversed list). Older
+    // messages append past the oldest end, so existing indices — and
+    // the scroll position — do not move. The load-older button at the
+    // top of the list is the explicit fallback. Never auto-page while
+    // searching: a short filtered list always shows its last item.
+    val canLoadOlderState = rememberUpdatedState(canLoadOlderMessages)
+    val searchingState = rememberUpdatedState(searchQuery.isNotBlank())
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.lastOrNull()?.index to layout.totalItemsCount
+        }.collect { (lastVisibleIndex, totalItems) ->
+            if (shouldLoadOlderMessages(
+                    lastVisibleIndex = lastVisibleIndex,
+                    totalItems = totalItems,
+                    canLoadOlder = canLoadOlderState.value,
+                    searching = searchingState.value,
+                )
+            ) {
+                vm.loadOlderMessages()
             }
         }
     }
@@ -381,19 +479,53 @@ fun ChatScreen(
                                     if (msg.isFromMe &&
                                         (msg.state == MessageState.QUEUED || msg.state == MessageState.FAILED)
                                     ) {
-                                        Text(
-                                            text = stringResource(
-                                                if (msg.state == MessageState.QUEUED) R.string.msg_state_queued
-                                                else R.string.msg_state_failed,
-                                            ),
-                                            fontSize = 11.sp,
-                                            color = if (msg.state == MessageState.FAILED) MaterialTheme.colorScheme.error
-                                            else if (dark) TelegramColors.InTimeTextDark
-                                            else TelegramColors.InTimeTextLight,
-                                            textAlign = TextAlign.Right,
-                                            modifier = Modifier
-                                                .absolutePadding(right = 12.dp, bottom = 2.dp),
-                                        )
+                                        val retrying = msg.id in retryingMessageIds
+                                        if (msg.state == MessageState.FAILED && !retrying) {
+                                            // FAILED is actionable, not a dead
+                                            // label: tap re-queues the message
+                                            // (also in the long-press menu and
+                                            // TalkBack custom actions).
+                                            val retryLabel = stringResource(R.string.msg_action_retry)
+                                            Text(
+                                                text = stringResource(R.string.msg_state_failed) +
+                                                    " · " + retryLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.error,
+                                                textAlign = TextAlign.Right,
+                                                modifier = Modifier
+                                                    .absolutePadding(right = 4.dp, bottom = 2.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .semantics(mergeDescendants = true) {
+                                                        contentDescription = retryLabel
+                                                    }
+                                                    .clickable(role = Role.Button) {
+                                                        vm.retryFailed(msg.id)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            )
+                                        } else {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .absolutePadding(right = 12.dp, bottom = 2.dp),
+                                            ) {
+                                                if (retrying) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(11.dp),
+                                                        strokeWidth = 1.5.dp,
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                }
+                                                Text(
+                                                    text = stringResource(R.string.msg_state_queued),
+                                                    fontSize = 11.sp,
+                                                    color = if (dark) TelegramColors.InTimeTextDark
+                                                    else TelegramColors.InTimeTextLight,
+                                                    textAlign = TextAlign.Right,
+                                                )
+                                            }
+                                        }
                                     }
                                     if (msg.isPinned || msg.isStarred) {
                                         Text(
@@ -406,6 +538,20 @@ fun ChatScreen(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                                         )
                                     }
+                                    if (msg.isCorrupt) {
+                                        // Stored content that cannot be
+                                        // decrypted: warn distinctly instead
+                                        // of passing the placeholder off as
+                                        // a real message. The message stays
+                                        // deletable via the usual menu.
+                                        Text(
+                                            text = "⚠️ " + stringResource(R.string.msg_corrupt_label),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                        )
+                                    }
                                     msg.replyToMessageId?.let { replyId ->
                                         val quoted = replyMessagesById[replyId]
                                         Surface(
@@ -414,7 +560,17 @@ fun ChatScreen(
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                         ) {
                                             Text(
-                                                text = quoted?.body?.take(100) ?: stringResource(R.string.msg_reply_unavailable),
+                                                // Attachment-only messages have an
+                                                // empty body; quote the file name
+                                                // instead of a blank pill.
+                                                text = quoted?.let {
+                                                    if (it.body == MessagingEngine.CORRUPT_PLACEHOLDER) {
+                                                        stringResource(R.string.msg_corrupt_label)
+                                                    } else {
+                                                        it.body.ifBlank { it.attachmentName.orEmpty() }
+                                                    }
+                                                }?.take(100)
+                                                    ?: stringResource(R.string.msg_reply_unavailable),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
@@ -422,17 +578,110 @@ fun ChatScreen(
                                             )
                                         }
                                     }
+                                    val bubbleText = when {
+                                        msg.attachmentName != null -> stringResource(
+                                            R.string.msg_attachment_label,
+                                            msg.attachmentName,
+                                            formatAttachmentSize(msg.attachmentSizeBytes ?: 0L),
+                                        )
+                                        // Undecryptable body: localized
+                                        // explanation instead of the engine's
+                                        // bilingual placeholder. Also covers
+                                        // an attachment whose name is corrupt
+                                        // (blank body, no readable name) —
+                                        // never render an empty bubble.
+                                        msg.body == MessagingEngine.CORRUPT_PLACEHOLDER ||
+                                            (msg.body.isBlank() && msg.attachmentPath != null) ->
+                                            stringResource(R.string.msg_corrupt_body)
+                                        else -> msg.body
+                                    }
+                                    // One TalkBack node per message: merged
+                                    // content with a spoken summary, and the
+                                    // long-press menu mirrored as custom
+                                    // actions (long-press is not discoverable
+                                    // or operable via TalkBack alone).
+                                    val messageActions = buildList {
+                                        if (msg.isFromMe && msg.state == MessageState.FAILED) {
+                                            add(CustomAccessibilityAction(actionRetryLabel) {
+                                                vm.retryFailed(msg.id)
+                                                true
+                                            })
+                                        }
+                                        if (msg.attachmentPath != null) {
+                                            add(CustomAccessibilityAction(actionOpenAttachmentLabel) {
+                                                openChatAttachment(context, msg)
+                                                true
+                                            })
+                                        }
+                                        add(CustomAccessibilityAction(actionReplyLabel) {
+                                            replyToId = msg.id
+                                            true
+                                        })
+                                        add(CustomAccessibilityAction(actionCopyLabel) {
+                                            clipboard.setText(
+                                                AnnotatedString(
+                                                    if (msg.isCorrupt) bubbleText
+                                                    else msg.attachmentName ?: msg.body,
+                                                ),
+                                            )
+                                            true
+                                        })
+                                        add(CustomAccessibilityAction(actionReactLabel) {
+                                            cycleReaction(msg)
+                                            true
+                                        })
+                                        add(
+                                            CustomAccessibilityAction(
+                                                if (msg.isPinned) actionUnpinLabel else actionPinLabel,
+                                            ) {
+                                                vm.setPinned(msg.id, !msg.isPinned)
+                                                true
+                                            },
+                                        )
+                                        add(
+                                            CustomAccessibilityAction(
+                                                if (msg.isStarred) actionUnstarLabel else actionStarLabel,
+                                            ) {
+                                                vm.setStarred(msg.id, !msg.isStarred)
+                                                true
+                                            },
+                                        )
+                                        add(CustomAccessibilityAction(actionDeleteLabel) {
+                                            pendingDeleteMessageId = msg.id
+                                            true
+                                        })
+                                    }
+                                    val messageDescription = buildString {
+                                        if (msg.isCorrupt) {
+                                            append(corruptLabel)
+                                            append(", ")
+                                        }
+                                        append(bubbleText)
+                                        append(", ")
+                                        append(time)
+                                        when {
+                                            msg.isFromMe && msg.state == MessageState.QUEUED ->
+                                                append(", ").append(stateQueuedLabel)
+                                            msg.isFromMe && msg.state == MessageState.FAILED ->
+                                                append(", ").append(stateFailedLabel)
+                                        }
+                                    }
                                     Box {
                                         Column(
-                                            modifier = Modifier.combinedClickable(
-                                                onClick = {
-                                                    if (msg.attachmentPath != null) {
-                                                        openChatAttachment(context, msg)
-                                                    }
-                                                    if (menuMessageId != null) menuMessageId = null
-                                                },
-                                                onLongClick = { menuMessageId = msg.id },
-                                            ),
+                                            modifier = Modifier
+                                                .semantics(mergeDescendants = true) {
+                                                    contentDescription = messageDescription
+                                                    customActions = messageActions
+                                                }
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        if (msg.attachmentPath != null) {
+                                                            openChatAttachment(context, msg)
+                                                        }
+                                                        if (menuMessageId != null) menuMessageId = null
+                                                    },
+                                                    onLongClick = { menuMessageId = msg.id },
+                                                ),
                                         ) {
                                             if (msg.attachmentMimeType?.startsWith("image/") == true) {
                                                 AttachmentImagePreview(
@@ -440,13 +689,6 @@ fun ChatScreen(
                                                     modifier = Modifier.padding(bottom = 4.dp),
                                                 )
                                             }
-                                            val bubbleText = msg.attachmentName?.let { name ->
-                                                stringResource(
-                                                    R.string.msg_attachment_label,
-                                                    name,
-                                                    formatAttachmentSize(msg.attachmentSizeBytes ?: 0L),
-                                                )
-                                            } ?: msg.body
                                             TelegramBubble(
                                                 body = bubbleText,
                                                 isFromMe = msg.isFromMe,
@@ -481,6 +723,15 @@ fun ChatScreen(
                                             expanded = menuMessageId == msg.id,
                                             onDismissRequest = { menuMessageId = null },
                                         ) {
+                                            if (msg.isFromMe && msg.state == MessageState.FAILED) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.msg_action_retry)) },
+                                                    onClick = {
+                                                        vm.retryFailed(msg.id)
+                                                        menuMessageId = null
+                                                    },
+                                                )
+                                            }
                                             if (msg.attachmentPath != null) {
                                                 DropdownMenuItem(
                                                     text = { Text(stringResource(R.string.msg_open_attachment)) },
@@ -497,22 +748,19 @@ fun ChatScreen(
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.msg_action_copy)) },
                                                 onClick = {
-                                                    clipboard.setText(AnnotatedString(msg.attachmentName ?: msg.body))
+                                                    clipboard.setText(
+                                                        AnnotatedString(
+                                                            if (msg.isCorrupt) bubbleText
+                                                            else msg.attachmentName ?: msg.body,
+                                                        ),
+                                                    )
                                                     menuMessageId = null
                                                 },
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("👍  ❤️  😂  🔥") },
                                                 onClick = {
-                                                    val current = msg.reactions.firstOrNull { it.fromMe }?.emoji
-                                                    val next = when (current) {
-                                                        "👍" -> "❤️"
-                                                        "❤️" -> "😂"
-                                                        "😂" -> "🔥"
-                                                        "🔥" -> null
-                                                        else -> "👍"
-                                                    }
-                                                    vm.setReaction(msg.id, next)
+                                                    cycleReaction(msg)
                                                     menuMessageId = null
                                                 },
                                             )
@@ -540,6 +788,22 @@ fun ChatScreen(
                         }
                         }
                     }
+                    // Last item of the reversed list = visual top: the
+                    // explicit way to page older history in (scrolling
+                    // to the top does it automatically too). Hidden
+                    // while searching, where the list is filtered.
+                    if (canLoadOlderMessages && searchQuery.isBlank()) {
+                        item(key = "load-older", contentType = "load-older") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(onClick = { vm.loadOlderMessages() }) {
+                                    Text(stringResource(R.string.msg_load_older))
+                                }
+                            }
+                        }
+                    }
                 }
                 }
             }
@@ -551,7 +815,16 @@ fun ChatScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.msg_replying_to), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Text(replyMessage.body, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                        if (replyMessage.body == MessagingEngine.CORRUPT_PLACEHOLDER) {
+                            stringResource(R.string.msg_corrupt_label)
+                        } else {
+                            replyMessage.body.ifBlank { replyMessage.attachmentName.orEmpty() }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     }
                     IconButton(onClick = { replyToId = null }) {
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.msg_action_cancel))
@@ -582,7 +855,20 @@ fun ChatScreen(
                             text = stringResource(R.string.msg_attachment_send_failed),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
                         )
+                        // Dismissible: the failure used to stick above the
+                        // composer until the next attachment attempt.
+                        IconButton(
+                            onClick = { vm.clearAttachmentSendFailed() },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.msg_action_cancel),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -595,7 +881,12 @@ fun ChatScreen(
                     vm.onTyping(false)
                 },
                 onTyping = { vm.onTyping(it) },
-                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                onAttach = {
+                    if (attachmentPickerGate.tryAcquire()) {
+                        runCatching { attachmentPicker.launch(arrayOf("*/*")) }
+                            .onFailure { attachmentPickerGate.release() }
+                    }
+                },
                 attachmentBusy = attachmentSending,
                 dark = dark,
             )
@@ -631,6 +922,9 @@ fun ChatScreen(
             },
         )
     }
+    // Lost/wrong content key: offer the quarantine recovery here too —
+    // this is where the unreadable placeholders are staring at the user.
+    ContentKeyHealthGate()
 
 }
 

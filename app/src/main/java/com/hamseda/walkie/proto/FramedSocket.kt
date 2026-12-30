@@ -63,10 +63,17 @@ class FramedSocket(
             .order(ByteOrder.BIG_ENDIAN)
         envelope.putInt(frameBytes.size)
         envelope.put(frameBytes)
-        synchronized(writeLock) {
-            if (closed.get()) throw IOException("socket closed")
-            output.write(envelope.array())
-            output.flush()
+        try {
+            synchronized(writeLock) {
+                if (closed.get()) throw IOException("socket closed")
+                output.write(envelope.array())
+                output.flush()
+            }
+        } finally {
+            // Match writeFrames(): the envelope copy (which for handshake
+            // frames carries commitment-salt/signature material) does not
+            // linger in the heap after the write.
+            envelope.array().fill(0)
         }
     }
 
@@ -148,6 +155,7 @@ class FramedSocket(
     private fun readExactly(n: Int): ByteArray? {
         val buf = ByteArray(n)
         var off = 0
+        var consecutiveZeroReads = 0
         while (off < n) {
             val r = try {
                 input.read(buf, off, n - off)
@@ -158,6 +166,25 @@ class FramedSocket(
                 if (off == 0) return null // clean EOF at a frame boundary
                 throw EOFException("truncated frame: got $off of $n bytes before EOF")
             }
+            if (r == 0) {
+                // InputStream's contract says a read with len > 0 blocks
+                // until data, EOF, or an exception — but some Bluetooth
+                // stacks return 0 instead. Spinning on that would burn a
+                // core at 100% for as long as the peer stays silent, so
+                // back off briefly and give up after a bounded run: a
+                // stream that only ever returns 0 is broken, not idle.
+                if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
+                    throw IOException("stream returned 0 bytes repeatedly")
+                }
+                try {
+                    Thread.sleep(ZERO_READ_BACKOFF_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("interrupted while reading frame", e)
+                }
+                continue
+            }
+            consecutiveZeroReads = 0
             off += r
             lastReadAtNanos = System.nanoTime()
         }
@@ -174,6 +201,9 @@ class FramedSocket(
 
     companion object {
         private const val MAX_BATCH_FRAMES = 8
+        /** ~1 s of consecutive 0-byte reads before the stream is declared broken. */
+        private const val MAX_CONSECUTIVE_ZERO_READS = 1_000
+        private const val ZERO_READ_BACKOFF_MS = 1L
 
         /** Wraps a connected TCP [Socket] with the configured timeouts. */
         fun fromTcpSocket(socket: Socket, onClosed: (() -> Unit)? = null): FramedSocket {

@@ -34,7 +34,8 @@
 - **گفت‌وگوی متنی:** پیام بفرستید، پاسخ دهید، واکنش ایموجی ثبت کنید و تاریخچهٔ گفت‌وگو را جست‌وجو کنید.
 - **وضعیت پیام‌ها:** نشانگر تایپ و رسیدهای تحویل و خوانده‌شدن پیام‌ها.
 - **مدیریت پیام‌ها:** کپی، سنجاق‌کردن، ذخیره و حذف محلی پیام‌ها. سنجاق، ذخیره و حذف به همان گوشی محدود است و با دستگاه مقابل همگام نمی‌شود.
-- **ارسال تصویر و فایل:** انتقال مستقیم فایل از طریق انتخاب‌گر استاندارد اندروید، با سقف ۸ مگابایت برای هر فایل.
+- **پیوست‌های گفت‌وگو:** ارسال تصویر و فایل درون گفت‌وگوی متنی، با سقف ۸ مگابایت برای هر فایل.
+- **انتقال فایل LocalSend:** در اتصال Wi‑Fi Direct و پس از جفت‌سازی، می‌توانید تا ۳۲ فایل را در هر نوبت با پروتکل LocalSend نسخهٔ ۲٫۲ بفرستید. این مسیر سقف ۸ مگابایتی پیوست‌های گفت‌وگو را ندارد و اندازهٔ فایل عملاً به فضای ذخیره‌سازی و پایداری اتصال محدود است. انتقال از طریق HTTPS با احراز هویت متقابل TLS (mTLS) انجام می‌شود؛ گواهی هر گوشی در همان نشست جفت‌شده مبادله و سنجاق (pin) می‌شود. گیرنده پیش از شروع انتقال، فهرست فایل‌ها را می‌بیند و باید دریافت آن‌ها را تأیید کند (می‌تواند فقط بخشی از فایل‌ها را بپذیرد یا کل پیشنهاد را رد کند)؛ تا پیش از تأیید، هیچ داده‌ای از فایل ارسال نمی‌شود. فایل‌های دریافتی پس از بررسی SHA-256 در پوشهٔ Downloads یا پوشه‌ای که در تنظیمات انتخاب کرده‌اید ذخیره می‌شوند. انتقال LocalSend فقط روی Wi‑Fi Direct کار می‌کند و روی بلوتوث در دسترس نیست.
 - **دو روش اتصال:** Wi‑Fi Direct برای ارتباط مستقیم و Bluetooth Classic به‌عنوان روش جایگزین.
 - **صدای Opus:** فشرده‌سازی بهینهٔ صدا برای ارتباط صوتی.
 - **جفت‌سازی قابل‌بررسی:** در نخستین اتصال، کد شش‌رقمی هر دو گوشی را با هم مقایسه کنید تا هویت طرف مقابل را تأیید کنید.
@@ -61,7 +62,8 @@
 
 - پس از جفت‌سازی و تأیید کد، ترافیک نشست ارتباطی با رمزنگاری احرازشدهٔ AES-GCM محافظت می‌شود.
 - متن پیام‌ها و نام‌های متنی ذخیره‌شده با AES-256-GCM و کلید اختصاصی برنامه در Android Keystore رمزنگاری می‌شوند.
-- فایل‌های پیوست و تصاویر پروفایل در فضای خصوصی برنامه ذخیره می‌شوند، اما **محتوای این فایل‌ها در حالت ذخیره‌شده توسط هم‌صدا رمزنگاری نمی‌شود**. انتقال آن‌ها در مسیر ارتباطی رمزنگاری‌شده است.
+- فایل‌های پیوست گفت‌وگو و تصاویر پروفایل در فضای خصوصی برنامه ذخیره می‌شوند، اما **محتوای این فایل‌ها در حالت ذخیره‌شده توسط هم‌صدا رمزنگاری نمی‌شود**. انتقال آن‌ها در مسیر ارتباطی رمزنگاری‌شده است.
+- فایل‌های دریافتی از طریق LocalSend در پوشهٔ Downloads یا پوشهٔ انتخابی شما ذخیره می‌شوند و **در حالت ذخیره‌شده رمزنگاری نمی‌شوند**؛ مسیر انتقال آن‌ها HTTPS با mTLS و گواهی سنجاق‌شدهٔ گوشی جفت‌شده است.
 - این پروژه تاکنون ممیزی مستقل امنیتی دریافت نکرده است؛ تست‌های خودکار را نباید معادل گواهی یا ممیزی امنیتی مستقل دانست.
 
 ### دریافت برنامه
@@ -104,7 +106,8 @@ gradlew.bat :app:assembleDebug
 - **Text conversations:** Send messages, reply, react with emoji, and search chat history.
 - **Message status:** Typing indicators and delivery/read receipts.
 - **Message actions:** Copy, pin, save, and delete messages locally. Pin/save/delete state stays on the current phone and is not synchronized to the other device.
-- **Image and file transfer:** Send files directly through Android's document picker, with an 8 MiB limit per file.
+- **Chat attachments:** Send images and files inside the text conversation, with an 8 MiB limit per file.
+- **LocalSend file transfer:** Over a paired Wi‑Fi Direct session, send up to 32 files per offer using the LocalSend v2.2 protocol. This path has no 8 MiB cap — that limit applies only to chat attachments — so file size is bounded in practice by storage space and connection stability. Transfers run over HTTPS with mutual TLS (mTLS): each phone's certificate is exchanged and pinned within the paired session. The receiver sees the file list first and must confirm before anything is sent, and can accept only some of the files or reject the whole offer; no file data moves before that confirmation. Received files are verified against their SHA-256 hash and saved to Downloads, or to a folder you choose in settings. LocalSend transfer works over Wi‑Fi Direct only, not Bluetooth.
 - **Direct connections:** Wi‑Fi Direct or Bluetooth Classic.
 - **Opus audio:** Efficient voice encoding.
 - **Verifiable pairing:** Compare the six-digit code shown on both phones during the first pairing.
@@ -131,7 +134,8 @@ gradlew.bat :app:assembleDebug
 
 - After pairing and code verification, session traffic is protected by an authenticated AES-GCM connection.
 - Message text and stored text labels are encrypted at rest with AES-256-GCM using an app-specific Android Keystore key.
-- Attachments and profile photos are stored in the app's private storage, but **their file contents are not encrypted at rest by HamSeda**. Their transfer is encrypted in transit.
+- Chat attachments and profile photos are stored in the app's private storage, but **their file contents are not encrypted at rest by HamSeda**. Their transfer is encrypted in transit.
+- Files received via LocalSend are saved to Downloads or your chosen folder and are **not encrypted at rest**; in transit they are protected by HTTPS with mTLS using the paired phone's pinned certificate.
 - The project has not undergone an independent security audit. Automated tests should not be presented as independent security certification.
 
 ### Get HamSeda

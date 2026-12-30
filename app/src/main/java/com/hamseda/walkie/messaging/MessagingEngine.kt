@@ -6,6 +6,7 @@ import android.util.Log
 import com.hamseda.walkie.data.AttachmentStore
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.data.SettingsRepository
+import com.hamseda.walkie.data.security.DecryptCache
 import com.hamseda.walkie.data.msg.MessageDao
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.msg.MessageEntity
@@ -77,11 +78,72 @@ class MessagingEngine(
     private val photoStore = ProfilePhotoStore(appContext)
     private val attachmentStore = AttachmentStore(appContext)
 
+    /** Cached, failure-isolating decoder for raw ciphertext rows. */
+    private val decryptCache = DecryptCache.shared
+
+    init {
+        // One best-effort orphan sweep per engine creation: plaintext
+        // attachment/photo files whose DB reference never landed (or
+        // whose unlink was lost to a crash) must not accumulate
+        // forever. Each sweep runs only after its referenced-path
+        // query succeeds; a failed query skips that sweep entirely.
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                attachmentStore.collectOrphans(dao.attachmentPaths().toSet())
+            }.onFailure { Log.w(TAG, "attachment orphan GC skipped", it) }
+            runCatching {
+                photoStore.collectOrphans(dao.peerPhotoPaths().toSet())
+            }.onFailure { Log.w(TAG, "peer photo orphan GC skipped", it) }
+            // One bounded received-history prune pass per engine
+            // creation: advances watermark floors and deletes covered
+            // tombstone/inbox rows far behind them (see
+            // ReceivedHistoryPruning). Never touches the outbox or
+            // anything above a peer's watermark.
+            runCatching {
+                val result = dao.pruneReceivedHistory()
+                if (result.tombstonesDeleted > 0 || result.inboxRowsDeleted > 0) {
+                    Log.i(
+                        TAG,
+                        "pruned received history: ${result.tombstonesDeleted} tombstones, " +
+                            "${result.inboxRowsDeleted} inbox rows",
+                    )
+                }
+            }.onFailure { Log.w(TAG, "received-history prune skipped", it) }
+        }
+    }
+
     /** Independent LocalSend v2.2 file transfer over pinned HTTPS/Wi-Fi Direct. */
     val fileTransfers = LocalSendTransferEngine(appContext, settings, scope)
 
     @Volatile private var manager: SessionManager? = null
+
+    /**
+     * Guards only SHORT critical sections: outgoing insert, outbox claim,
+     * and post-send state update. It is never held across a network send,
+     * so queueing a new text never waits behind an attachment stream.
+     */
     private val sendMutex = Mutex()
+
+    /**
+     * Single-drainer gate (preserves senderSeq wire order: exactly one
+     * drain pass sends at a time). Callers that find a drain already
+     * running flag [drainRequested] and return immediately instead of
+     * queueing behind a multi-megabyte attachment send; the running
+     * drain loops once more and claims their newly queued rows.
+     */
+    private val drainGate = Any()
+    private var drainActive = false
+    private var drainRequested = false
+
+    /** MsgIds a drain pass is currently sending (registered under [sendMutex] at claim). */
+    private val inFlightSendIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * In-flight sends that must stop at the next chunk boundary: the user
+     * deleted the message, or the peer ACKed it mid-send (it already has
+     * a copy, so streaming the remainder is pure waste).
+     */
+    private val abortedSendIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Peer of the live session (identity fingerprint, else transport name). */
     private val currentPeerId = MutableStateFlow("")
@@ -106,6 +168,25 @@ class MessagingEngine(
      */
     private val helloLastSeenSeq = ConcurrentHashMap<String, Long>()
 
+    /**
+     * Reaction keys (messageId to updatedAt) already sent in the
+     * CURRENT session, live or via replay: the replay dedupes against
+     * this so one session never sends the same reaction twice. Cleared
+     * when the session goes down — frames queued into a dead session
+     * may never have reached the peer, so the next session replays
+     * afresh (within the per-session bound).
+     */
+    private val reactionSentThisSession: MutableSet<Pair<String, Long>> =
+        ConcurrentHashMap.newKeySet()
+
+    /**
+     * Per-peer rotating window offset for bounded reaction replay
+     * (see ReactionReplay): successive sessions cover successive
+     * slices of a large reaction history instead of resending the
+     * same newest slice forever. Process-lifetime only.
+     */
+    private val reactionReplayOffsets = ConcurrentHashMap<String, Int>()
+
     // ------------------------------------------------------------ observables
 
     data class ConversationView(
@@ -115,6 +196,8 @@ class MessagingEngine(
         val lastTimestamp: Long,
         val lastIsFromMe: Boolean,
         val unread: Int,
+        /** Latest row could not be decrypted; lastBody is a placeholder. */
+        val isCorrupt: Boolean = false,
     )
 
     data class MessageView(
@@ -131,6 +214,8 @@ class MessagingEngine(
         val attachmentName: String? = null,
         val attachmentMimeType: String? = null,
         val attachmentSizeBytes: Long? = null,
+        /** A secure field could not be decrypted; body/name is a placeholder. */
+        val isCorrupt: Boolean = false,
     )
 
     data class ReactionView(
@@ -141,18 +226,32 @@ class MessagingEngine(
     /** Conversations ordered by recency, with unread badges. */
     val conversations: StateFlow<List<ConversationView>> =
         combine(
-            dao.observeLatestPerPeer(),
+            dao.observeLatestPerPeerRaw(),
             dao.observeUnread(),
         ) { latest, unreadRows ->
             val unreadByPeer = unreadRows.associate { it.peerId to it.unread }
             latest.map { last ->
+                // Current profile name wins over the name denormalized
+                // onto the message at insert time; either may be
+                // corrupt, in which case fall through to the next.
+                val profileName = last.profileNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
+                    .orEmpty()
+                val messageName = decryptCache.decryptOrNull(last.peerNameCipher).orEmpty()
+                val attachmentName = last.attachmentNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
+                val body = decryptCache.decryptOrNull(last.bodyCipher)
                 ConversationView(
                     peerId = last.peerId,
-                    peerName = last.peerName.value.ifEmpty { shortId(last.peerId) },
-                    lastBody = last.attachmentName?.value?.let { "📎 $it" } ?: last.body.value,
+                    peerName = profileName.ifEmpty { messageName }
+                        .ifEmpty { shortId(last.peerId) },
+                    lastBody = attachmentName?.let { "📎 $it" }
+                        ?: body ?: CORRUPT_PLACEHOLDER,
                     lastTimestamp = last.timestamp,
                     lastIsFromMe = last.isFromMe,
                     unread = unreadByPeer[last.peerId] ?: 0,
+                    isCorrupt = body == null ||
+                        (last.attachmentNameCipher != null && attachmentName == null),
                 )
             }
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -172,25 +271,43 @@ class MessagingEngine(
     private val _online = MutableStateFlow(false)
     val online: StateFlow<Boolean> = _online.asStateFlow()
 
-    fun observeMessages(peerId: String): Flow<List<MessageView>> =
-        combine(dao.observeConversation(peerId), dao.observeReactions(peerId)) { list, reactionRows ->
+    /**
+     * Newest [limit] messages of the conversation, oldest first.
+     * The window bounds query + mapping cost for arbitrarily long
+     * histories; raise [limit] to page older history in (normal
+     * histories are far below the default and see everything).
+     * Corrupt rows render as placeholders instead of killing the Flow.
+     */
+    fun observeMessages(
+        peerId: String,
+        limit: Int = DEFAULT_MESSAGE_WINDOW,
+    ): Flow<List<MessageView>> =
+        combine(
+            dao.observeConversationWindowRaw(peerId, limit),
+            dao.observeReactionsWindow(peerId, limit),
+        ) { list, reactionRows ->
             val reactionsByMessage = reactionRows
                 .filter { it.emoji.isNotEmpty() }
                 .groupBy { it.messageId }
             list.map { message ->
+                val body = decryptCache.decryptOrNull(message.bodyCipher)
+                val attachmentName = message.attachmentNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
                 MessageView(
                     id = message.id,
                     isFromMe = message.isFromMe,
-                    body = message.body.value,
+                    body = body ?: CORRUPT_PLACEHOLDER,
                     timestamp = message.timestamp,
                     state = message.state,
                     replyToMessageId = message.replyToMessageId,
                     isPinned = message.isPinned,
                     isStarred = message.isStarred,
                     attachmentPath = message.attachmentPath,
-                    attachmentName = message.attachmentName?.value,
+                    attachmentName = attachmentName,
                     attachmentMimeType = message.attachmentMimeType,
                     attachmentSizeBytes = message.attachmentSizeBytes,
+                    isCorrupt = body == null ||
+                        (message.attachmentNameCipher != null && attachmentName == null),
                     reactions = reactionsByMessage[message.id].orEmpty().map {
                         ReactionView(it.emoji, it.reactorId == MessageReactionEntity.LOCAL_REACTOR_ID)
                     },
@@ -233,6 +350,7 @@ class MessagingEngine(
                 } else {
                     fileTransfers.onSessionEnded()
                     currentPeerId.value = ""
+                    reactionSentThisSession.clear()
                     _peerTyping.value = false
                     typingTimeoutJob?.cancel()
                     clearTextReassembly()
@@ -268,6 +386,7 @@ class MessagingEngine(
         _peerTyping.value = false
         typingTimeoutJob?.cancel()
         helloLastSeenSeq.clear()
+        reactionSentThisSession.clear()
         // Drop partial chunk reassemblies: they belong to the old session's
         // key material and must never complete under a new one.
         clearTextReassembly()
@@ -302,16 +421,50 @@ class MessagingEngine(
     }
 
     suspend fun deleteMessageLocally(peerId: String, msgId: String) {
-        val message = dao.getMessage(msgId) ?: return
+        val message = dao.getMessageMeta(msgId) ?: return
         if (message.peerId != peerId) return
-        if (dao.deleteMessageLocally(peerId, msgId) > 0) {
+        // Serialize with the drain claim (same mutex): either the claim
+        // registered this id in-flight first — then flag it aborted so
+        // the stream stops at the next chunk instead of delivering a
+        // message the user just deleted (unlinking the file alone does
+        // not stop an already-open stream) — or the delete wins and the
+        // claim query never sees the row (outbox cascades with it).
+        val deleted = sendMutex.withLock {
+            if (msgId in inFlightSendIds) abortedSendIds.add(msgId)
+            dao.deleteMessageLocally(peerId, msgId) > 0
+        }
+        if (deleted) {
             attachmentStore.deleteLocalFile(message.attachmentPath)
         }
     }
 
+    /**
+     * Manual retry for a message that exhausted its automatic attempts
+     * (state FAILED, outbox row gone). Resets it to QUEUED with a fresh
+     * attempt budget and re-triggers the drain; the senderSeq is kept,
+     * so a peer that actually received it resolves via HELLO/ACK dedup
+     * instead of storing a duplicate. Returns false when the message is
+     * not a failed outgoing message of [peerId], or its attachment file
+     * no longer exists (retrying could never succeed).
+     */
+    suspend fun retryFailedMessage(peerId: String, msgId: String): Boolean {
+        val requeued = sendMutex.withLock {
+            val message = dao.getMessageMeta(msgId) ?: return@withLock false
+            if (message.peerId != peerId || !message.isFromMe ||
+                message.state != MessageState.FAILED
+            ) return@withLock false
+            if (message.attachmentPath != null &&
+                attachmentStore.existingLocalFile(message.attachmentPath) == null
+            ) return@withLock false
+            dao.requeueFailed(msgId)
+        }
+        if (requeued) scope.launch { drainOutbox() }
+        return requeued
+    }
+
     /** Persist the newest local reaction, including empty clear tombstones. */
     suspend fun setReaction(peerId: String, msgId: String, emoji: String?) {
-        val message = dao.getMessage(msgId) ?: return
+        val message = dao.getMessageMeta(msgId) ?: return
         if (message.peerId != peerId) return
         val normalized = emoji.orEmpty()
         val previous = dao.getReaction(msgId, MessageReactionEntity.LOCAL_REACTOR_ID)
@@ -332,56 +485,109 @@ class MessagingEngine(
                 sendEncodedFrame(mgr, MessageType.REACTION) {
                     MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized)
                 }
+            }.onSuccess { queued ->
+                // Dedupe against this session's replay: a reaction
+                // already sent live is not replayed again.
+                if (queued) reactionSentThisSession.add(msgId to updatedAt)
             }.onFailure { Log.w(TAG, "reaction send failed", it) }
         }
     }
 
+    /**
+     * Replays local reactions so the peer converges to the newest
+     * state, bounded per session (see [ReactionReplay]): at most
+     * [ReactionReplay.MAX_PER_SESSION] frames, newest first, rotating
+     * across sessions, never repeating a reaction already sent in this
+     * session. The candidate read is bounded too — a long history must
+     * not flood every reconnect or materialize unboundedly.
+     */
     private suspend fun sendLocalReactions(peerId: String) {
         val mgr = manager ?: return
         if (!_online.value || currentPeerId.value != peerId) return
-        val rows = dao.reactionsByParticipant(peerId, MessageReactionEntity.LOCAL_REACTOR_ID)
-        for (row in rows) {
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            val payload = try {
-                MessagingCodec.encodeReaction(UUID.fromString(row.messageId), row.updatedAt, row.emoji)
-            } catch (e: Exception) {
-                Log.w(TAG, "stored reaction could not be encoded", e)
-                continue
+        val rows = dao.recentReactionsByParticipant(
+            peerId,
+            MessageReactionEntity.LOCAL_REACTOR_ID,
+            ReactionReplay.MAX_CANDIDATES,
+        )
+        val plan = ReactionReplay.plan(
+            candidates = rows.map {
+                ReactionReplay.Candidate(it.messageId, it.updatedAt, it.emoji)
+            },
+            alreadySent = reactionSentThisSession,
+            offset = reactionReplayOffsets[peerId] ?: 0,
+        )
+        var processed = 0
+        try {
+            for (candidate in plan.toSend) {
+                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
+                val payload = try {
+                    MessagingCodec.encodeReaction(
+                        UUID.fromString(candidate.messageId),
+                        candidate.updatedAt,
+                        candidate.emoji,
+                    )
+                } catch (e: Exception) {
+                    // Permanently unencodable (corrupt stored id): count
+                    // it processed so the rotation moves past it instead
+                    // of retrying it every session.
+                    Log.w(TAG, "stored reaction could not be encoded", e)
+                    reactionSentThisSession.add(candidate.sentKey)
+                    processed++
+                    continue
+                }
+                // Respect the same bounded outbound queue as live speech/control.
+                // If it is congested, wait for the sender to drain instead of
+                // silently abandoning the remainder of the reaction snapshot.
+                var waits = 0
+                while (mgr.outboundQueueFreeSlots() < 8 && waits < 50 &&
+                    manager === mgr && _online.value && currentPeerId.value == peerId
+                ) {
+                    delay(100)
+                    waits++
+                }
+                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) {
+                    payload.fill(0)
+                    return
+                }
+                try {
+                    if (mgr.outboundQueueFreeSlots() == 0 ||
+                        !mgr.sendMessagingFrame(MessageType.REACTION, payload)
+                    ) return
+                } finally {
+                    payload.fill(0)
+                }
+                reactionSentThisSession.add(candidate.sentKey)
+                processed++
             }
-            // Respect the same bounded outbound queue as live speech/control.
-            // If it is congested, wait for the sender to drain instead of
-            // silently abandoning the remainder of the reaction snapshot.
-            var waits = 0
-            while (mgr.outboundQueueFreeSlots() < 8 && waits < 50 &&
-                manager === mgr && _online.value && currentPeerId.value == peerId
-            ) {
-                delay(100)
-                waits++
-            }
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            try {
-                if (mgr.outboundQueueFreeSlots() == 0 ||
-                    !mgr.sendMessagingFrame(MessageType.REACTION, payload)
-                ) return
-            } finally {
-                payload.fill(0)
+        } finally {
+            // Resume after what was actually processed; an interrupted
+            // replay continues its window next session.
+            if (plan.candidateCount > 0) {
+                reactionReplayOffsets[peerId] = plan.nextOffset(processed)
             }
         }
     }
 
     private suspend fun onReactionFrame(reaction: MessagingCodec.DecodedReaction, peerId: String) {
         val messageId = reaction.msgId.toString()
-        val message = dao.getMessage(messageId) ?: return
+        val message = dao.getMessageMeta(messageId) ?: return
         if (message.peerId != peerId) return
+        // updatedAt is peer-controlled: clamp it so a far-future value
+        // (e.g. Long.MAX_VALUE) cannot permanently lock out every later
+        // legitimate reaction from this peer.
+        val effectiveUpdatedAt = minOf(
+            reaction.updatedAt,
+            System.currentTimeMillis() + REACTION_CLOCK_SKEW_MS,
+        )
         val previous = dao.getReaction(messageId, peerId)
-        if (previous != null && previous.updatedAt >= reaction.updatedAt) return
+        if (previous != null && previous.updatedAt >= effectiveUpdatedAt) return
         dao.upsertReaction(
             MessageReactionEntity(
                 peerId = peerId,
                 messageId = messageId,
                 reactorId = peerId,
                 emoji = reaction.emoji,
-                updatedAt = reaction.updatedAt,
+                updatedAt = effectiveUpdatedAt,
             ),
         )
     }
@@ -399,7 +605,7 @@ class MessagingEngine(
             "message exceeds ${Protocol.MSG_MAX_BYTES} bytes"
         }
         if (replyToMessageId != null) {
-            require(dao.getMessage(replyToMessageId)?.peerId == peerId) {
+            require(dao.getMessageMeta(replyToMessageId)?.peerId == peerId) {
                 "reply target does not belong to this conversation"
             }
         }
@@ -419,7 +625,10 @@ class MessagingEngine(
         sendMutex.withLock {
             dao.insertOutgoingWithNextSequence(entity, OutboxEntity(msgId = msgId.toString()))
         }
-        drainOutbox()
+        // Delivery is async: return once queued. Awaiting the drain here
+        // kept the composer disabled (VM isSending) for the whole backlog
+        // ahead of this message, e.g. an 8 MiB attachment stream.
+        scope.launch { drainOutbox() }
         return entity.id
     }
 
@@ -453,7 +662,7 @@ class MessagingEngine(
                 dao.insertOutgoingWithNextSequence(entity, OutboxEntity(msgId = id.toString()))
                 queued = true
             }
-            drainOutbox()
+            scope.launch { drainOutbox() }
             return id.toString()
         } finally {
             if (!queued) attachmentStore.deleteLocalFile(stored.file.absolutePath)
@@ -462,84 +671,184 @@ class MessagingEngine(
 
     /**
      * Drains due outbox entries for the CONNECTED peer only, while its
-     * session is up. Serialized. Strictly scoped: a row queued for peer A
-     * must never be sent on peer B's session (confidentiality) nor be
-     * dropped by B's HELLO cursor (silent data loss) — round-6 C1.
+     * session is up. Strictly scoped: a row queued for peer A must never
+     * be sent on peer B's session (confidentiality) nor be dropped by
+     * B's HELLO cursor (silent data loss) — round-6 C1.
+     *
+     * One drainer at a time (senderSeq wire order), but no caller ever
+     * waits behind a running drain: it flags [drainRequested] and
+     * returns, and the running drain loops to claim the new rows. Within
+     * a pass each item is claimed under [sendMutex], sent WITHOUT the
+     * mutex, and its state updated under the mutex again — so inserting
+     * a new message never blocks behind an attachment stream.
      */
     private suspend fun drainOutbox() {
-        val mgr = manager ?: return
-        if (!_online.value) return
-        val peerId = currentPeerId.value
-        if (peerId.isEmpty()) return
-        sendMutex.withLock {
-            // Re-validate after acquiring the mutex: the snapshot above
-            // was taken before any wait, and the session may have been
-            // replaced while this drain queued behind another one.
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            val now = System.currentTimeMillis()
-            val due = dao.dueOutbox(peerId, now, DRAIN_BATCH)
-            val lastSeen = helloLastSeenSeq[peerId] ?: 0L
-            for (item in due) {
-                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) break
-                if (item.peerId != peerId) continue
-                if (item.senderSeq <= lastSeen) {
-                    dao.ackDelivered(item.msgId)
-                    continue
+        synchronized(drainGate) {
+            if (drainActive) {
+                drainRequested = true
+                return
+            }
+            drainActive = true
+        }
+        try {
+            var moreMayBeDue = true
+            while (moreMayBeDue || synchronized(drainGate) { drainRequested }) {
+                synchronized(drainGate) { drainRequested = false }
+                moreMayBeDue = try {
+                    drainPass()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // A drain failure must not kill the retry sweep or
+                    // fail a send whose message is already safely queued;
+                    // the sweep retries while online.
+                    Log.w(TAG, "outbox drain pass failed", error)
+                    false
                 }
-                // Wait briefly for the 64-slot outbound queue to drain instead
-                // of treating queue saturation from a large backlog as a
-                // permanent transport failure (which would burn MAX_ATTEMPTS).
+            }
+        } finally {
+            val relaunch = synchronized(drainGate) {
+                drainActive = false
+                val requested = drainRequested
+                drainRequested = false
+                requested
+            }
+            // A request that landed while this drain was finishing (or
+            // being cancelled) still gets its pass.
+            if (relaunch) scope.launch { drainOutbox() }
+        }
+    }
+
+    /**
+     * One drain pass: up to [DRAIN_BATCH] items, claimed one at a time in
+     * senderSeq order. Returns true when the batch cap was hit and more
+     * rows may be due, so the caller loops immediately.
+     */
+    private suspend fun drainPass(): Boolean {
+        val mgr = manager ?: return false
+        if (!_online.value) return false
+        val peerId = currentPeerId.value
+        if (peerId.isEmpty()) return false
+        var processed = 0
+        while (processed < DRAIN_BATCH) {
+            // Claim under the mutex: re-validate the session snapshot,
+            // take the next due row, and register it in-flight so a
+            // concurrent delete/ACK can abort its send. Rows the peer's
+            // HELLO already covers are ack-dropped here, never sent.
+            var stopPass = false
+            val item = sendMutex.withLock {
+                val due = if (!isLiveSession(mgr, peerId)) null
+                else dao.dueOutboxRaw(peerId, System.currentTimeMillis(), 1).firstOrNull()
+                when {
+                    due == null || due.peerId != peerId -> {
+                        stopPass = true
+                        null
+                    }
+                    due.senderSeq <= (helloLastSeenSeq[peerId] ?: 0L) -> {
+                        dao.ackDelivered(due.msgId)
+                        null
+                    }
+                    else -> {
+                        // Decode through the cache with per-row failure
+                        // isolation: one corrupt queued row is
+                        // quarantined as FAILED (message row kept,
+                        // user-visible, deletable) instead of throwing
+                        // on every drain pass and head-of-line blocking
+                        // every later seq for this peer forever.
+                        val body = decryptCache.decryptOrNull(due.bodyCipher)
+                        val attachmentName = due.attachmentNameCipher
+                            ?.let { decryptCache.decryptOrNull(it) }
+                        if (body == null ||
+                            (due.attachmentNameCipher != null && attachmentName == null)
+                        ) {
+                            Log.w(TAG, "quarantining undecryptable outbox row ${due.msgId}")
+                            dao.failOutbox(due.msgId)
+                            null
+                        } else {
+                            inFlightSendIds.add(due.msgId)
+                            OutboxItem(
+                                msgId = due.msgId,
+                                peerId = due.peerId,
+                                senderSeq = due.senderSeq,
+                                body = SecureText(body),
+                                replyToMessageId = due.replyToMessageId,
+                                attachmentPath = due.attachmentPath,
+                                attachmentName = attachmentName?.let { SecureText(it) },
+                                attachmentMimeType = due.attachmentMimeType,
+                                attachmentSizeBytes = due.attachmentSizeBytes,
+                                attachmentSha256 = due.attachmentSha256,
+                                timestamp = due.timestamp,
+                                attempts = due.attempts,
+                                nextRetryAt = due.nextRetryAt,
+                            )
+                        }
+                    }
+                }
+            }
+            if (stopPass) return false
+            processed++
+            if (item == null) continue // ack-dropped via HELLO or quarantined; claim next
+            try {
+                // Wait briefly for the 64-slot outbound queue to drain
+                // instead of treating queue saturation from a large
+                // backlog as a transport failure (which would burn
+                // MAX_ATTEMPTS). Bounded, and outside the mutex.
                 var waited = 0
                 while (mgr.outboundQueueFreeSlots() < MIN_OUTBOX_QUEUE_HEADROOM &&
                     waited < 10 &&
-                    manager === mgr &&
-                    _online.value &&
-                    currentPeerId.value == peerId
+                    isLiveSession(mgr, peerId) &&
+                    item.msgId !in abortedSendIds
                 ) {
                     delay(100)
                     waited++
                 }
-                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) break
-                if (mgr.outboundQueueFreeSlots() < MIN_OUTBOX_QUEUE_HEADROOM) break
+                if (!isLiveSession(mgr, peerId)) return false
+                if (item.msgId in abortedSendIds) continue
+                if (mgr.outboundQueueFreeSlots() < MIN_OUTBOX_QUEUE_HEADROOM) return false
+                // The network send itself: no lock held.
                 val ok = sendItem(mgr, item, peerId)
-                if (ok) {
-                    // Guarded: a resend racing the ACK/read receipt must not
-                    // downgrade DELIVERED/READ back to SENT.
-                    dao.advanceToSent(item.msgId)
-                    // At-least-once, but with a bounded lifetime: attempts
-                    // counts EVERY send, including successful-but-unacked
-                    // resends (round-7 L8). A peer that never ACKs (e.g.
-                    // it crashed before persisting) would otherwise keep
-                    // this row resending every RESEND_DELAY_MS in every
-                    // future session, forever, never reaching FAILED.
-                    val attempts = item.attempts + 1
-                    if (attempts > MAX_ATTEMPTS) {
-                        dao.failOutbox(item.msgId)
-                    } else {
-                        // Keep it queued until the ACK arrives, but pace
-                        // resends instead of hammering every drain pass.
-                        dao.scheduleOutboxRetry(
-                            item.msgId,
-                            attempts,
-                            now + RESEND_DELAY_MS,
-                        )
+                // Retry timing runs from send COMPLETION, not drain
+                // start: a large attachment can stream longer than
+                // RESEND_DELAY_MS, and start-based timing made it due
+                // again the moment it finished — an immediate full
+                // re-transfer before the peer could ACK.
+                val completedAt = System.currentTimeMillis()
+                val aborted = item.msgId in abortedSendIds
+                if (!aborted) {
+                    sendMutex.withLock {
+                        if (ok) {
+                            // Guarded: a resend racing the ACK/read
+                            // receipt must not downgrade DELIVERED/READ.
+                            dao.advanceToSent(item.msgId)
+                        }
+                        // Attempts counts EVERY send, including
+                        // successful-but-unacked resends (round-7 L8):
+                        // a peer that never ACKs must not keep this row
+                        // resending forever, never reaching FAILED.
+                        val attempts = item.attempts + 1
+                        if (attempts > MAX_ATTEMPTS) {
+                            dao.failOutbox(item.msgId)
+                        } else {
+                            dao.scheduleOutboxRetry(
+                                item.msgId,
+                                attempts,
+                                OutboxBackoff.nextRetryAtMs(
+                                    completedAt, attempts, ok, RESEND_DELAY_MS,
+                                ),
+                            )
+                        }
                     }
-                } else {
-                    val attempts = item.attempts + 1
-                    if (attempts > MAX_ATTEMPTS) {
-                        dao.failOutbox(item.msgId)
-                    } else {
-                        dao.scheduleOutboxRetry(
-                            item.msgId,
-                            attempts,
-                            now + OutboxBackoff.delayMs(attempts),
-                        )
-                    }
-                    // Transport backpressure: stop this pass, retry later.
-                    break
                 }
+                // Transport backpressure/failure: stop this pass, retry
+                // later. An aborted send (deleted/ACKed mid-flight) is
+                // not a failure — move on to the next item.
+                if (!ok && !aborted) return false
+            } finally {
+                inFlightSendIds.remove(item.msgId)
+                abortedSendIds.remove(item.msgId)
             }
         }
+        return true
     }
 
     private suspend fun sendItem(
@@ -563,7 +872,8 @@ class MessagingEngine(
         }
         if (single != null) {
             return try {
-                isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.MSG, single)
+                item.msgId !in abortedSendIds && isLiveSession(mgr, peerId) &&
+                    mgr.sendMessagingFrame(MessageType.MSG, single)
             } finally {
                 single.fill(0)
             }
@@ -580,6 +890,7 @@ class MessagingEngine(
                 // (or was replaced by another peer's) mid-message, stop —
                 // the remaining chunks must not land on the new session.
                 if (!isLiveSession(mgr, peerId)) return false
+                if (item.msgId in abortedSendIds) return false
                 if (!mgr.sendMessagingFrame(MessageType.CHUNK, payload)) return false
             }
             return true
@@ -648,7 +959,7 @@ class MessagingEngine(
                 return false
             }
             val startAccepted = try {
-                isLiveSession(mgr, peerId) &&
+                item.msgId !in abortedSendIds && isLiveSession(mgr, peerId) &&
                     mgr.sendMessagingFrame(MessageType.ATTACHMENT_START, start)
             } finally {
                 start.fill(0)
@@ -663,10 +974,27 @@ class MessagingEngine(
                         var remaining = expectedSize
                         while (remaining > 0L) {
                             if (!isLiveSession(mgr, peerId)) return@withContext false
+                            if (item.msgId in abortedSendIds) return@withContext false
+                            // Bounded stall wait: if the outbound queue
+                            // never recovers headroom, abort and let
+                            // backoff retry instead of hanging this
+                            // drain (and, previously, every new message
+                            // behind the send mutex) forever. The budget
+                            // is per continuous wait, not per transfer,
+                            // so a slow-but-progressing link is unaffected.
+                            var stallWaitedMs = 0L
                             while (mgr.outboundQueueFreeSlots() < ATTACHMENT_QUEUE_HEADROOM &&
-                                isLiveSession(mgr, peerId)
-                            ) delay(40)
+                                isLiveSession(mgr, peerId) &&
+                                item.msgId !in abortedSendIds
+                            ) {
+                                if (stallWaitedMs >= ATTACHMENT_QUEUE_STALL_TIMEOUT_MS) {
+                                    return@withContext false
+                                }
+                                delay(40)
+                                stallWaitedMs += 40
+                            }
                             if (!isLiveSession(mgr, peerId)) return@withContext false
+                            if (item.msgId in abortedSendIds) return@withContext false
                             val wanted = minOf(buffer.size.toLong(), remaining).toInt()
                             var offset = 0
                             while (offset < wanted) {
@@ -697,7 +1025,7 @@ class MessagingEngine(
                     }
                 }
             }
-            if (!sent || !isLiveSession(mgr, peerId)) return false
+            if (!sent || item.msgId in abortedSendIds || !isLiveSession(mgr, peerId)) return false
             val end = MessagingCodec.encodeAttachmentEnd(id, total, expectedSize)
             return try {
                 isLiveSession(mgr, peerId) && mgr.sendMessagingFrame(MessageType.ATTACHMENT_END, end)
@@ -829,7 +1157,8 @@ class MessagingEngine(
                 MessageType.ATTACHMENT_START -> onAttachmentStart(MessagingCodec.decodeAttachmentStart(plaintext), peerId)
                 MessageType.ATTACHMENT_CHUNK -> onAttachmentChunk(MessagingCodec.decodeAttachmentChunk(plaintext), peerId)
                 MessageType.ATTACHMENT_END -> onAttachmentEnd(MessagingCodec.decodeAttachmentEnd(plaintext), peerId)
-                MessageType.FILE_TRANSFER_ENDPOINT -> fileTransfers.onPeerEndpointFrame(plaintext)
+                MessageType.FILE_TRANSFER_ENDPOINT ->
+                    fileTransfers.onPeerEndpointFrame(plaintext, manager, peerId)
                 else -> Unit
             }
         } catch (e: MsgCodecException) {
@@ -846,7 +1175,7 @@ class MessagingEngine(
     }
 
     private suspend fun onTextFrame(decoded: MessagingCodec.DecodedText, peerId: String) {
-        val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+        val storedName = storedPeerName(peerId)
         val entity = MessageEntity(
             id = decoded.msgId.toString(),
             peerId = peerId,
@@ -1008,8 +1337,12 @@ class MessagingEngine(
         // only move messages that belong to that peer's conversation.
         // (The DAO already guards direction/state; this stops a peer
         // from acking ids of a conversation it is not part of.)
-        val msg = dao.getMessage(id) ?: return
+        val msg = dao.getMessageMeta(id) ?: return
         if (msg.peerId != peerId) return
+        // The peer already has this message: if a (re)send is streaming
+        // right now — e.g. it ACKed a duplicate attachment at START —
+        // stop it instead of re-transferring the remainder.
+        if (id in inFlightSendIds) abortedSendIds.add(id)
         // Advance forward only: never downgrade a READ back to DELIVERED.
         dao.ackDelivered(id)
     }
@@ -1018,7 +1351,7 @@ class MessagingEngine(
         val id = msgId.toString()
         // Same scoping as onAck: read receipts apply only to the sender's
         // own conversation with the peer that sent the receipt.
-        val msg = dao.getMessage(id) ?: return
+        val msg = dao.getMessageMeta(id) ?: return
         if (msg.peerId != peerId) return
         // Guarded: a remote peer may only advance our own outgoing messages
         // forward to READ — never incoming, FAILED, or unknown ids.
@@ -1163,7 +1496,7 @@ class MessagingEngine(
             // Advertise a contiguous WATERMARK, not the max seq: a gap
             // below the max (a receive lost in a crash/race window) must
             // not make the sender drop a message we never actually got.
-            val lastSeen = contiguousWatermark(dao.receivedSeqs(peerId))
+            val lastSeen = dao.receivedWatermark(peerId)
             // DAO access suspends. Never send peer A's cursor over a session
             // that has since been reused for peer B.
             if (!isLiveSession(mgr, peerId)) return@launch
@@ -1277,28 +1610,36 @@ class MessagingEngine(
     private suspend fun onProfileFrame(profile: MessagingCodec.DecodedProfile, peerId: String) {
         try {
             val now = System.currentTimeMillis()
-            val existing = dao.getPeer(peerId)
+            val existing = dao.getPeerRaw(peerId)
             val hashChanged = existing == null ||
                 !existing.photoHash.contentEquals(profile.photoHash)
             val hasPhoto = profile.hasPhoto
-            dao.upsertPeer(
-                PeerEntity(
-                    fingerprint = peerId,
-                    displayName = SecureText(profile.name),
-                    photoHash = profile.photoHash,
-                    photoPath = if (hashChanged) null else existing?.photoPath,
-                    lastSeen = now,
-                ),
-            )
+            val photoPath = if (hashChanged) null else existing?.photoPath
+            if (profile.name.isNotEmpty() || existing == null) {
+                dao.upsertPeer(
+                    PeerEntity(
+                        fingerprint = peerId,
+                        displayName = SecureText(profile.name),
+                        photoHash = profile.photoHash,
+                        photoPath = photoPath,
+                        lastSeen = now,
+                    ),
+                )
+            } else {
+                // Empty name (e.g. peer-side decrypt failure sending "")
+                // must not wipe the stored display name. Update photo
+                // state only, preserving the name ciphertext verbatim —
+                // this also works when the stored name is corrupt.
+                dao.updatePeerPhotoState(peerId, profile.photoHash, photoPath, now)
+            }
             if (hashChanged && !hasPhoto) {
                 // Commit the new hash/path state before deleting the stale file.
                 photoStore.removePeerPhoto(peerId)
             }
-            // Keep the denormalized names on past messages in sync when the peer
-            // actually configured a profile name; avoid wiping transport names with "".
-            if (profile.name.isNotEmpty()) {
-                dao.updatePeerName(peerId, SecureText(profile.name))
-            }
+            // No updatePeerName rewrite of the peer's whole history:
+            // the conversation list joins the current profile name
+            // (observeLatestPerPeerRaw), and new messages capture the
+            // stored name at insert time.
             refreshPeerProfile()
         } finally {
             // The profile digest is copied into SQLite by upsertPeer. Do not
@@ -1333,7 +1674,7 @@ class MessagingEngine(
      * PROFILE frame before saving to app-private storage.
      */
     private suspend fun onPhotoChunk(chunk: MessagingCodec.DecodedPhotoChunk, peerId: String) {
-        val peer = dao.getPeer(peerId)
+        val peer = dao.getPeerRaw(peerId)
         if (peer == null) {
             chunk.bytes.fill(0)
             return
@@ -1431,14 +1772,29 @@ class MessagingEngine(
         var retainedByTransfer = false
         try {
             val id = metadata.msgId.toString()
-            val existing = dao.getMessage(id)
+            val existing = dao.getMessageMeta(id)
+            if (existing == null && dao.inboxContains(id)) {
+                // Fully received before, then deleted locally. Record
+                // the tombstone (heals pre-v6 watermark gaps; a no-op
+                // when already recorded) so future HELLOs cover this
+                // seq, and ACK at START (the sender's drain aborts the
+                // stream on ACK) instead of re-transferring the whole
+                // file only for dedup to discard it at END. Chunks
+                // already in flight have no transfer state here and
+                // are dropped.
+                dao.healReceivedTombstone(id, peerId, metadata.senderSeq)
+                if (!ackChannel.trySend(peerId to id).isSuccess) {
+                    Log.w(TAG, "deleted-attachment duplicate ACK queue full")
+                }
+                return
+            }
             if (existing != null) {
                 val expectedHash = stateHashHex(metadata.sha256)
                 val sameAttachment = existing.peerId == peerId &&
                     existing.attachmentPath != null &&
                     existing.attachmentSizeBytes == metadata.fileSize &&
                     existing.attachmentSha256 == expectedHash &&
-                    existing.attachmentName?.value == metadata.displayName &&
+                    existing.attachmentNameCipher?.let { decryptCache.decryptOrNull(it) } == metadata.displayName &&
                     existing.attachmentMimeType == metadata.mimeType
                 if (sameAttachment && !ackChannel.trySend(peerId to id).isSuccess) {
                     Log.w(TAG, "attachment duplicate ACK queue full")
@@ -1553,7 +1909,7 @@ class MessagingEngine(
             } ?: return
             var messageStored = false
             try {
-                val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+                val storedName = storedPeerName(peerId)
                 val incoming = MessageEntity(
                     id = end.fileId.toString(),
                     peerId = peerId,
@@ -1640,7 +1996,7 @@ class MessagingEngine(
      */
     fun observePeerProfile(fingerprint: String): Flow<PeerProfile?> =
         combine(
-            dao.observePeer(fingerprint),
+            dao.observePeerRaw(fingerprint),
             _online,
             currentPeerId,
             peerProfileTick,
@@ -1648,7 +2004,9 @@ class MessagingEngine(
             entity?.let {
                 PeerProfile(
                     fingerprint = it.fingerprint,
-                    displayName = it.displayName.value,
+                    // Corrupt stored name degrades to empty (UI falls
+                    // back to the conversation name / short id).
+                    displayName = decryptCache.decryptOrNull(it.displayNameCipher).orEmpty(),
                     photoPath = it.photoPath,
                     online = online && liveId == it.fingerprint,
                     lastSeen = it.lastSeen,
@@ -1675,6 +2033,12 @@ class MessagingEngine(
         currentPeerId.value = resolvePeerId(mgr)
     }
 
+    /** Stored profile name for [peerId], or "" if none/corrupt. Never throws. */
+    private suspend fun storedPeerName(peerId: String): String =
+        dao.getPeerRaw(peerId)
+            ?.let { decryptCache.decryptOrNull(it.displayNameCipher) }
+            .orEmpty()
+
     private fun peerDisplayName(peerId: String): String {
         val mgr = manager
         val live = mgr?.peerName?.value
@@ -1684,6 +2048,12 @@ class MessagingEngine(
 
     companion object {
         private const val TAG = "MessagingEngine"
+
+        /** Default conversation window; see observeMessages. */
+        const val DEFAULT_MESSAGE_WINDOW = 1_000
+
+        /** Shown in place of a message whose stored content cannot be decrypted. */
+        const val CORRUPT_PLACEHOLDER = "⚠️ پیام قابل خواندن نیست / Message unavailable"
         private const val DRAIN_BATCH = 20
         private const val MAX_ATTEMPTS = 12
         /** Reserve headroom for up to 16 chunks plus live control/ACK frames. */
@@ -1694,6 +2064,9 @@ class MessagingEngine(
         private const val ACK_BATCH_MS = 200L
         private const val TYPING_MIN_INTERVAL_MS = 3_000L
         private const val TYPING_TTL_MS = 8_000L
+        // Generous allowance for a peer clock set ahead of ours; anything
+        // beyond this is treated as "now" for reaction ordering.
+        private const val REACTION_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
         /** High-water caps for the inbound queues (round-7 L5). */
         private const val FRAME_CHANNEL_CAPACITY = 1024
         private const val ACK_CHANNEL_CAPACITY = 1024
@@ -1702,6 +2075,8 @@ class MessagingEngine(
         private const val MAX_PHOTO_REASSEMBLY_ENTRIES = 16
         private const val MAX_INCOMING_ATTACHMENTS = 2
         private const val ATTACHMENT_QUEUE_HEADROOM = 8
+        /** Max continuous wait for outbound-queue headroom mid-attachment. */
+        private const val ATTACHMENT_QUEUE_STALL_TIMEOUT_MS = 30_000L
 
         /** Short, stable display fallback for identity-based peer ids. */
         fun shortId(peerId: String): String =
@@ -1757,4 +2132,19 @@ class MessagingEngine(
 object OutboxBackoff {
     fun delayMs(attempts: Int, random: Random = Random.Default): Long =
         MessagingEngine.baseBackoffMs(attempts) + random.nextLong(0, 1000)
+
+    /**
+     * When a just-finished send becomes eligible again, measured from
+     * [completedAtMs] (send completion/failure), never from drain start:
+     * a send that itself outlasted the delay must not be instantly due
+     * for a full resend. Successful-but-unacked sends pace at
+     * [resendDelayMs]; failures back off exponentially. Pure — unit tested.
+     */
+    fun nextRetryAtMs(
+        completedAtMs: Long,
+        attempts: Int,
+        sent: Boolean,
+        resendDelayMs: Long,
+        random: Random = Random.Default,
+    ): Long = completedAtMs + if (sent) resendDelayMs else delayMs(attempts, random)
 }

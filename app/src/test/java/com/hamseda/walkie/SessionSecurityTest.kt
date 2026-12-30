@@ -429,6 +429,90 @@ class SessionSecurityTest {
     }
 
     @Test
+    fun `forged confirms racing ahead of key exchange do not block the handshake`() {
+        // Pass-4 stash race: a forged KEY_CONFIRM arriving before B
+        // derives keys used to occupy the single-slot stash, the
+        // legitimate confirm was dropped as a duplicate, and the
+        // forged frame then killed the handshake at derivation. A
+        // forged SAS_CONFIRM in the same window was outright fatal.
+        // Both must now be counted and discarded while the real
+        // handshake completes.
+        var rigRef: Rig? = null
+        var injected = false
+        val rig = newRig(interceptA = { bytes ->
+            val frame = try {
+                Frame.decode(bytes)
+            } catch (_: Exception) {
+                null
+            }
+            if (!injected && frame?.type == MessageType.KEY_EXCHANGE) {
+                injected = true
+                val tb = rigRef!!.tb
+                // Correct sealed size (61 bytes) so it earns a stash
+                // slot; garbage content so AEAD must reject it.
+                val forgedKeyConfirm = Frame(
+                    type = MessageType.KEY_CONFIRM,
+                    sessionId = ByteArray(8) { 0x11 },
+                    seq = 500_000L,
+                    timestamp = System.currentTimeMillis(),
+                    codecId = 0xFF.toByte(),
+                    payload = ByteArray(61) { 0x5A },
+                ).encode()
+                val forgedSasConfirm = Frame(
+                    type = MessageType.SAS_CONFIRM,
+                    sessionId = ByteArray(8) { 0x11 },
+                    seq = 500_001L,
+                    timestamp = System.currentTimeMillis(),
+                    codecId = 0xFF.toByte(),
+                    payload = ByteArray(28) { 0x5A },
+                ).encode()
+                // Queued into B's inbound flow ahead of the
+                // KEY_EXCHANGE that triggered this intercept.
+                assertTrue(tb.inject(forgedKeyConfirm))
+                assertTrue(tb.inject(forgedSasConfirm))
+            }
+            bytes
+        })
+        rigRef = rig
+        rig.start()
+        rig.await("both endpoints waiting for SAS despite forged confirms") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        }
+        assertTrue("forged frames were injected", injected)
+        assertTrue(
+            "forged confirms counted as auth failures",
+            rig.b.authFailures.value >= 2,
+        )
+
+        // A forged KEY_CONFIRM after derivation (SAS phase) must
+        // also be non-fatal: unauthenticated frames never end the
+        // session, only authenticated transcript mismatches do.
+        val failuresBefore = rig.b.authFailures.value
+        val forgedLate = Frame(
+            type = MessageType.KEY_CONFIRM,
+            sessionId = ByteArray(8) { 0x22 },
+            seq = 500_002L,
+            timestamp = System.currentTimeMillis(),
+            codecId = 0xFF.toByte(),
+            payload = ByteArray(61) { 0x33 },
+        ).encode()
+        assertTrue(rig.tb.inject(forgedLate))
+        rig.await("late forged KEY_CONFIRM counted") {
+            rig.b.authFailures.value > failuresBefore
+        }
+        assertEquals(SessionManager.Phase.AWAITING_SAS_CONFIRM, rig.b.phase.value)
+
+        rig.a.confirmSas(true)
+        rig.b.confirmSas(true)
+        rig.await("session established after forged confirms") {
+            rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+        }
+        rig.close()
+    }
+
+    @Test
     fun `first inbound frame starts handshake if connected state observer is late`() = runTest {
         val (transport, _) = LoopbackTransport.pair()
         val sm = SessionManager(this, FakeAudioPipeline())
@@ -452,9 +536,15 @@ class SessionSecurityTest {
         val onRawFrame = SessionManager::class.java.getDeclaredMethod(
             "onRawFrame",
             ByteArray::class.java,
+            Long::class.javaPrimitiveType,
         )
         onRawFrame.isAccessible = true
-        onRawFrame.invoke(sm, hello)
+        // onRawFrame drops frames from a stale session generation; pass
+        // the manager's current generation like its real collector does.
+        val generationField = SessionManager::class.java
+            .getDeclaredField("sessionGeneration")
+        generationField.isAccessible = true
+        onRawFrame.invoke(sm, hello, generationField.getLong(sm))
 
         assertEquals(
             "the HELLO must not be dropped while CONNECTED is awaiting collection",
@@ -884,6 +974,93 @@ class SessionSecurityTest {
         // And the session still works afterwards.
         rig.a.setPttPressed(false)
         rig.await("capture stopped") { !rig.audioA.isCapturing }
+        rig.close()
+    }
+
+    @Test
+    fun `pass3 replayed handshake SAS_CONFIRM is rejected inside the session`() {
+        var capturedSasConfirm: ByteArray? = null
+        val rig = newRig(interceptA = { bytes ->
+            try {
+                if (Frame.decode(bytes).type == MessageType.SAS_CONFIRM) {
+                    capturedSasConfirm = bytes.copyOf()
+                }
+            } catch (_: Exception) {}
+            bytes
+        })
+        rig.start()
+        rig.await("sas phase") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        }
+        rig.a.confirmSas(true)
+        rig.b.confirmSas(true)
+        rig.await("in session") {
+            rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+        }
+        rig.await("SAS_CONFIRM captured") { capturedSasConfirm != null }
+
+        // The replay window spans handshake + session and is not reset on
+        // session entry, so re-delivering the exact captured handshake
+        // frame must be counted as a replay, not processed again.
+        val failuresBefore = rig.b.authFailures.value
+        assertTrue(rig.tb.inject(capturedSasConfirm!!))
+        rig.await("handshake replay rejected") {
+            rig.b.authFailures.value > failuresBefore
+        }
+        assertEquals(SessionManager.Phase.IN_SESSION, rig.b.phase.value)
+        rig.close()
+    }
+
+    @Test
+    fun `pass3 auth failure flood tears the session down at the cap`() {
+        var capturedSid: ByteArray? = null
+        val rig = newRig(interceptA = { bytes ->
+            try {
+                val f = Frame.decode(bytes)
+                if (f.sessionId.any { it != 0.toByte() }) capturedSid = f.sessionId
+            } catch (_: Exception) {}
+            bytes
+        })
+        rig.start()
+        rig.await("sas phase") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        }
+        rig.a.confirmSas(true)
+        rig.b.confirmSas(true)
+        rig.await("in session") {
+            rig.b.phase.value == SessionManager.Phase.IN_SESSION
+        }
+        rig.await("session id captured") { capturedSid != null }
+        val sid = capturedSid!!
+
+        // Flood B with bad-tag frames carrying the real session id. Past
+        // AuthFailureLimiter.MAX_FAILURES inside the window the attempt
+        // must be torn down instead of burning CPU indefinitely.
+        val bad = Frame(
+            type = MessageType.AUDIO,
+            sessionId = sid,
+            seq = 999_999L,
+            timestamp = System.currentTimeMillis(),
+            codecId = 0,
+            payload = ByteArray(64) { it.toByte() },
+        ).encode()
+        // tryEmit with retry: injectBlocking could suspend forever once
+        // teardown cancels B's collector with a full SharedFlow buffer.
+        var injected = 0
+        val floodDeadline = System.currentTimeMillis() + 15_000
+        while (injected < 600 &&
+            rig.b.phase.value == SessionManager.Phase.IN_SESSION &&
+            System.currentTimeMillis() < floodDeadline
+        ) {
+            if (rig.tb.inject(bad)) injected++ else Thread.sleep(5)
+        }
+        rig.await("session torn down by auth cap") {
+            rig.b.phase.value == SessionManager.Phase.IDLE ||
+                rig.b.phase.value == SessionManager.Phase.ENDED
+        }
         rig.close()
     }
 }

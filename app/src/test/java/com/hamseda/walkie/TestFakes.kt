@@ -46,12 +46,21 @@ class LoopbackTransport(
     private val _incoming = MutableSharedFlow<ByteArray>(extraBufferCapacity = bufferCapacity)
     override val incomingFrames: SharedFlow<ByteArray> = _incoming.asSharedFlow()
 
+    /** Scriptable counters for re-listen tests. */
+    val listenCount = AtomicInteger(0)
+    val resetForRelistenCount = AtomicInteger(0)
+    val noteUnauthenticatedCount = AtomicInteger(0)
+
     /** Test hook: emulate a socket reader delivering HELLO before CONNECTED is observed. */
     @Volatile var deferConnectedStateUntilFirstInbound = false
     @Volatile private var awaitingDelayedConnected = false
 
     fun setState(s: TransportState) {
         _state.value = s
+    }
+
+    fun setError(e: TransportError?) {
+        _error.value = e
     }
 
     override fun clearError() {
@@ -76,7 +85,18 @@ class LoopbackTransport(
         setState(TransportState.CONNECTED)
     }
 
-    override suspend fun listen() {}
+    override suspend fun listen() {
+        listenCount.incrementAndGet()
+    }
+
+    override suspend fun resetForRelisten() {
+        resetForRelistenCount.incrementAndGet()
+        disconnect()
+    }
+
+    override fun noteUnauthenticatedPeerFailure() {
+        noteUnauthenticatedCount.incrementAndGet()
+    }
 
     override suspend fun sendFrame(frameBytes: ByteArray) {
         val out = intercept?.invoke(frameBytes) ?: frameBytes

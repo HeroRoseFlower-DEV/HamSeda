@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -14,7 +15,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamseda.walkie.data.SettingsRepository
 import com.hamseda.walkie.data.normalizeLanguageCode
@@ -76,8 +81,12 @@ import com.hamseda.walkie.ui.screens.SettingsScreen
 import com.hamseda.walkie.ui.theme.HamSedaTheme
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.screens.StartupPermissionGate
+import com.hamseda.walkie.ui.loadTimedOut
+import com.hamseda.walkie.ui.shouldOpenFileRequests
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.toLocalizedDigits
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
@@ -88,17 +97,56 @@ class MainActivity : ComponentActivity() {
     private val messagingState = mutableStateOf<MessagingEngine?>(null)
     private val openFileRequests = mutableStateOf(false)
 
+    /**
+     * True when bindService() itself refused the bind (returned false:
+     * the service could not be found/started). That failure is known
+     * immediately, so the UI shows the retry state at once instead of
+     * spinning until the load timeout.
+     */
+    private val serviceBindFailedState = mutableStateOf(false)
+
+    /**
+     * Theme read synchronously in [attachBaseContext] (same bounded
+     * DataStore read as the language), used as the flow's initial value.
+     * Defaulting the initial value to SYSTEM flashed the system theme
+     * for a frame on every cold start for users who explicitly chose
+     * LIGHT or DARK opposite to the system.
+     */
+    private var initialThemeMode = SettingsRepository.ThemeMode.SYSTEM
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val local = binder as VoiceService.LocalBinder
+            // Safe cast: a null/foreign binder must not crash startup;
+            // the loading state stays until a real binder arrives.
+            val local = binder as? VoiceService.LocalBinder ?: return
+            serviceBindFailedState.value = false
             managerState.value = local.getManager()
             messagingState.value = local.getMessaging()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            // The connection stays registered and the system rebinds
+            // when the service restarts, so this is not yet a failure:
+            // the UI spins, and only if the rebind does not land within
+            // the load timeout does it offer a retry (recreate, which
+            // unbinds and binds afresh).
             managerState.value = null
             messagingState.value = null
         }
+    }
+
+    private fun bindVoiceService() {
+        val bound = bindService(
+            Intent(this, VoiceService::class.java),
+            connection,
+            Context.BIND_AUTO_CREATE,
+        )
+        if (!bound) {
+            // Ignoring this used to strand the user on the startup
+            // spinner forever: no binder was ever going to arrive.
+            Log.w(TAG, "bindService(VoiceService) returned false")
+        }
+        serviceBindFailedState.value = !bound
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -130,6 +178,17 @@ class MainActivity : ComponentActivity() {
             }
             else -> normalizeLanguageCode(read.getOrNull())
         }
+        // Same bounded read for the theme, so the first composed frame
+        // already uses the user's explicit LIGHT/DARK choice instead of
+        // flashing SYSTEM until the flow's first emit. The DataStore
+        // file was just read above, so this normally returns from cache.
+        // A failed/timed-out read falls back to SYSTEM for this launch
+        // only; the flow corrects it as soon as it emits.
+        initialThemeMode = runCatching {
+            runBlocking {
+                kotlinx.coroutines.withTimeout(2000) { repo.themeFlow.first() }
+            }
+        }.getOrDefault(SettingsRepository.ThemeMode.SYSTEM)
         if (code.isNotEmpty()) {
             val locale = Locale(code)
             Locale.setDefault(locale)
@@ -154,14 +213,10 @@ class MainActivity : ComponentActivity() {
         openFileRequests.value = intent.getBooleanExtra(EXTRA_OPEN_FILE_REQUESTS, false)
         if (openFileRequests.value) intent.removeExtra(EXTRA_OPEN_FILE_REQUESTS)
         enableEdgeToEdge()
-        bindService(
-            Intent(this, VoiceService::class.java),
-            connection,
-            Context.BIND_AUTO_CREATE,
-        )
+        bindVoiceService()
         setContent {
             val themeMode by app.settings.themeFlow
-                .collectAsStateWithLifecycle(initialValue = SettingsRepository.ThemeMode.SYSTEM)
+                .collectAsStateWithLifecycle(initialValue = initialThemeMode)
             val darkTheme = when (themeMode) {
                 SettingsRepository.ThemeMode.LIGHT -> false
                 SettingsRepository.ThemeMode.DARK -> true
@@ -187,12 +242,39 @@ class MainActivity : ComponentActivity() {
                     StartupPermissionGate {
                         val manager = managerState.value
                         val messaging = messagingState.value
+                        val serviceReady = manager != null && messaging != null
+                        // Bound the spinner: the binder normally arrives
+                        // immediately, so still-null after the timeout
+                        // (service never connected, or a disconnect the
+                        // system did not rebind) must offer a retry
+                        // instead of spinning forever. Retry recreates
+                        // the Activity (the language-change pattern),
+                        // which unbinds and binds afresh; if the binder
+                        // lands meanwhile, serviceReady flips and the
+                        // retry state leaves on its own.
+                        var serviceLoadTimedOut by remember { mutableStateOf(false) }
+                        LaunchedEffect(serviceReady) {
+                            serviceLoadTimedOut = false
+                            if (!serviceReady) {
+                                val startedAt = System.currentTimeMillis()
+                                delay(APP_LOAD_TIMEOUT_MS)
+                                serviceLoadTimedOut = loadTimedOut(
+                                    elapsedMs = System.currentTimeMillis() - startedAt,
+                                    loaded = serviceReady,
+                                    timeoutMs = APP_LOAD_TIMEOUT_MS,
+                                )
+                            }
+                        }
                         if (manager == null || messaging == null) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator()
+                                if (serviceLoadTimedOut || serviceBindFailedState.value) {
+                                    LoadFailedContent(onRetry = { recreate() })
+                                } else {
+                                    CircularProgressIndicator()
+                                }
                             }
                         } else {
                             val deps = remember(manager, messaging) {
@@ -208,6 +290,7 @@ class MainActivity : ComponentActivity() {
                                 deps = deps,
                                 darkTheme = darkTheme,
                                 onLanguageChanged = { recreate() },
+                                onRetryLoad = { recreate() },
                                 openFileRequests = openFileRequests.value,
                                 onOpenFileRequestsHandled = { openFileRequests.value = false },
                             )
@@ -234,6 +317,34 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_FILE_REQUESTS = "com.hamseda.walkie.OPEN_FILE_REQUESTS"
+        private const val TAG = "MainActivity"
+    }
+}
+
+/** How long a startup spinner may run before offering a retry. */
+private const val APP_LOAD_TIMEOUT_MS = 5_000L
+
+/**
+ * Explanatory text + Retry shown when a startup load (service bind,
+ * profile read) does not land within [APP_LOAD_TIMEOUT_MS], or the
+ * bind is refused outright. Replaces the unbounded spinner that used
+ * to strand the user with no way forward.
+ */
+@Composable
+private fun LoadFailedContent(onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.app_load_failed),
+            style = MaterialTheme.typography.bodyLarge,
+            textAlign = TextAlign.Center,
+        )
+        OutlinedButton(onClick = onRetry) {
+            Text(stringResource(R.string.retry))
+        }
     }
 }
 
@@ -247,6 +358,7 @@ private fun HamSedaRoot(
     deps: VmDeps,
     darkTheme: Boolean,
     onLanguageChanged: () -> Unit,
+    onRetryLoad: () -> Unit,
     openFileRequests: Boolean,
     onOpenFileRequestsHandled: () -> Unit,
 ) {
@@ -261,6 +373,24 @@ private fun HamSedaRoot(
             screen = if (ownProfileName.isNullOrBlank()) Screen.PROFILE_SETUP else Screen.HOME
         }
     }
+    // Bound the LOADING spinner the same way: it exits only on the
+    // profile flow's first emit and Back is swallowed on this gate, so
+    // a hung read used to strand the user. After the timeout offer a
+    // retry (Activity recreate, recollecting the flow from scratch);
+    // a late emit still navigates away on its own via the effect above.
+    var profileLoadTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(screen == Screen.LOADING, ownProfileName == null) {
+        profileLoadTimedOut = false
+        if (screen == Screen.LOADING && ownProfileName == null) {
+            val startedAt = System.currentTimeMillis()
+            delay(APP_LOAD_TIMEOUT_MS)
+            profileLoadTimedOut = loadTimedOut(
+                elapsedMs = System.currentTimeMillis() - startedAt,
+                loaded = ownProfileName != null,
+                timeoutMs = APP_LOAD_TIMEOUT_MS,
+            )
+        }
+    }
     val phase by deps.manager.phase.collectAsStateWithLifecycle()
     val sasCode by deps.manager.sasCode.collectAsStateWithLifecycle()
     val peerIdentityTrusted by deps.manager.peerIdentityTrusted.collectAsStateWithLifecycle()
@@ -269,17 +399,26 @@ private fun HamSedaRoot(
 
     // Incoming file offers interrupt the current content screen so the
     // receiver sees the sender and full manifest before any bytes are sent.
-    LaunchedEffect(pendingFileOffer?.id, screen) {
-        if (pendingFileOffer != null &&
-            screen != Screen.LOADING &&
-            screen != Screen.PROFILE_SETUP &&
-            screen != Screen.FILES
-        ) {
+    // Keyed on the offer id and only on whether navigation is currently
+    // blocked (profile gate / SAS pairing): keying on `screen` itself would
+    // re-fire on every manual navigation and trap the user in FILES until
+    // the offer resolves, and yanking the user out of PAIRING would make
+    // SAS confirmation unreachable. When a blocking screen resolves, the
+    // boolean flips and the pending offer navigates then.
+    val offerNavBlocked = screen == Screen.LOADING ||
+        screen == Screen.PROFILE_SETUP ||
+        screen == Screen.PAIRING
+    LaunchedEffect(pendingFileOffer?.id, offerNavBlocked) {
+        if (pendingFileOffer != null && !offerNavBlocked && screen != Screen.FILES) {
             screen = Screen.FILES
         }
     }
-    LaunchedEffect(openFileRequests) {
-        if (openFileRequests) {
+    // Same blocking rule as incoming offers: a notification tap must not
+    // yank the user out of the profile gate or SAS pairing. The request
+    // stays pending (not handled) until navigation unblocks, then the
+    // effect re-fires on the boolean flip and navigates.
+    LaunchedEffect(openFileRequests, offerNavBlocked) {
+        if (shouldOpenFileRequests(openFileRequests, offerNavBlocked)) {
             screen = Screen.FILES
             onOpenFileRequestsHandled()
         }
@@ -382,7 +521,11 @@ private fun HamSedaRoot(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator()
+                    if (profileLoadTimedOut) {
+                        LoadFailedContent(onRetry = onRetryLoad)
+                    } else {
+                        CircularProgressIndicator()
+                    }
                 }
                 Screen.PROFILE_SETUP -> ProfileScreen(
                     deps = deps,

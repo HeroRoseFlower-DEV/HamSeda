@@ -175,7 +175,7 @@ fun StatusHeader(
                         )
                         Text(
                             text = (if (peerTrusted) stringResource(R.string.pairing_trusted_mark) else "") +
-                                fp.take(16).chunked(4).joinToString(" ").toFaDigits(),
+                                "\u2066" + fp.take(16).chunked(4).joinToString(" ").toFaDigits() + "\u2069", // LRI/PDI: keep group order in RTL
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

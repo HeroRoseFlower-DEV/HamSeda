@@ -82,6 +82,67 @@ class RealtimeOutboundQueueTest {
     }
 
     @Test
+    fun `critical control evicts oldest non-critical control when full`() {
+        // KEY_CONFIRM/SAS_CONFIRM must not be silently dropped behind a
+        // queue full of ordinary controls: the oldest non-critical control
+        // is evicted (and discarded/wiped) instead.
+        val discarded = mutableListOf<String>()
+        val q = RealtimeOutboundQueue<String>(
+            maxPending = 3,
+            maxPendingAudio = 1,
+            isAudio = { it.startsWith("audio-") },
+            isCritical = { it.startsWith("critical-") },
+            onDiscard = { discarded.add(it) },
+        )
+        assertTrue(q.offer("control-ping"))
+        assertTrue(q.offer("control-typing"))
+        assertTrue(q.offer("control-msg"))
+        assertTrue(q.offer("critical-key-confirm", critical = true))
+
+        assertEquals(listOf("control-ping"), discarded)
+        assertEquals(
+            listOf("control-typing", "control-msg", "critical-key-confirm"),
+            generateSequence { q.poll() }.toList(),
+        )
+    }
+
+    @Test
+    fun `critical control is rejected only when every queued item is critical`() {
+        // Caller fails the handshake fast on this false instead of hanging.
+        val q = RealtimeOutboundQueue<String>(
+            maxPending = 2,
+            maxPendingAudio = 1,
+            isAudio = { it.startsWith("audio-") },
+            isCritical = { it.startsWith("critical-") },
+        )
+        assertTrue(q.offer("critical-hello", critical = true))
+        assertTrue(q.offer("critical-key-commit", critical = true))
+        assertFalse(q.offer("critical-key-confirm", critical = true))
+        assertEquals(
+            listOf("critical-hello", "critical-key-commit"),
+            generateSequence { q.poll() }.toList(),
+        )
+    }
+
+    @Test
+    fun `requeueFirst restores polled items at the head in order`() {
+        // A stale sender that dequeued a newer session's messages puts them
+        // back for the current sender: no loss, no reordering.
+        val q = queue(maxPending = 8, maxAudio = 3)
+        assertTrue(q.offer("control-hello"))
+        assertTrue(q.offer("audio-1"))
+        assertTrue(q.offer("control-key-commit"))
+        val stolen = listOf(q.poll()!!, q.poll()!!)
+        assertEquals(0, q.pendingAudioFrames())
+        q.requeueFirst(stolen)
+        assertEquals(1, q.pendingAudioFrames())
+        assertEquals(
+            listOf("control-hello", "audio-1", "control-key-commit"),
+            generateSequence { q.poll() }.toList(),
+        )
+    }
+
+    @Test
     fun `audio freshness threshold permits boundary but rejects older frames`() {
         val budgetNanos = 120_000_000L
 

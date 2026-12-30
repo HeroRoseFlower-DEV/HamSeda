@@ -2,8 +2,13 @@
 
 package com.hamseda.walkie.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.location.LocationManager
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -53,6 +59,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
@@ -65,6 +75,9 @@ import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PeerCard
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.SingleFlightGate
+import com.hamseda.walkie.ui.shouldAutoRequestNotificationPermission
+import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.DiscoveryViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -75,6 +88,7 @@ private const val PENDING_SCAN = "scan"
 private const val PENDING_CONNECT = "connect"
 private const val PENDING_LISTEN = "listen"
 private const val PENDING_DISCOVERABLE = "discoverable"
+private const val PENDING_DISCOVERABLE_PERM = "discoverable_perm"
 
 @Composable
 fun DiscoveryScreen(
@@ -110,9 +124,15 @@ fun DiscoveryScreen(
     // Bumped when a grant arrives; the LaunchedEffect below (defined after
     // the do* helpers it invokes) consumes it and runs the queued action.
     var grantNonce by remember { mutableStateOf(0) }
+    // One system dialog at a time: a double-tap (or tapping Scan then
+    // Listen) before the permission dialog appears used to launch it
+    // twice and overwrite the queued pending action.
+    val permGate = remember { SingleFlightGate() }
+    val discoverableGate = remember { SingleFlightGate() }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
+        permGate.release()
         // Do not retry automatically when the user denied a permission; that
         // would reopen the same system dialog in a loop.
         if (results.isNotEmpty() && results.values.all { it }) {
@@ -133,6 +153,7 @@ fun DiscoveryScreen(
     val discoverableLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        discoverableGate.release()
         // ACTION_REQUEST_DISCOVERABLE returns the accepted duration in
         // seconds (e.g. 300), not Activity.RESULT_OK (-1) — but some devices
         // return RESULT_OK instead. Accept either; 0 / RESULT_CANCELED means
@@ -154,6 +175,82 @@ fun DiscoveryScreen(
         }
     }
 
+    // POST_NOTIFICATIONS for the session foreground-service notification.
+    // Asked here — the user is about to start a session — instead of only
+    // on the Files screen, where most users never went before their first
+    // call. Fire-and-forget: the result never blocks connecting, and the
+    // policy (once per process, never after a denial) prevents nagging;
+    // the Files card remains the explicit opt-in after a denial.
+    var notificationAsked by rememberSaveable { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* granted or not, session flow is unaffected */ }
+    LaunchedEffect(Unit) {
+        val activity = findActivity(context)
+        val rationale = activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                it,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        } ?: false
+        if (shouldAutoRequestNotificationPermission(
+                sdkInt = Build.VERSION.SDK_INT,
+                granted = PermissionHelper.missingNotificationPermission(context).isEmpty(),
+                rationale = rationale,
+                askedThisProcess = notificationAsked,
+            )
+        ) {
+            notificationAsked = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Permissions and radio/location state can change in system Settings
+    // while this screen is composed (e.g. the location-services card
+    // sends the user there). Re-evaluate on resume: bump a refresh key so
+    // the rationale card recomputes, refresh availability, and drop the
+    // location error once location is actually back on.
+    var permissionRefreshKey by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_VARIABLE")
+    val permissionRefresh = permissionRefreshKey
+    val currentTransportError by rememberUpdatedState(transportError)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshKey++
+                vm.refreshAvailability()
+                val error = currentTransportError
+                if (error is com.hamseda.walkie.transport.TransportError.ConnectFailed &&
+                    error.reason.contains("location services disabled", ignoreCase = true) &&
+                    isLocationEnabled(context)
+                ) {
+                    vm.clearTransportError()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    /**
+     * Queues [kind]/[peerId] and launches the permission dialog, but
+     * only if no dialog is already open: overwriting the queued action
+     * while an earlier dialog is up would run the new action on the
+     * old dialog's grant — e.g. connect (needs mic) on a scan grant.
+     */
+    fun launchPermissions(permissions: List<String>, kind: String, peerId: String? = null) {
+        if (!permGate.tryAcquire()) return
+        pendingActionKind = kind
+        pendingActionPeerId = peerId
+        runCatching { permLauncher.launch(permissions.toTypedArray()) }
+            .onFailure {
+                permGate.release()
+                pendingActionKind = null
+                pendingActionPeerId = null
+            }
+    }
+
     fun requestDiscoverable() {
         val intent = android.content.Intent(
             android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE,
@@ -163,9 +260,11 @@ fun DiscoveryScreen(
                 300, // max the platform honors
             )
         }
+        if (!discoverableGate.tryAcquire()) return
         pendingActionKind = PENDING_DISCOVERABLE
         pendingActionPeerId = null
-        discoverableLauncher.launch(intent)
+        runCatching { discoverableLauncher.launch(intent) }
+            .onFailure { discoverableGate.release() }
     }
 
     fun missingForScan(): List<String> = if (activeType == TransportType.WIFI_DIRECT) {
@@ -185,9 +284,7 @@ fun DiscoveryScreen(
     fun doScan() {
         val missing = missingForScan()
         if (missing.isNotEmpty()) {
-            pendingActionKind = PENDING_SCAN
-            pendingActionPeerId = null
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_SCAN)
         } else {
             vm.startScan()
         }
@@ -196,9 +293,7 @@ fun DiscoveryScreen(
     fun doConnectPeer(peer: com.hamseda.walkie.transport.PeerDevice) {
         val missing = missingForSessionStart()
         if (missing.isNotEmpty()) {
-            pendingActionKind = PENDING_CONNECT
-            pendingActionPeerId = peer.id
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_CONNECT, peer.id)
         } else {
             vm.connectPeer(peer)
         }
@@ -209,9 +304,7 @@ fun DiscoveryScreen(
         if (missing.isNotEmpty()) {
             // Re-enter the full role setup after permission grant; Bluetooth
             // discoverability is requested once the listener is ready.
-            pendingActionKind = PENDING_LISTEN
-            pendingActionPeerId = null
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_LISTEN)
             return
         }
         // Bluetooth Classic scans only find discoverable phones. Request the
@@ -221,9 +314,7 @@ fun DiscoveryScreen(
             val missingAdvertise =
                 PermissionHelper.missingBluetoothAdvertisePermission(context)
             if (missingAdvertise.isNotEmpty()) {
-                pendingActionKind = PENDING_LISTEN
-                pendingActionPeerId = null
-                permLauncher.launch(missingAdvertise.toTypedArray())
+                launchPermissions(missingAdvertise, PENDING_LISTEN)
                 return
             }
             // Open the RFCOMM server first, then expose the device. If
@@ -265,7 +356,12 @@ fun DiscoveryScreen(
                 }
             }
             PENDING_LISTEN -> doListen()
-            // PENDING_DISCOVERABLE (or null): no follow-up needed.
+            // Advertise permission granted while already listening: now
+            // show the system discoverability prompt.
+            PENDING_DISCOVERABLE_PERM -> requestDiscoverable()
+            // PENDING_DISCOVERABLE (or null): no follow-up needed. The
+            // discoverability result itself also bumps grantNonce, so
+            // handling it here would re-launch the prompt in a loop.
             else -> Unit
         }
     }
@@ -304,10 +400,16 @@ fun DiscoveryScreen(
                 ModeSelector(
                     preference = preference,
                     onSelect = vm::setPreference,
-                    enabled = phase == SessionManager.Phase.IDLE,
+                    // Also locked while a session is starting: the phase
+                    // is still IDLE then, and switching would move the
+                    // pending session to another radio.
+                    enabled = transportSwitchEnabled(
+                        phaseIsIdle = phase == SessionManager.Phase.IDLE,
+                        sessionStarting = starting,
+                    ),
                 )
             }
-            if (phase != SessionManager.Phase.IDLE) {
+            if (phase != SessionManager.Phase.IDLE || starting) {
                 item {
                     Text(
                         text = stringResource(R.string.transport_locked_hint),
@@ -336,12 +438,38 @@ fun DiscoveryScreen(
             // and connecting needs the peer to be *listening* too. The card
             // button runs the full flow (make visible → listen), same as
             // the Listen button below.
-            if (activeType == TransportType.BLUETOOTH) {
+            // Hide the card while a session is active in any role other
+            // than waiting-incoming: its button used to run doListen(),
+            // whose restartIdle() would end an outgoing/live session.
+            val waitingIncoming = phase != SessionManager.Phase.IDLE &&
+                sessionRole == SessionManager.Role.INCOMING &&
+                transportState == TransportState.IDLE
+            if (activeType == TransportType.BLUETOOTH &&
+                (phase == SessionManager.Phase.IDLE || waitingIncoming)
+            ) {
                 item {
                     DiscoverabilityCard(
                         discoverable = discoverable,
-                        listening = phase != SessionManager.Phase.IDLE,
-                        onMakeVisibleAndListen = { doListen() },
+                        listening = waitingIncoming,
+                        enabled = !starting,
+                        onMakeVisibleAndListen = {
+                            if (waitingIncoming) {
+                                // Already listening: only (re)request
+                                // discoverability, never restart the wait.
+                                val missingAdvertise =
+                                    PermissionHelper.missingBluetoothAdvertisePermission(context)
+                                if (missingAdvertise.isNotEmpty()) {
+                                    launchPermissions(
+                                        missingAdvertise,
+                                        PENDING_DISCOVERABLE_PERM,
+                                    )
+                                } else {
+                                    requestDiscoverable()
+                                }
+                            } else {
+                                doListen()
+                            }
+                        },
                     )
                 }
             }
@@ -367,10 +495,9 @@ fun DiscoveryScreen(
                     PermissionRationaleCard(
                         message = stringResource(rationaleRes),
                         onGrant = {
-                            pendingActionKind = PENDING_SCAN
-                            pendingActionPeerId = null
-                            permLauncher.launch(
-                                (missingScan + missingLocalNet).distinct().toTypedArray(),
+                            launchPermissions(
+                                (missingScan + missingLocalNet).distinct(),
+                                PENDING_SCAN,
                             )
                         },
                     )
@@ -825,6 +952,7 @@ private fun transportErrorMessage(e: com.hamseda.walkie.transport.TransportError
 private fun DiscoverabilityCard(
     discoverable: Boolean,
     listening: Boolean,
+    enabled: Boolean = true,
     onMakeVisibleAndListen: () -> Unit,
 ) {
     val ready = discoverable && listening
@@ -867,6 +995,7 @@ private fun DiscoverabilityCard(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = onMakeVisibleAndListen,
+                    enabled = enabled,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                 ) {
@@ -874,5 +1003,29 @@ private fun DiscoverabilityCard(
                 }
             }
         }
+    }
+}
+
+/** Finds the hosting Activity without assuming ContextWrapper nesting depth. */
+private fun findActivity(context: Context): Activity? {
+    var current: Context = context
+    while (true) {
+        if (current is Activity) return current
+        if (current !is ContextWrapper) return null
+        val next = current.baseContext
+        if (next === current) return null
+        current = next
+    }
+}
+
+/** Whether device location services are on (Wi-Fi Direct scan needs them). */
+private fun isLocationEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(LocationManager::class.java) ?: return false
+    return if (Build.VERSION.SDK_INT >= 28) {
+        manager.isLocationEnabled
+    } else {
+        @Suppress("DEPRECATION")
+        manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
     }
 }

@@ -151,6 +151,31 @@ interface Transport {
     /** Tears down the connection and returns to IDLE (or UNAVAILABLE). */
     suspend fun disconnect()
 
+    /**
+     * Reset after an unauthenticated/transport failure burned an incoming
+     * attempt, before the session layer re-listens on this same transport.
+     * The default is a plain [disconnect]; transports whose radio teardown
+     * finishes asynchronously (Wi-Fi Direct group removal) override this to
+     * also wait — bounded — for that cleanup, so the re-listen cannot pick
+     * up a stale group/socket still held by the failed peer. The hybrid
+     * Bluetooth selector resets both children.
+     */
+    suspend fun resetForRelisten() {
+        disconnect()
+    }
+
+    /**
+     * The session layer rejected the currently connected incoming peer
+     * before authentication completed (garbage/forged handshake). Transports
+     * with a pending-peer gate override this to record the peer toward the
+     * gate's stall/cooldown accounting, so a peer that passes the HELLO
+     * preamble shape check but then speaks garbage still earns a cooldown
+     * instead of unlimited fresh attempts. Default: no gate, no-op.
+     * Called while the failed connection is still installed, before
+     * teardown disconnects it. Never called for authenticated peers.
+     */
+    fun noteUnauthenticatedPeerFailure() {}
+
     /** Releases receivers, threads, and sockets permanently. */
     fun close()
 }

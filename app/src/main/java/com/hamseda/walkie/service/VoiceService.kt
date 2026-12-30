@@ -47,6 +47,15 @@ class VoiceService : Service() {
     private var sessionCpuWakeLock: PowerManager.WakeLock? = null
     @Volatile private var startedViaCommand = false
     @Volatile private var sawActivePhase = false
+    // Most recent onStartCommand id. A pending ACTION_STOP coroutine must
+    // not strip foreground from a newer session started after it.
+    @Volatile private var latestStartId = -1
+    // True between an ACTION_START delivered while IDLE and the session
+    // actually leaving IDLE. The phase collector's IDLE branch must not
+    // stopSelf() in that window: a hangup -> immediate reconnect would
+    // destroy the service (and close the SessionManager) under the new
+    // session that is about to start on it.
+    @Volatile private var awaitingSessionStart = false
     lateinit var sessionManager: SessionManager
         private set
     lateinit var messagingEngine: MessagingEngine
@@ -71,7 +80,12 @@ class VoiceService : Service() {
         // Apply the user's speakerphone preference to the audio engine.
         val settings = com.hamseda.walkie.data.SettingsRepository(this)
         serviceScope.launch {
-            settings.speakerphoneFlow.collect { audioEngine.setSpeakerphone(it) }
+            settings.speakerphoneFlow.collect { speakerphone ->
+                // An AudioManager failure here must not kill the
+                // collector (or the process via uncaught launch).
+                runCatching { audioEngine.setSpeakerphone(speakerphone) }
+                    .onFailure { Log.w(TAG, "speakerphone apply failed: ${it.javaClass.simpleName}") }
+            }
         }
         // Offline text messaging rides the same encrypted session pipes.
         messagingEngine = MessagingEngine(this, settings, serviceScope)
@@ -80,17 +94,25 @@ class VoiceService : Service() {
             sessionManager.phase.collect { phase ->
                 if (phase == SessionManager.Phase.IDLE) {
                     setSessionCpuAwake(false)
-                    stopForegroundCompat()
-                    if (startedViaCommand && sawActivePhase) {
-                        startedViaCommand = false
-                        sawActivePhase = false
-                        stopSelf()
+                    if (!awaitingSessionStart) {
+                        stopForegroundCompat()
+                        if (startedViaCommand && sawActivePhase) {
+                            startedViaCommand = false
+                            sawActivePhase = false
+                            // stopSelf(id), not bare stopSelf(): if a newer
+                            // start command lands after this decision, the
+                            // platform keeps the service for it instead of
+                            // destroying it under the new session.
+                            stopSelf(latestStartId)
+                        }
                     }
                 } else if (phase == SessionManager.Phase.ENDED) {
                     sawActivePhase = true
+                    awaitingSessionStart = false
                     stopForegroundCompat()
                 } else {
                     sawActivePhase = true
+                    awaitingSessionStart = false
                     setSessionCpuAwake(phase == SessionManager.Phase.IN_SESSION)
                     ensureForeground(phase)
                 }
@@ -99,8 +121,10 @@ class VoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
+                awaitingSessionStart = false
                 Log.i(TAG, "stop requested")
                 // endSession() performs asynchronous flush + teardown. Do not
                 // stop the Service immediately: onDestroy cancels serviceScope
@@ -114,12 +138,25 @@ class VoiceService : Service() {
                     withTimeoutOrNull(15_000L) {
                         sessionManager.phase.first { it == SessionManager.Phase.IDLE }
                     }
-                    stopForegroundCompat()
-                    stopSelf(startId)
+                    // If a newer ACTION_START arrived while teardown was
+                    // pending (hangup -> immediate reconnect), this stale
+                    // stop must not remove foreground from the live
+                    // session: stopSelf(oldId) would no-op, but
+                    // stopForegroundCompat() would not, and the phase
+                    // collector only re-foregrounds on phase change.
+                    if (latestStartId == startId &&
+                        sessionManager.phase.value == SessionManager.Phase.IDLE
+                    ) {
+                        stopForegroundCompat()
+                        stopSelf(startId)
+                    }
                 }
             }
             ACTION_START -> {
                 startedViaCommand = true
+                if (sessionManager.phase.value == SessionManager.Phase.IDLE) {
+                    awaitingSessionStart = true
+                }
                 ensureForeground(sessionManager.phase.value)
             }
         }
@@ -165,8 +202,16 @@ class VoiceService : Service() {
                     .also { sessionCpuWakeLock = it }
             }
             try {
-                if (!lock.isHeld) {
-                    lock.acquire()
+                // Bounded as a backstop: if the phase machine ever
+                // wedges without emitting IDLE, an unbounded lock
+                // would drain the battery until process death.
+                // Re-acquiring an already-held, non-reference-counted
+                // lock refreshes its timeout, so every phase update
+                // during a long session pushes the backstop out instead
+                // of letting it expire mid-session.
+                val wasHeld = lock.isHeld
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                if (!wasHeld) {
                     AppLog.log(TAG, "partial CPU wake lock acquired for active voice session")
                 }
             } catch (e: RuntimeException) {
@@ -202,6 +247,14 @@ class VoiceService : Service() {
             }
         } catch (e: SecurityException) {
             Log.w(TAG, "startForeground rejected: ${e.message}")
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (API 31+): the
+            // service was only bound (never startForegroundService'd)
+            // and the app is now in the background when a phase change
+            // arrives. Uncaught in the phase collector this crashed
+            // the process; the session itself can continue and the
+            // next foreground start re-posts the notification.
+            Log.w(TAG, "startForeground not allowed now: ${e.message}")
         }
     }
 
@@ -261,6 +314,7 @@ class VoiceService : Service() {
     }
 
     companion object {
+        private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000
         private const val TAG = "HamSedaService"
         private const val NOTIF_ID = 1001
         private const val CHANNEL_ID = "hamseda_session"

@@ -139,4 +139,55 @@ class FramedSocketTest {
         }
         a.close(); b.close()
     }
+
+    @Test
+    fun `stream that only returns zero bytes errors instead of spinning`() {
+        // Some Bluetooth stacks violate the InputStream contract and
+        // return 0 with len > 0; readFrame must give up (bounded), not
+        // busy-loop at 100% CPU while the peer stays silent.
+        val zeroStream = object : java.io.InputStream() {
+            override fun read(): Int = 0
+            override fun read(b: ByteArray, off: Int, len: Int): Int = 0
+        }
+        val socket = FramedSocket.fromStreams(zeroStream, object : java.io.OutputStream() {
+            override fun write(b: Int) {}
+        })
+        val started = System.nanoTime()
+        val result = socket.readFrame()
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(result is FramedSocket.ReadResult.Error)
+        assertTrue("zero-read guard must be bounded, took ${elapsedMs}ms", elapsedMs < 10_000)
+        socket.close()
+    }
+
+    @Test
+    fun `occasional zero reads do not break a valid frame`() {
+        val frame = byteArrayOf(9, 8, 7)
+        val envelope = java.nio.ByteBuffer.allocate(4 + frame.size)
+            .order(java.nio.ByteOrder.BIG_ENDIAN)
+            .putInt(frame.size).put(frame).array()
+        var zeroReadsLeft = 3
+        var pos = 0
+        val flaky = object : java.io.InputStream() {
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (zeroReadsLeft > 0) {
+                    zeroReadsLeft--
+                    return 0
+                }
+                if (pos >= envelope.size) return -1
+                val n = minOf(len, envelope.size - pos)
+                envelope.copyInto(b, off, pos, pos + n)
+                pos += n
+                return n
+            }
+        }
+        val socket = FramedSocket.fromStreams(flaky, object : java.io.OutputStream() {
+            override fun write(b: Int) {}
+        })
+        val result = socket.readFrame()
+        assertTrue(result is FramedSocket.ReadResult.Frame)
+        assertArrayEquals(frame, (result as FramedSocket.ReadResult.Frame).frame)
+        socket.close()
+    }
 }

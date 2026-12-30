@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -156,6 +157,10 @@ fun StartupPermissionGate(content: @Composable () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // This gate renders outside any Scaffold, so with
+                // edge-to-edge it must consume system-bar/cutout insets
+                // itself or the title/buttons slide under the bars.
+                .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = responsiveContentPadding(), vertical = 28.dp),
             verticalArrangement = Arrangement.Center,

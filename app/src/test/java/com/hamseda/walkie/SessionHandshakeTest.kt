@@ -331,9 +331,13 @@ class SessionHandshakeTest {
         }
         val rig = newRig(interceptA = tamper)
         rig.start()
-        rig.await("receiver rejects uncommitted change") {
-            rig.b.phase.value == SessionManager.Phase.IDLE &&
-                rig.b.error.value == SessionManager.SessionError.AUTH_MISMATCH
+        // Unauthenticated commitment mismatch on the incoming side: the
+        // attempt is rejected but the listen intent survives — B
+        // re-listens (bounded) instead of going IDLE.
+        rig.await("receiver rejects uncommitted change and re-listens") {
+            rig.b.phase.value == SessionManager.Phase.CONNECTING_TRANSPORT &&
+                rig.b.role.value == SessionManager.Role.INCOMING &&
+                rig.tb.listenCount.get() >= 2
         }
         assertNull(rig.b.sasCode.value)
         assertTrue(rig.a.phase.value != SessionManager.Phase.IN_SESSION)
@@ -396,6 +400,52 @@ class SessionHandshakeTest {
         rig.close()
     }
     @Test
+    fun `session can restart on same managers after teardown`() {
+        // Generation guards must invalidate the old attempt's collectors/
+        // sender without breaking a fresh attempt on the same managers:
+        // end one session, then run a second handshake to IN_SESSION.
+        val rig = newRig()
+        try {
+            rig.start()
+            rig.await("first sas phase") {
+                rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                    rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+            }
+            rig.a.confirmSas(true)
+            rig.b.confirmSas(true)
+            rig.await("first session established") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+            rig.a.endSession()
+            rig.await("both back to idle") {
+                rig.a.phase.value == SessionManager.Phase.IDLE &&
+                    rig.b.phase.value == SessionManager.Phase.IDLE
+            }
+
+            val (ta2, tb2) = LoopbackTransport.pair()
+            rig.b.acceptIncoming(tb2)
+            rig.a.startOutgoing(ta2, PeerDevice("b", "B", TransportType.WIFI_DIRECT))
+            // Identities were pinned in the first session, so SAS is skipped.
+            rig.await("second session established") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+            // Floor control still works on the restarted session.
+            rig.b.setPttPressed(true)
+            rig.await("peer holds floor after restart") {
+                rig.a.floorHolder.value == FloorController.Holder.PEER
+            }
+            rig.b.setPttPressed(false)
+            rig.await("floor free after restart") {
+                rig.a.floorHolder.value == FloorController.Holder.NONE
+            }
+        } finally {
+            rig.close()
+        }
+    }
+
+    @Test
     fun tamperingWithSignedIdentityProofIsRejectedBeforeSas() {
         val tamperSignature: (ByteArray) -> ByteArray = { bytes ->
             val frame = Frame.decode(bytes)
@@ -408,9 +458,10 @@ class SessionHandshakeTest {
         val rig = newRig(interceptA = tamperSignature)
         try {
             rig.start()
-            rig.await("altered identity signature rejected") {
-                rig.b.phase.value == SessionManager.Phase.IDLE &&
-                    rig.b.error.value == SessionManager.SessionError.AUTH_MISMATCH
+            rig.await("altered identity signature rejected and re-listens") {
+                rig.b.phase.value == SessionManager.Phase.CONNECTING_TRANSPORT &&
+                    rig.b.role.value == SessionManager.Role.INCOMING &&
+                    rig.tb.listenCount.get() >= 2
             }
             assertNull(rig.b.sasCode.value)
             assertTrue(rig.a.phase.value != SessionManager.Phase.IN_SESSION)
