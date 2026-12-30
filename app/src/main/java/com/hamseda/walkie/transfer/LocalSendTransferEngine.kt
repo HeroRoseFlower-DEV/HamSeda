@@ -306,6 +306,11 @@ class LocalSendTransferEngine internal constructor(
         android.util.Log.w(TAG, "secure LocalSend startup failed", error)
     }
 
+    /** Surfaces the per-offer file cap without taking any URI grants first. */
+    fun rejectOversizedSelection() {
+        _state.update { it.copy(error = "A single file offer can contain at most $MAX_FILES_PER_OFFER files.") }
+    }
+
     /**
      * Starts a batch on the long-lived MessagingEngine scope rather than a screen scope.
      * Rotation or navigation away from the Files page therefore cannot cancel an upload.
@@ -338,8 +343,8 @@ class LocalSendTransferEngine internal constructor(
             return
         }
         if (uris.isEmpty()) return
-        if (uris.size > 32) {
-            _state.update { it.copy(error = "A single file offer can contain at most 32 files.") }
+        if (uris.size > MAX_FILES_PER_OFFER) {
+            rejectOversizedSelection()
             return
         }
 
@@ -468,11 +473,16 @@ class LocalSendTransferEngine internal constructor(
                 buffer.fill(0)
             }
         }
-        if (declaredSize != null && declaredSize != count) {
+        // Some DocumentsProviders report -1 for unknown size; that is not
+        // evidence the file changed (AttachmentStore treats it the same).
+        if (declaredSize != null && declaredSize >= 0L && declaredSize != count) {
             throw IOException("The selected file changed while it was being inspected")
         }
-        val safeName = name.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
-            .trim().take(180).ifBlank { "shared-file" }
+        // Byte-wise truncation: a 180-char Persian name is ~360 UTF-8
+        // bytes and cannot be saved under the receiver's filename limit.
+        val safeName = truncateFileNameToUtf8Bytes(
+            name.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_").trim(),
+        ).ifBlank { "shared-file" }
         LocalSendFileMetadata(
             id = UUID.randomUUID().toString(),
             fileName = safeName,
@@ -570,10 +580,11 @@ class LocalSendTransferEngine internal constructor(
     private suspend fun Flow<String>.valueOrDefault(default: String): String =
         first().ifBlank { default }
 
-    private companion object {
-        const val TAG = "LocalSendTransfer"
-        const val MAX_HISTORY = 100
-        const val COPY_BUFFER_BYTES = 64 * 1024
+    companion object {
+        const val MAX_FILES_PER_OFFER = 32
+        private const val TAG = "LocalSendTransfer"
+        private const val MAX_HISTORY = 100
+        private const val COPY_BUFFER_BYTES = 64 * 1024
     }
 }
 
@@ -752,7 +763,11 @@ private class LocalSendHttpServer(
         val createdAt: Long,
         val files: ConcurrentHashMap<String, UploadTicket>,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
-    )
+    ) {
+        /** Last upload activity; an approved session the sender abandons
+         *  expires on inactivity instead of blocking new offers for an hour. */
+        @Volatile var lastActivityAt: Long = createdAt
+    }
     private sealed interface UploadOfferDecision {
         data class Accepted(val sessionId: String, val tokens: Map<String, String>) : UploadOfferDecision
         data object Rejected : UploadOfferDecision
@@ -981,9 +996,13 @@ private class LocalSendHttpServer(
                 throw HttpStatusException(400)
             }
             val rawName = dto.getString("fileName")
-            if (rawName.isBlank() || rawName.length > 255) throw HttpStatusException(400)
-            val name = rawName.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
-                .trim().take(180).ifBlank { "received-file" }
+            // Generous char cap, then byte-wise truncation below: a long
+            // Persian name from a standard LocalSend client must be
+            // shortened to fit Android's filename limit, not rejected.
+            if (rawName.isBlank() || rawName.length > 1024) throw HttpStatusException(400)
+            val name = truncateFileNameToUtf8Bytes(
+                rawName.replace(Regex("[\\\\/\\u0000-\\u001F]"), "_").trim(),
+            ).ifBlank { "received-file" }
             val mime = dto.optString("fileType", "application/octet-stream")
                 .takeIf { it.length in 3..128 && it.contains('/') && it.none { ch -> ch.isWhitespace() } }
                 ?: "application/octet-stream"
@@ -994,6 +1013,18 @@ private class LocalSendHttpServer(
             val safeHash = hash?.lowercase()
             metadata += LocalSendFileMetadata(id, name, size, mime, safeHash)
             offerFiles += IncomingFileOfferItem(id, name, size, mime, safeHash)
+        }
+
+        // Reject before the receiver is even asked when the declared batch
+        // cannot fit in free space (with margin); accepting it would only
+        // fail mid-upload after filling the volume.
+        val availableBytes = storage.availableSpaceBytes()
+        if (availableBytes != null && !transferFitsInAvailableSpace(totalSize, availableBytes)) {
+            AppLog.log(
+                TAG,
+                "prepare-upload rejected: declaredBytes=$totalSize, availableBytes=$availableBytes",
+            )
+            throw HttpStatusException(507)
         }
 
         val senderAlias = info.optString("alias", "Nearby device")
@@ -1067,6 +1098,7 @@ private class LocalSendHttpServer(
         val ticket = transfer.files[fileId] ?: throw HttpStatusException(403)
         if (!constantTimeEquals(ticket.token, token)) throw HttpStatusException(403)
         if (!ticket.claimed.compareAndSet(false, true)) throw HttpStatusException(409)
+        transfer.lastActivityAt = System.currentTimeMillis()
 
         val contentLength = try {
             LocalSendHttp.contentLength(headers)
@@ -1079,6 +1111,17 @@ private class LocalSendHttpServer(
             ticket.claimed.set(false)
             onTransferFailed(ticket.metadata, "The announced file size does not match the upload")
             throw HttpStatusException(400)
+        }
+
+        // Free space may have shrunk since the offer was approved; recheck
+        // this file before creating its destination.
+        val availableBytes = storage.availableSpaceBytes()
+        if (availableBytes != null &&
+            !transferFitsInAvailableSpace(ticket.metadata.size, availableBytes)
+        ) {
+            ticket.claimed.set(false)
+            onTransferFailed(ticket.metadata, "Not enough free space to save this file")
+            throw HttpStatusException(507)
         }
 
         var pending: PendingDownload? = null
@@ -1106,6 +1149,7 @@ private class LocalSendHttpServer(
                     digest.update(buffer, 0, read)
                     receivedBytes += read
                     remaining -= read
+                    transfer.lastActivityAt = System.currentTimeMillis()
                     onTransferProgress(ticket.metadata, receivedBytes)
                 }
             } finally {
@@ -1119,6 +1163,9 @@ private class LocalSendHttpServer(
             if (expectedHash != null && !constantTimeEquals(expectedHash, actualHash)) {
                 throw HttpStatusException(422)
             }
+            // Committing (e.g. copying out of SAF staging) can take a
+            // while for a large file; it is activity, not abandonment.
+            transfer.lastActivityAt = System.currentTimeMillis()
             val publishedUri = pending.commit()
             committed = true
             transfer.files.remove(fileId)
@@ -1152,9 +1199,32 @@ private class LocalSendHttpServer(
         .put("download", false)
         .toString()
 
+    /**
+     * Expires sessions with no upload activity for
+     * [SESSION_INACTIVITY_TIMEOUT_MS]. Runs when a new offer arrives, so an
+     * approved-but-abandoned session (sender vanished before uploading)
+     * stops blocking new offers within minutes instead of an hour, while
+     * a genuinely active long transfer is never expired mid-flight.
+     */
     private fun pruneSessions() {
-        val cutoff = System.currentTimeMillis() - SESSION_TTL_MS
-        sessions.entries.removeIf { it.value.createdAt < cutoff }
+        val cutoff = System.currentTimeMillis() - SESSION_INACTIVITY_TIMEOUT_MS
+        sessions.entries.forEach { (sessionId, transfer) ->
+            // A claimed ticket means an upload (or its commit) is in
+            // flight right now; never expire that out from under it.
+            val uploadInFlight = transfer.files.values.any { it.claimed.get() }
+            if (!uploadInFlight && transfer.lastActivityAt < cutoff &&
+                sessions.remove(sessionId, transfer)
+            ) {
+                transfer.cancelled.set(true)
+                AppLog.log(TAG, "expired abandoned upload session after inactivity")
+                transfer.files.values.forEach { ticket ->
+                    onTransferFailed(
+                        ticket.metadata,
+                        "The sender did not upload this file; the offer expired",
+                    )
+                }
+            }
+        }
     }
 
     private fun randomToken(): String {
@@ -1184,7 +1254,7 @@ private class LocalSendHttpServer(
         const val MAX_FILES_PER_SESSION = 32
         const val TOKEN_BYTES = 32
         const val OFFER_DECISION_TIMEOUT_MS = 120_000L
-        const val SESSION_TTL_MS = 60 * 60 * 1000L
+        const val SESSION_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
         const val COPY_BUFFER_BYTES = 64 * 1024
         const val INFO_PATH = "/api/localsend/v2/info"
         const val REGISTER_PATH = "/api/localsend/v2/register"

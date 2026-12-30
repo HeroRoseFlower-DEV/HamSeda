@@ -18,6 +18,8 @@ import com.hamseda.walkie.transport.TransportManager
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.transport.TransportState
 import com.hamseda.walkie.transport.TransportType
+import com.hamseda.walkie.util.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
@@ -154,11 +156,45 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     }
 
     fun startScan() {
-        viewModelScope.launch { activeTransport().startDiscovery() }
+        viewModelScope.launch {
+            // A permission revoked between the UI check and this call makes
+            // startDiscovery throw SecurityException; uncaught in
+            // viewModelScope that crashes the app instead of failing the scan.
+            try {
+                activeTransport().startDiscovery()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.log("DiscoveryVM", "startScan failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     fun stopScan() {
-        viewModelScope.launch { activeTransport().stopDiscovery() }
+        viewModelScope.launch {
+            try {
+                activeTransport().stopDiscovery()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.log("DiscoveryVM", "stopScan failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * Session start can fail after the up-to-12s [restartIdle] wait — most
+     * notably ForegroundServiceStartNotAllowedException if the user
+     * backgrounded the app meanwhile (API 31+). Surface it as a toast
+     * instead of an uncaught crash in viewModelScope.
+     */
+    private fun onSessionStartFailed(where: String, e: Exception) {
+        AppLog.log("DiscoveryVM", "$where failed: ${e.javaClass.simpleName}")
+        android.widget.Toast.makeText(
+            deps.appContext,
+            deps.appContext.getString(com.hamseda.walkie.R.string.err_connect_failed),
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
 
     /** Outgoing secure session to [peer]. Starts the foreground service first. */
@@ -175,6 +211,10 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
                 transport.prepareForConnect()
                 VoiceService.start(deps.appContext)
                 deps.manager.startOutgoing(transport, peer, CodecId.OPUS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onSessionStartFailed("connectPeer", e)
             } finally {
                 _starting.value = false
             }
@@ -204,6 +244,10 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onSessionStartFailed("listenForIncoming", e)
             } finally {
                 _starting.value = false
             }

@@ -52,6 +52,7 @@ import com.hamseda.walkie.R
 import com.hamseda.walkie.transfer.FileTransferNotification
 import com.hamseda.walkie.transfer.FileTransferRecord
 import com.hamseda.walkie.transfer.IncomingFileOffer
+import com.hamseda.walkie.transfer.LocalSendTransferEngine
 import com.hamseda.walkie.transfer.TransferDirection
 import com.hamseda.walkie.transfer.FileTransferUiState
 import com.hamseda.walkie.transfer.TransferStatus
@@ -60,8 +61,11 @@ import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.AppLog
 import com.hamseda.walkie.util.PermissionHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val stringSetSaver = listSaver<Set<String>, String>(
     save = { it.sorted() },
@@ -160,40 +164,61 @@ fun FileTransferScreen(
         if (selected.isNotEmpty()) {
             android.util.Log.i("FileTransferScreen", "document picker returned ${selected.size} item(s)")
             AppLog.log("HamSedaFileTransfer", "document picker returned ${selected.size} item(s)")
-            val retainedUris = mutableListOf<Uri>()
-            var permissionFailure: Throwable? = null
-            for (uri in selected) {
-                if (permissionFailure != null) break
-                runCatching {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                }.onSuccess {
-                    retainedUris += uri
-                }.onFailure { error ->
-                    permissionFailure = error
-                }
-            }
-            if (permissionFailure != null) {
-                retainedUris.forEach { uri ->
-                    runCatching {
-                        context.contentResolver.releasePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
+            if (selected.size > LocalSendTransferEngine.MAX_FILES_PER_OFFER) {
+                // Enforce the cap before taking any persistable grants:
+                // granting (and later releasing) access for a batch that
+                // will be rejected anyway wastes the limited grant quota.
+                engine.rejectOversizedSelection()
+            } else {
+                // Taking persistable grants is binder IPC per file; keep it
+                // off the main thread so a large selection cannot jank the UI.
+                scope.launch(Dispatchers.IO) {
+                    val retainedUris = mutableListOf<Uri>()
+                    var failedCount = 0
+                    // NonCancellable: leaving/rotating the screen in the
+                    // brief grant-taking window must not drop the batch or
+                    // leak half-taken persistable grants.
+                    withContext(NonCancellable) {
+                        for (uri in selected) {
+                            runCatching {
+                                context.contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            }.onSuccess {
+                                retainedUris += uri
+                            }.onFailure { error ->
+                                // One file without a persistable grant must
+                                // not cancel the whole batch: skip and
+                                // report it, keep the rest.
+                                failedCount++
+                                android.util.Log.w(
+                                    "FileTransferScreen",
+                                    "could not retain access to one selected document; skipping it",
+                                    error,
+                                )
+                            }
+                        }
+                        if (failedCount > 0) {
+                            AppLog.log(
+                                "HamSedaFileTransfer",
+                                "document picker access failed for $failedCount of ${selected.size} file(s); " +
+                                    "continuing with ${retainedUris.size}",
+                            )
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    pickerPermissionFailedMessage,
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                        if (retainedUris.isNotEmpty()) {
+                            // The engine owns this job, so leaving/recreating the screen cannot cancel the upload.
+                            engine.sendFilesInBackground(retainedUris)
+                        }
                     }
                 }
-                android.util.Log.w("FileTransferScreen", "could not retain selected document access", permissionFailure)
-                AppLog.log("HamSedaFileTransfer", "document picker access could not be retained; batch not started")
-                android.widget.Toast.makeText(
-                    context,
-                    pickerPermissionFailedMessage,
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-            } else {
-                // The engine owns this job, so leaving/recreating the screen cannot cancel the upload.
-                engine.sendFilesInBackground(selected)
             }
         }
     }
@@ -395,7 +420,7 @@ private fun IncomingFileOfferCard(
                 Text(
                     text = stringResource(
                         R.string.file_transfer_offer_fingerprint,
-                        fingerprint.chunked(4).joinToString(" "),
+                        "\u2066" + fingerprint.chunked(4).joinToString(" ") + "\u2069", // LRI/PDI: keep group order in RTL
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

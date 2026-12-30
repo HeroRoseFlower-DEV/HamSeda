@@ -132,6 +132,109 @@ class FloorControlTest {
     }
 
     @Test
+    fun `glare loser yields and grants the peer`() {
+        // Both sides pressed PTT at once; we lose the tie-break, so our
+        // pending request is cancelled and the peer transmits first —
+        // instead of both sides denying each other and nobody talking.
+        val clock = Clock()
+        val (c, events) = controller(clock)
+        assertTrue(c.requestFloor())
+        assertTrue(c.onPeerRequest(winsGlare = false))
+        assertEquals(FloorController.Holder.PEER, c.holder)
+        assertFalse(c.selfRequestPending)
+        assertTrue(events.last() is FloorController.Event.PeerTookFloor)
+        // The winner's DENY of our original request is then a no-op.
+        c.onDeny(DenyReason.PEER_BUSY)
+        assertEquals(FloorController.Holder.PEER, c.holder)
+    }
+
+    @Test
+    fun `glare winner denies the peer and keeps its request`() {
+        val clock = Clock()
+        val (c, _) = controller(clock)
+        assertTrue(c.requestFloor())
+        assertFalse(c.onPeerRequest(winsGlare = true))
+        assertEquals(FloorController.Holder.NONE, c.holder)
+        assertTrue(c.selfRequestPending)
+        assertTrue(c.onGrant(30_000))
+        assertEquals(FloorController.Holder.SELF, c.holder)
+    }
+
+    @Test
+    fun `late grant after release is reported not accepted`() {
+        // Caller answers FLOOR_RELEASE on false so the peer is freed at
+        // once instead of waiting out its lease.
+        val clock = Clock()
+        val (c, _) = controller(clock)
+        assertTrue(c.requestFloor())
+        c.cancelRequest() // PTT released before GRANT arrived
+        assertFalse(c.onGrant(30_000))
+        assertEquals(FloorController.Holder.NONE, c.holder)
+    }
+
+    @Test
+    fun `peer holding floor with continuous audio is capped`() {
+        val clock = Clock()
+        val (c, events) = controller(clock)
+        assertTrue(c.onPeerRequest())
+        // Peer streams continuously, extending its lease every 10 s...
+        var elapsed = 0L
+        while (elapsed < FloorController.MAX_PEER_HOLD_MS) {
+            clock.now += 10_000
+            elapsed += 10_000
+            if (elapsed < FloorController.MAX_PEER_HOLD_MS) {
+                assertTrue("audio before cap must play", c.onPeerAudio())
+                assertEquals(FloorController.Holder.PEER, c.holder)
+            }
+        }
+        // ...but past the continuous-hold cap the floor is released
+        // locally and further audio is refused.
+        assertFalse(c.onPeerAudio())
+        assertEquals(FloorController.Holder.NONE, c.holder)
+        assertTrue(events.last() is FloorController.Event.PeerReleasedFloor)
+        assertFalse(c.onPeerAudio())
+    }
+
+    @Test
+    fun `cap release starts a cooldown before peer can re-take floor`() {
+        val clock = Clock()
+        val (c, _) = controller(clock)
+        assertTrue(c.onPeerRequest())
+        clock.now += FloorController.MAX_PEER_HOLD_MS + 1
+        c.checkTimeouts() // cap release even though lease was extended
+        assertEquals(FloorController.Holder.NONE, c.holder)
+        assertFalse(
+            "immediate re-request must be denied during cooldown",
+            c.onPeerRequest(),
+        )
+        clock.now += FloorController.PEER_CAP_COOLDOWN_MS + 1
+        assertTrue(c.onPeerRequest())
+        assertEquals(FloorController.Holder.PEER, c.holder)
+    }
+
+    @Test
+    fun `normal peer release has no cooldown`() {
+        val clock = Clock()
+        val (c, _) = controller(clock)
+        assertTrue(c.onPeerRequest())
+        clock.now += 5_000
+        c.onPeerRelease()
+        assertTrue(c.onPeerRequest())
+    }
+
+    @Test
+    fun `floor retry backoff grows, caps, and includes jitter`() {
+        assertEquals(200L, FloorController.retryDelayMs(0, 0))
+        assertEquals(450L, FloorController.retryDelayMs(0, 250))
+        assertEquals(400L, FloorController.retryDelayMs(1, 0))
+        assertEquals(800L, FloorController.retryDelayMs(2, 0))
+        assertEquals(1_600L, FloorController.retryDelayMs(3, 0))
+        assertEquals(2_000L, FloorController.retryDelayMs(4, 0))
+        assertEquals(2_250L, FloorController.retryDelayMs(99, 250))
+        assertEquals(200L, FloorController.retryDelayMs(-1, -50))
+    }
+
+    @Test
     fun `ptt press racing peer request never grants both sides`() {
         // The audit's M6 scenario: requestFloor() setting selfRequestPending
         // racing onPeerRequest() on another thread. Exactly one side must win:

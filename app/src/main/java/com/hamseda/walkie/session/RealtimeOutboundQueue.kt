@@ -15,11 +15,18 @@ internal fun isAudioFrameExpired(ageNanos: Long, maxAgeNanos: Long): Boolean {
  * Control messages are retained where possible and can displace audio at the
  * total queue cap; a control-only full queue rejects rather than silently
  * deleting an earlier control.
+ *
+ * Exception: a *critical* control (handshake frames whose loss hangs the
+ * session until timeout) may also evict the oldest non-critical queued
+ * control when no audio can be displaced. It is rejected only when every
+ * queued item is itself critical — the caller must then fail fast instead
+ * of silently dropping it.
  */
 internal class RealtimeOutboundQueue<T>(
     private val maxPending: Int,
     private val maxPendingAudio: Int,
     private val isAudio: (T) -> Boolean,
+    private val isCritical: (T) -> Boolean = { false },
     private val onDiscard: (T) -> Unit = {},
 ) {
     private val queue = ArrayDeque<T>()
@@ -35,7 +42,7 @@ internal class RealtimeOutboundQueue<T>(
         @Synchronized get() = droppedAudio
 
     @Synchronized
-    fun offer(item: T): Boolean {
+    fun offer(item: T, critical: Boolean = false): Boolean {
         val audio = isAudio(item)
         if (audio && queuedAudio >= maxPendingAudio) {
             if (!removeOldestAudio()) {
@@ -45,7 +52,9 @@ internal class RealtimeOutboundQueue<T>(
             }
         }
         while (queue.size >= maxPending) {
-            if (!removeOldestAudio()) {
+            if (!removeOldestAudio() &&
+                !(critical && removeOldestNonCriticalControl())
+            ) {
                 if (audio) droppedAudio++
                 onDiscard(item)
                 return false
@@ -54,6 +63,21 @@ internal class RealtimeOutboundQueue<T>(
         queue.addLast(item)
         if (audio) queuedAudio++
         return true
+    }
+
+    /**
+     * Puts previously-polled items back at the head, preserving their order.
+     * Used when a stale sender coroutine dequeued a newer session's message:
+     * the message must go back for the current sender, not be dropped or
+     * sent out of order. Bypasses the caps (the items were just removed) and
+     * never discards.
+     */
+    @Synchronized
+    fun requeueFirst(items: List<T>) {
+        for (item in items.asReversed()) {
+            queue.addFirst(item)
+            if (isAudio(item)) queuedAudio++
+        }
     }
 
     @Synchronized
@@ -104,6 +128,20 @@ internal class RealtimeOutboundQueue<T>(
 
     @Synchronized
     fun pendingAudioFrames(): Int = queuedAudio
+
+    /** Evicts the oldest queued non-critical control to make room for a critical one. */
+    private fun removeOldestNonCriticalControl(): Boolean {
+        val iterator = queue.iterator()
+        while (iterator.hasNext()) {
+            val candidate = iterator.next()
+            if (!isAudio(candidate) && !isCritical(candidate)) {
+                iterator.remove()
+                onDiscard(candidate)
+                return true
+            }
+        }
+        return false
+    }
 
     private fun removeOldestAudio(): Boolean {
         val iterator = queue.iterator()

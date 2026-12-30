@@ -63,10 +63,21 @@ class AndroidPeerIdentityStore(context: Context) : PeerIdentityStore {
         val encoded = Base64.encodeToString(publicKey, Base64.NO_WRAP)
         synchronized(KEY_LOCK) {
             if (prefs.contains(key)) {
-                val old = prefs.getString(key, null) ?: return false
-                val oldBytes = runCatching { Base64.decode(old, Base64.NO_WRAP) }.getOrNull()
-                    ?: return false
-                return try { MessageDigest.isEqual(oldBytes, publicKey) } finally { oldBytes.fill(0) }
+                val old = prefs.getString(key, null)
+                val oldBytes = old?.let {
+                    runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull()
+                }
+                if (oldBytes != null) {
+                    return try {
+                        MessageDigest.isEqual(oldBytes, publicKey)
+                    } finally {
+                        oldBytes.fill(0)
+                    }
+                }
+                // Corrupt/undecodable pin record: pinPeer is only called
+                // after a successful SAS confirmation, so treat the record
+                // as absent and repair it below instead of refusing to pin
+                // forever (which forced SAS on every session).
             }
             if (!prefs.edit().putString(key, encoded).commit()) return false
             val verify = trustedPublicKey(identityId) ?: return false

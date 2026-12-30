@@ -269,12 +269,17 @@ private fun HamSedaRoot(
 
     // Incoming file offers interrupt the current content screen so the
     // receiver sees the sender and full manifest before any bytes are sent.
-    LaunchedEffect(pendingFileOffer?.id, screen) {
-        if (pendingFileOffer != null &&
-            screen != Screen.LOADING &&
-            screen != Screen.PROFILE_SETUP &&
-            screen != Screen.FILES
-        ) {
+    // Keyed on the offer id and only on whether navigation is currently
+    // blocked (profile gate / SAS pairing): keying on `screen` itself would
+    // re-fire on every manual navigation and trap the user in FILES until
+    // the offer resolves, and yanking the user out of PAIRING would make
+    // SAS confirmation unreachable. When a blocking screen resolves, the
+    // boolean flips and the pending offer navigates then.
+    val offerNavBlocked = screen == Screen.LOADING ||
+        screen == Screen.PROFILE_SETUP ||
+        screen == Screen.PAIRING
+    LaunchedEffect(pendingFileOffer?.id, offerNavBlocked) {
+        if (pendingFileOffer != null && !offerNavBlocked && screen != Screen.FILES) {
             screen = Screen.FILES
         }
     }

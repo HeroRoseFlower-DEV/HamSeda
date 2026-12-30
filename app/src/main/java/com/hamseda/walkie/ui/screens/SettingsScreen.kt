@@ -366,7 +366,7 @@ fun SettingsScreen(
                                 // SHA-256 of the identity public key, a
                                 // different value for the same peer.)
                                 text = peer.identityIdHex.lowercase(java.util.Locale.ROOT)
-                                    .chunked(4).joinToString(" ").toFaDigits(),
+                                    .chunked(4).joinToString(" ").toFaDigits().let { "\u2066$it\u2069" }, // LRI/PDI: match pairing screen order in RTL
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

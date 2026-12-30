@@ -50,6 +50,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 
 /**
  * Authenticated one-to-one voice session over an attached [Transport].
@@ -193,6 +194,8 @@ class SessionManager(
     private var collectJob: Job? = null
     private var transportWatchJob: Job? = null
     private var livenessJob: Job? = null
+    /** Pending floor re-request after a DENY while PTT is still held. */
+    private var floorRetryJob: Job? = null
     /** True once the attached transport connected in this session attempt. */
     private var transportWasConnected = false
 
@@ -270,11 +273,15 @@ class SessionManager(
 
     /**
      * Monotonic session generation (HS-07). Incremented on every
-     * attachTransport; delayed async callbacks (deadlines, handshake steps)
-     * capture the generation and no-op if it changed, so a stale callback
-     * from an old session can never mutate a newer one.
+     * attachTransport AND on detach/close, so cancelling a collector,
+     * watcher, or sender also invalidates it: those coroutines are cancelled
+     * without join (attach is synchronous), and a zombie still executing
+     * sync/blocked code must not leak frames or state into the next session.
+     * Every long-lived coroutine and delayed callback captures the generation
+     * and no-ops (or requeues, for the sender) if it changed. Volatile: read
+     * and written from UI, reader, sender, and teardown threads.
      */
-    private var sessionGeneration = 0L
+    @Volatile private var sessionGeneration = 0L
     // Monotonic timestamps used only for aggregate session lifecycle diagnostics.
     // Null means the corresponding phase was never reached in this attempt.
     @Volatile private var attemptStartedAtMs: Long? = null
@@ -285,7 +292,15 @@ class SessionManager(
 
     private var lastPeerSeen: Long = 0
     private var lastLevelPush: Long = 0
-    private var pttHeld = false
+    /** Physical PTT state; written on the UI thread, read on reader/liveness threads. */
+    @Volatile private var pttHeld = false
+    /**
+     * PTT is held but the floor is not ours yet (peer busy, glare yield, or
+     * DENY): re-request automatically when the floor frees / after backoff,
+     * instead of requiring the user to release and re-press.
+     */
+    @Volatile private var pttRequestQueued = false
+    @Volatile private var floorRetryAttempt = 0
 
     // Inter-arrival telemetry after authentication/replay checks, before jitter insertion.
     private var lastAudioReceiveAtNanos = 0L
@@ -311,7 +326,19 @@ class SessionManager(
     // A conflated signal wakes the consumer without creating a coroutine per frame.
 
     private sealed interface OutboundMsg {
-        data class Plain(val type: Byte, val payload: ByteArray) : OutboundMsg
+        /**
+         * Session generation at enqueue. A sender only ever sends messages
+         * of its own generation: stale-session messages are wiped, and a
+         * zombie sender that dequeued a newer session's message requeues it
+         * for the current sender instead of dropping/reordering it.
+         */
+        val generation: Long
+
+        data class Plain(
+            val type: Byte,
+            val payload: ByteArray,
+            override val generation: Long,
+        ) : OutboundMsg
         data class Sealed(
             val type: Byte,
             val codecId: Byte,
@@ -320,6 +347,7 @@ class SessionManager(
             val key: ByteArray,
             val role: Byte,
             val plaintext: ByteArray,
+            override val generation: Long,
             /** Monotonic enqueue time; used only for aggregate real-time diagnostics. */
             val enqueuedAtNanos: Long = System.nanoTime(),
         ) : OutboundMsg
@@ -329,6 +357,7 @@ class SessionManager(
         maxPending = MAX_PENDING_OUTBOUND_MESSAGES,
         maxPendingAudio = MAX_QUEUED_AUDIO_FRAMES,
         isAudio = { isAudioMessage(it) },
+        isCritical = { isCriticalMessage(it) },
         onDiscard = ::wipeOutboundMessage,
     )
     private val outboundSignal = Channel<Unit>(capacity = Channel.CONFLATED)
@@ -351,6 +380,17 @@ class SessionManager(
     private fun isAudioMessage(msg: OutboundMsg): Boolean =
         msg is OutboundMsg.Sealed && msg.type == MessageType.AUDIO
 
+    /**
+     * Handshake frames whose silent loss hangs the session until a deadline:
+     * they may evict non-critical queued controls, and their enqueue failure
+     * fails the session fast (see enqueuePlain/enqueueControl callers).
+     */
+    private fun isCriticalMessage(msg: OutboundMsg): Boolean = when (msg) {
+        is OutboundMsg.Plain -> true // HELLO / KEY_COMMIT / KEY_EXCHANGE only
+        is OutboundMsg.Sealed ->
+            msg.type == MessageType.KEY_CONFIRM || msg.type == MessageType.SAS_CONFIRM
+    }
+
     /** Clear queued plaintext after send, eviction, rejection, or cancellation. */
     private fun wipeOutboundMessage(msg: OutboundMsg) {
         when (msg) {
@@ -370,8 +410,12 @@ class SessionManager(
         }
     }
 
-    private suspend fun nextOutbound(): OutboundMsg {
+    /** Null when this sender's generation went stale while waiting. */
+    private suspend fun nextOutbound(generation: Long): OutboundMsg? {
         while (true) {
+            // Check before polling: a zombie sender woken by a newer
+            // session's signal must exit without stealing its message.
+            if (generation != sessionGeneration) return null
             outboundQueue.poll()?.let { return it }
             // Producers enqueue under the queue lock and then signal. A signal
             // between poll() and receive() is retained by the conflated channel.
@@ -379,26 +423,31 @@ class SessionManager(
         }
     }
 
-    private fun enqueueOutbound(msg: OutboundMsg): Boolean {
-        val accepted = outboundQueue.offer(msg)
+    private fun enqueueOutbound(msg: OutboundMsg, critical: Boolean = false): Boolean {
+        val accepted = outboundQueue.offer(msg, critical)
         if (accepted) outboundSignal.trySend(Unit)
         return accepted
     }
 
-    private fun startSender() {
+    /**
+     * Starts the single outbound sender for [generation] on transport [t],
+     * both captured: a previous sender cancelled without join can neither
+     * send on the new transport nor consume the new session's messages
+     * (see the generation handling in the loop). It may still be blocked
+     * inside sendFrames on the OLD transport — those frames go to the old
+     * peer and cannot be recalled; teardown's bounded join is the mitigation.
+     */
+    private fun startSender(t: Transport, generation: Long) {
         senderJob?.cancel()
         senderJob = null
         drainOutbound()
         resetAudioTimingWindow()
         sequenceExhaustionTriggered.set(false)
         senderJob = scope.launch {
-            while (isActive && !sequenceExhaustionTriggered.get()) {
-                val first = nextOutbound()
-                val t = transport
-                if (t == null) {
-                    wipeOutboundMessage(first)
-                    break
-                }
+            while (isActive && generation == sessionGeneration &&
+                !sequenceExhaustionTriggered.get()
+            ) {
+                val first = nextOutbound(generation) ?: break
                 val batch = ArrayList<OutboundMsg>(MAX_BLUETOOTH_AUDIO_BATCH_FRAMES)
                 batch.add(first)
                 if (t.type == com.hamseda.walkie.transport.TransportType.BLUETOOTH &&
@@ -410,7 +459,31 @@ class SessionManager(
                         outboundQueue.pollConsecutiveAudio(MAX_BLUETOOTH_AUDIO_BATCH_FRAMES - 1),
                     )
                 }
-                sendOutboundBatch(batch, t)
+                // Generation partition, re-checked after dequeue: our own
+                // messages send in order; stale-session messages are wiped;
+                // a newer session's messages (dequeued by this zombie in the
+                // check/poll race) go back to the head for its sender.
+                val currentGeneration = sessionGeneration
+                val mine = ArrayList<OutboundMsg>(batch.size)
+                val requeue = ArrayList<OutboundMsg>()
+                for (msg in batch) {
+                    when (msg.generation) {
+                        generation -> mine.add(msg)
+                        currentGeneration -> requeue.add(msg)
+                        else -> wipeOutboundMessage(msg)
+                    }
+                }
+                if (requeue.isNotEmpty()) {
+                    outboundQueue.requeueFirst(requeue)
+                    outboundSignal.trySend(Unit)
+                }
+                if (generation != sessionGeneration) {
+                    // Went stale while dequeuing: never send, even our own
+                    // (now old-session) messages, into the new session.
+                    mine.forEach(::wipeOutboundMessage)
+                    break
+                }
+                if (mine.isNotEmpty()) sendOutboundBatch(mine, t)
             }
         }
     }
@@ -642,8 +715,13 @@ class SessionManager(
         drainOutbound()
     }
 
+    /** Plain frames are handshake-critical; callers fail fast on false. */
     private fun enqueuePlain(type: Byte, payload: ByteArray): Boolean {
-        if (!enqueueOutbound(OutboundMsg.Plain(type, payload))) {
+        if (!enqueueOutbound(
+                OutboundMsg.Plain(type, payload, sessionGeneration),
+                critical = true,
+            )
+        ) {
             payload.fill(0)
             Log.w(TAG, "outbound queue full; dropping plain frame type=$type")
             return false
@@ -669,6 +747,7 @@ class SessionManager(
             key = k.controlKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         if (!enqueueOutbound(msg)) {
             Log.w(TAG, "outbound queue full; dropping messaging frame type=$type")
@@ -677,12 +756,17 @@ class SessionManager(
         return true
     }
 
-    /** Takes ownership of the input buffer, which is cleared after copying. */
-    private fun enqueueControl(type: Byte, plaintext: ByteArray) {
+    /**
+     * Takes ownership of the input buffer, which is cleared after copying.
+     * @return false if not queued. KEY_CONFIRM/SAS_CONFIRM are critical:
+     * they evict non-critical queued controls, and their callers must fail
+     * the session fast on false instead of hanging until a deadline.
+     */
+    private fun enqueueControl(type: Byte, plaintext: ByteArray): Boolean {
         val k = hs.keys
         if (k == null) {
             plaintext.fill(0)
-            return
+            return false
         }
         val msg = OutboundMsg.Sealed(
             type = type,
@@ -691,11 +775,16 @@ class SessionManager(
             key = k.controlKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         plaintext.fill(0)
-        if (!enqueueOutbound(msg)) {
+        val critical = type == MessageType.KEY_CONFIRM ||
+            type == MessageType.SAS_CONFIRM
+        if (!enqueueOutbound(msg, critical)) {
             Log.w(TAG, "outbound queue full; dropping control frame type=$type")
+            return false
         }
+        return true
     }
 
     /**
@@ -712,6 +801,7 @@ class SessionManager(
             key = k.audioKey,
             role = hs.myRole,
             plaintext = plaintext.copyOf(),
+            generation = sessionGeneration,
         )
         if (!enqueueOutbound(msg)) {
             Log.w(TAG, "realtime audio queue rejected a frame (pending=" + outboundQueue.size() + ")")
@@ -753,16 +843,18 @@ class SessionManager(
         AppLog.log(TAG, "outgoing session start via ${t.type}")
         hs.myCodecPref = resolveCodecPref(t, codecPref)
         attachTransport(t, peer.displayName)
+        val generation = sessionGeneration
         // The transport may already report CONNECTED (peer connected first);
         // the state-flow collector below only fires on *changes*.
-        if (t.state.value == TransportState.CONNECTED) beginHandshake()
+        if (t.state.value == TransportState.CONNECTED) beginHandshake(generation)
         scope.launch {
             try {
                 t.connect(peer)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(SessionError.TRANSPORT_LOST)
+                // A late failure of an old attempt must not fail a newer one.
+                if (sessionGeneration == generation) fail(SessionError.TRANSPORT_LOST)
             }
         }
     }
@@ -786,7 +878,7 @@ class SessionManager(
         val listenerGeneration = sessionGeneration
         // The transport may already report CONNECTED (peer connected first);
         // the state-flow collector below only fires on *changes*.
-        if (t.state.value == TransportState.CONNECTED) beginHandshake()
+        if (t.state.value == TransportState.CONNECTED) beginHandshake(listenerGeneration)
         scope.launch {
             try {
                 t.listen()
@@ -804,7 +896,9 @@ class SessionManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(SessionError.TRANSPORT_LOST)
+                if (sessionGeneration == listenerGeneration) {
+                    fail(SessionError.TRANSPORT_LOST)
+                }
             }
         }
     }
@@ -833,25 +927,35 @@ class SessionManager(
     private fun attachTransport(t: Transport, peerName: String) {
         detachTransport()
         sessionGeneration++
+        val generation = sessionGeneration
         attemptStartedAtMs = elapsedClock()
         transportConnectedAtMs = null
         sessionEstablishedAtMs = null
-        startSender()
         transport = t
+        startSender(t, generation)
         _peerName.value = peerName
         _transportType.value = t.type
         _error.value = null
         transportWasConnected = false
-        AppLog.log(TAG, "session attempt=$sessionGeneration started (transport=${t.type})")
+        AppLog.log(TAG, "session attempt=$generation started (transport=${t.type})")
         // The transport's inbound SharedFlow is intentionally unbuffered so
         // slow frame processing backpressures the reader rather than queueing a
         // second's worth of stale voice. Subscribe synchronously before the state
         // watcher starts the handshake or connect()/listen() can produce frames.
+        // Both collectors capture the generation: cancelled without join, a
+        // zombie emission from the previous attempt is dropped, not processed
+        // into this session.
         collectJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            t.incomingFrames.collect { bytes -> onRawFrame(bytes) }
+            t.incomingFrames.collect { bytes -> onRawFrame(bytes, generation) }
         }
         transportWatchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             t.state.collect { st ->
+                // Serialized with detachTransport's generation increment
+                // (same lock as onRawFrame): a stale watcher either runs
+                // entirely before the increment or sees it and drops out —
+                // it cannot fail/end/begin a newer session.
+                synchronized(handshakeFrameLock) {
+                if (generation != sessionGeneration) return@synchronized
                 _transportState.value = st
                 when (st) {
                     TransportState.CONNECTED -> {
@@ -863,11 +967,13 @@ class SessionManager(
                                 ?.let { (connectedAt - it).coerceAtLeast(0L) } ?: -1L
                             AppLog.log(
                                 TAG,
-                                "session transport connected: attempt=$sessionGeneration, " +
+                                "session transport connected: attempt=$generation, " +
                                     "transport=${t.type}, elapsedMs=$setupMs",
                             )
                         }
-                        if (_phase.value == Phase.CONNECTING_TRANSPORT) beginHandshake()
+                        if (_phase.value == Phase.CONNECTING_TRANSPORT) {
+                            beginHandshake(generation)
+                        }
                     }
                     TransportState.FAILED -> {
                         if (_phase.value != Phase.IDLE && _phase.value != Phase.ENDED) {
@@ -885,14 +991,24 @@ class SessionManager(
                     }
                     else -> Unit
                 }
+                }
             }
         }
     }
 
     private fun detachTransport() {
+        // Invalidate the old generation FIRST, serialized with inbound-frame
+        // processing: an in-flight onRawFrame finishes before the increment,
+        // and anything queued behind it sees the new generation and drops
+        // out. Cancellation alone (no join) cannot guarantee that.
+        synchronized(handshakeFrameLock) { sessionGeneration++ }
         stopSender()
         collectJob?.cancel(); collectJob = null
         transportWatchJob?.cancel(); transportWatchJob = null
+        livenessJob?.cancel(); livenessJob = null
+        floorRetryJob?.cancel(); floorRetryJob = null
+        pttRequestQueued = false
+        floorRetryAttempt = 0
         transport = null
     }
 
@@ -908,22 +1024,40 @@ class SessionManager(
         // Queue the final SAS confirmation and claim ENTERING_SESSION while
         // serialized against inbound frames. A fast peer cannot send PROFILE
         // into the old SAS-phase dispatcher between these two operations.
-        enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
+        if (!enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))) {
+            fail(SessionError.PROTOCOL_ERROR, "could not enqueue SAS_CONFIRM")
+            return@synchronized
+        }
         maybeEnterSession()
     }
 
     /** Push-to-talk button state. */
     fun setPttPressed(pressed: Boolean) {
         pttHeld = pressed
+        if (!pressed) {
+            // Releasing cancels any queued/retried request. If a GRANT is
+            // already in flight it will be answered with FLOOR_RELEASE on
+            // arrival (see FLOOR_GRANT handling), freeing the peer at once
+            // instead of after its lease.
+            pttRequestQueued = false
+            floorRetryAttempt = 0
+            floorRetryJob?.cancel(); floorRetryJob = null
+        }
         if (_phase.value != Phase.IN_SESSION) return
         if (pressed) {
             if (_isTransmitting.value || floor.selfRequestPending) return
+            floorRetryAttempt = 0
             if (floor.holder == FloorController.Holder.PEER) {
+                // Queue the request: if PTT is still held when the peer
+                // releases, we take the floor without a re-press.
+                pttRequestQueued = true
                 _error.value = SessionError.PEER_BUSY
                 return
             }
             if (floor.requestFloor()) {
                 enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+            } else if (pttHeld) {
+                pttRequestQueued = true
             }
         } else {
             floor.cancelRequest()
@@ -933,6 +1067,62 @@ class SessionManager(
                 enqueueControl(MessageType.FLOOR_RELEASE, ByteArray(0))
             }
         }
+    }
+
+    /**
+     * Re-request the floor after a DENY while PTT stays held (glare against
+     * a peer that does not yield, or a busy peer). Randomized exponential
+     * backoff desynchronizes the two sides; bounded attempts, and every
+     * wakeup re-checks generation/phase/PTT so a stale retry can never
+     * request the floor in a newer session or after release.
+     */
+    private fun scheduleFloorRetry() {
+        if (!pttHeld || _phase.value != Phase.IN_SESSION) return
+        pttRequestQueued = true
+        if (floorRetryAttempt >= FloorController.MAX_FLOOR_RETRY_ATTEMPTS) {
+            // Stop polling, but stay queued: a later peer release still
+            // re-requests while PTT is held.
+            return
+        }
+        val generation = sessionGeneration
+        val delayMs = FloorController.retryDelayMs(
+            floorRetryAttempt,
+            Random.nextLong(0L, 251L),
+        )
+        floorRetryAttempt++
+        floorRetryJob?.cancel()
+        floorRetryJob = scope.launch {
+            delay(delayMs)
+            if (generation != sessionGeneration || !pttHeld ||
+                _phase.value != Phase.IN_SESSION ||
+                _isTransmitting.value || floor.selfRequestPending
+            ) return@launch
+            if (floor.holder == FloorController.Holder.PEER) {
+                // Peer is transmitting; PeerReleasedFloor re-requests for us.
+                pttRequestQueued = true
+                return@launch
+            }
+            if (floor.requestFloor()) {
+                enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+            }
+        }
+    }
+
+    /**
+     * Deterministic glare tie-break, computed identically on both sides from
+     * the identity IDs exchanged in KEY_EXCHANGE: the side with the smaller
+     * ID wins. Missing/equal IDs fall back to legacy deny + DENY retry.
+     */
+    private fun localWinsGlare(): Boolean {
+        val mine = hs.myIdentityId
+        val peer = hs.peerIdentityId ?: return true
+        if (mine.isEmpty() || peer.isEmpty()) return true
+        for (i in 0 until minOf(mine.size, peer.size)) {
+            val a = mine[i].toInt() and 0xFF
+            val b = peer[i].toInt() and 0xFF
+            if (a != b) return a < b
+        }
+        return true
     }
 
     fun clearError() {
@@ -969,9 +1159,10 @@ class SessionManager(
         if (notifyPeer && hs.keys != null) {
             enqueueControl(MessageType.DISCONNECT, byteArrayOf(disconnectReason))
         }
+        val generation = sessionGeneration
         scope.launch {
             delay(150) // best-effort flush before socket close
-            teardown(error)
+            teardown(error, generation)
         }
     }
 
@@ -1007,7 +1198,16 @@ class SessionManager(
         _peerIdentityFingerprint.value = null
     }
 
-    private suspend fun teardown(error: SessionError?) = teardownMutex.withLock {
+    private suspend fun teardown(error: SessionError?, generation: Long) =
+        teardownMutex.withLock {
+        // A teardown queued for an old attempt (e.g. endSession's flush
+        // delay, overtaken by close() + a fresh session) must not tear down
+        // the newer session. Checked once at entry: detachTransport below
+        // increments the generation as part of this teardown.
+        if (generation != sessionGeneration) {
+            AppLog.log(TAG, "stale teardown skipped (attempt=$generation)")
+            return@withLock
+        }
         cancelDeadlines()
         stopTransmit()
         stopSenderAndJoin() // flush-then-wipe: join the sender before hs.keys are wiped below
@@ -1081,8 +1281,15 @@ class SessionManager(
         // was ever scheduled — its callback would never fire.
         try {
             cancelDeadlines()
-            synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
+            // Invalidate collectors/sender/queued teardowns of this attempt
+            // immediately, serialized with inbound-frame processing.
+            synchronized(handshakeFrameLock) {
+                sessionGeneration++
+                clearPendingSessionFramesLocked()
+            }
             stopSender()
+            floorRetryJob?.cancel(); floorRetryJob = null
+            pttRequestQueued = false
             runOnAudioExecutor {
                 try { audio.stopCapture() } catch (e: Exception) { Log.w(TAG, "close: stopCapture failed: ${e.javaClass.simpleName}") }
                 try { audio.stopPlayback() } catch (e: Exception) { Log.w(TAG, "close: stopPlayback failed: ${e.javaClass.simpleName}") }
@@ -1162,12 +1369,15 @@ class SessionManager(
 
     // ------------------------------------------------------- handshake
 
-    private fun beginHandshake() {
+    private fun beginHandshake(generation: Long) {
         synchronized(handshakeFrameLock) {
+        // A stale watcher/collector must not start a handshake for a newer
+        // (or already-ended) attempt.
+        if (generation != sessionGeneration) return@synchronized
         // A CONNECTED state callback and the first inbound HELLO can race on
         // different dispatcher threads. Keep startup atomic with inbound frame
         // processing so the commitment/reveal exchange cannot overtake local HELLO.
-        if (handshakeStarted) return
+        if (handshakeStarted) return@synchronized
         handshakeStarted = true
         clearPendingSessionFramesLocked()
         // Per-attempt handshake state: single source of truth is
@@ -1214,7 +1424,10 @@ class SessionManager(
         // Queue our protocol preamble before another thread can process the
         // peer HELLO and enqueue KEY_COMMIT. The sender serializes this FIFO.
         val hello = byteArrayOf(Protocol.VERSION, hs.myCodecPref)
-        enqueuePlain(MessageType.HELLO, hello)
+        if (!enqueuePlain(MessageType.HELLO, hello)) {
+            fail(SessionError.PROTOCOL_ERROR, "could not enqueue HELLO")
+            return@synchronized
+        }
         Log.i(TAG, "handshake started, HELLO sent")
         val handshakeElapsedMs = attemptStartedAtMs
             ?.let { (elapsedClock() - it).coerceAtLeast(0L) } ?: -1L
@@ -1305,8 +1518,12 @@ class SessionManager(
         if (drained > 0) AppLog.log(TAG, "processed $drained buffered session frame(s) after audio initialization")
     }
 
-    private fun onRawFrame(bytes: ByteArray) {
+    private fun onRawFrame(bytes: ByteArray, generation: Long) {
         synchronized(handshakeFrameLock) {
+        // Drop frames from a previous attempt's collector (cancelled without
+        // join). Checked under the lock detachTransport increments under, so
+        // a frame either processes entirely before detach or not at all.
+        if (generation != sessionGeneration) return@synchronized
         // An inbound frame proves that the transport's data path is already
         // usable, even if its CONNECTED state update is still queued behind the
         // socket-reader callback. Starting the handshake only when state ==
@@ -1321,7 +1538,7 @@ class SessionManager(
                 "starting handshake on first inbound frame before transport-state observer " +
                     "(transportState=$observedState)",
             )
-            beginHandshake()
+            beginHandshake(generation)
         }
 
         val frame = try {
@@ -1715,11 +1932,16 @@ class SessionManager(
             if (!hs.keyConfirmSent) {
                 hs.keyConfirmSent = true
                 val confirmPayload = transcript + byteArrayOf(if (hs.peerIdentityWasTrusted) 1 else 0)
-                try {
+                val enqueued = try {
                     enqueueControl(MessageType.KEY_CONFIRM, confirmPayload)
                 } finally {
                     confirmPayload.fill(0)
                     transcript.fill(0)
+                }
+                if (!enqueued) {
+                    // Critical frame lost: fail now, not at handshake timeout.
+                    fail(SessionError.PROTOCOL_ERROR, "could not enqueue KEY_CONFIRM")
+                    return
                 }
             } else {
                 transcript.fill(0)
@@ -1876,7 +2098,10 @@ class SessionManager(
         if (mutuallyTrusted) {
             _sasCode.value = null
             selfSasConfirmed = true
-            enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))
+            if (!enqueueControl(MessageType.SAS_CONFIRM, ByteArray(0))) {
+                fail(SessionError.PROTOCOL_ERROR, "could not enqueue SAS_CONFIRM")
+                return
+            }
             AppLog.log(TAG, "both peer identities pinned; SAS skipped")
         } else {
             // Invariant: SAS is only computed after hs.keys are established.
@@ -1911,7 +2136,8 @@ class SessionManager(
         }
         if (shouldStart) {
             AppLog.log(TAG, "both SAS confirmations accepted; initializing audio devices")
-            cleanupScope.launch { enterSession() }
+            val generation = sessionGeneration
+            cleanupScope.launch { enterSession(generation) }
         }
     }
 
@@ -1971,8 +2197,11 @@ class SessionManager(
         }
     }
 
-    private fun enterSession() = synchronized(sessionEntryLock) {
+    private fun enterSession(generation: Long) = synchronized(sessionEntryLock) {
         // maybeEnterSession() already atomically claimed ENTERING_SESSION.
+        // A stale bring-up (previous attempt, overtaken by teardown/restart)
+        // must not initialize audio for the newer session.
+        if (generation != sessionGeneration) return@synchronized
         if (_phase.value != Phase.ENTERING_SESSION) return@synchronized
         cancelDeadlines()
         val initializedCodec = try {
@@ -2048,7 +2277,9 @@ class SessionManager(
         // newly arriving frame cannot overtake the frames buffered during audio setup.
         val entered = synchronized(handshakeFrameLock) {
             val transitioned = synchronized(lifecycleLock) {
-                if (_phase.value == Phase.ENTERING_SESSION) {
+                if (generation == sessionGeneration &&
+                    _phase.value == Phase.ENTERING_SESSION
+                ) {
                     _phase.value = Phase.IN_SESSION
                     true
                 } else false
@@ -2086,8 +2317,11 @@ class SessionManager(
                 "connectedToSessionMs=$connectedToSessionMs, transport=${transportType.value}",
         )
         livenessJob = scope.launch {
-            while (isActive && _phase.value == Phase.IN_SESSION) {
+            while (isActive && generation == sessionGeneration &&
+                _phase.value == Phase.IN_SESSION
+            ) {
                 delay(1_000)
+                if (generation != sessionGeneration) return@launch
                 floor.checkTimeouts()
                 val now = elapsedClock()
                 val peerSilenceMs = now - lastPeerSeen
@@ -2153,13 +2387,21 @@ class SessionManager(
             when (frame.type) {
                 MessageType.AUDIO -> {
                     if (floor.holder != FloorController.Holder.PEER) return
-                    floor.onPeerAudio()
+                    // False at the continuous-hold cap: floor released
+                    // locally, drop this and further audio until it cycles.
+                    if (!floor.onPeerAudio()) return
                     recordAudioReceiveTiming()
                     // JitterBuffer owns a copy; this decrypted temporary is cleared below.
                     jitter.push(receivedAudioSeq++, plaintext)
                 }
                 MessageType.FLOOR_REQUEST -> {
-                    val granted = floor.onPeerRequest()
+                    val wasPending = floor.selfRequestPending
+                    val granted = floor.onPeerRequest(localWinsGlare())
+                    if (granted && wasPending && pttHeld) {
+                        // Glare yield: we let the peer go first and take the
+                        // floor when it releases, PTT still held.
+                        pttRequestQueued = true
+                    }
                     _floorHolder.value = floor.holder
                     val t = if (granted) MessageType.FLOOR_GRANT else MessageType.FLOOR_DENY
                     val response = if (granted) {
@@ -2170,7 +2412,14 @@ class SessionManager(
                 }
                 MessageType.FLOOR_GRANT -> {
                     val lease = ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).int.toLong()
-                    floor.onGrant(lease)
+                    val accepted = floor.onGrant(lease)
+                    if (!accepted && floor.holder == FloorController.Holder.NONE) {
+                        // Late grant after PTT release: hand the floor back
+                        // immediately instead of leaving the peer locked for
+                        // its whole lease. (Duplicate grant while we hold
+                        // the floor is ignored — holder is SELF, not NONE.)
+                        enqueueControl(MessageType.FLOOR_RELEASE, ByteArray(0))
+                    }
                 }
                 MessageType.FLOOR_RELEASE -> {
                     floor.onPeerRelease()
@@ -2335,6 +2584,10 @@ class SessionManager(
         when (event) {
             is FloorController.Event.GrantedToSelf -> {
                 _floorHolder.value = FloorController.Holder.SELF
+                pttRequestQueued = false
+                floorRetryAttempt = 0
+                floorRetryJob?.cancel(); floorRetryJob = null
+                if (_error.value == SessionError.PEER_BUSY) _error.value = null
                 startTransmit()
             }
             FloorController.Event.SelfReleased -> {
@@ -2347,12 +2600,27 @@ class SessionManager(
             }
             is FloorController.Event.Denied -> {
                 _error.value = SessionError.PEER_BUSY
+                // Still holding PTT (e.g. glare): retry with backoff rather
+                // than leaving the user talking to nobody until re-press.
+                if (event.reason == DenyReason.PEER_BUSY) scheduleFloorRetry()
             }
             FloorController.Event.PeerTookFloor -> {
                 _floorHolder.value = FloorController.Holder.PEER
             }
             FloorController.Event.PeerReleasedFloor -> {
                 _floorHolder.value = FloorController.Holder.NONE
+                if (pttHeld && pttRequestQueued &&
+                    _phase.value == Phase.IN_SESSION &&
+                    !_isTransmitting.value && !floor.selfRequestPending
+                ) {
+                    pttRequestQueued = false
+                    floorRetryJob?.cancel(); floorRetryJob = null
+                    if (floor.requestFloor()) {
+                        enqueueControl(MessageType.FLOOR_REQUEST, ByteArray(0))
+                    } else {
+                        pttRequestQueued = true
+                    }
+                }
             }
         }
     }
@@ -2475,7 +2743,8 @@ class SessionManager(
         } else {
             AppLog.log(TAG, "session failed: attempt=$sessionGeneration, error=$error ($detail)")
         }
-        scope.launch { teardown(error) }
+        val generation = sessionGeneration
+        scope.launch { teardown(error, generation) }
     }
 
     // ------------------------------------------------------- pipeline events

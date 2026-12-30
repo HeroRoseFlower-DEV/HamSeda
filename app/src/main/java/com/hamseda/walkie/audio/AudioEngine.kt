@@ -110,6 +110,14 @@ class AudioEngine(private val context: Context) : AudioPipeline {
      */
     private var focusHolders = 0
     private val focusLock = Any()
+    /**
+     * Per-side focus ownership. Capture and playback stop independently and
+     * teardown paths call both stops unconditionally (sometimes twice, or
+     * when that side never started), so a stop must release only a holder
+     * its own side actually acquired — never the other side's.
+     */
+    @Volatile private var captureFocusHeld = false
+    @Volatile private var playbackFocusHeld = false
     /** Audio routing is global to the device; restore the previous state when this app stops audio. */
     /** Atomic snapshot of the pre-session audio routing; one volatile beats three racy fields. */
     private data class AudioSnapshot(
@@ -311,7 +319,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             pipelineListener?.onCaptureError("microphone permission not granted")
             return false
         }
-        if (!requestFocus()) {
+        if (!requestCaptureFocus()) {
             Log.w(TAG, "could not gain audio focus")
         }
         val minBuf = AudioRecord.getMinBufferSize(
@@ -320,7 +328,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuf <= 0) {
-            abandonFocus()
+            abandonCaptureFocus()
             pipelineListener?.onCaptureError("microphone unavailable (min buffer=$minBuf)")
             return false
         }
@@ -344,7 +352,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         )
         val captureRecorder = buildCaptureRecorder(format, requestedBufferBytes)
         if (captureRecorder == null) {
-            abandonFocus()
+            abandonCaptureFocus()
             pipelineListener?.onCaptureError("microphone unavailable (all capture sources failed to initialize)")
             return false
         }
@@ -445,12 +453,25 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                 while (frameSamplesRead < frame.size &&
                     captureRunning.get() && captureGeneration == generation
                 ) {
-                    val read = activeRecorder.read(
-                        frame,
-                        frameSamplesRead,
-                        frame.size - frameSamplesRead,
-                        AudioRecord.READ_BLOCKING,
-                    )
+                    // AudioRecord.read can also throw (e.g.
+                    // IllegalStateException when the recorder is stopped or
+                    // released under us, or a vendor HAL failure). Uncaught,
+                    // it escapes the capture thread and Android kills the
+                    // process; treat it like a fatal read error instead.
+                    // If stopCapture already won, reportCaptureFailure's
+                    // generation guard suppresses the error report.
+                    val read = try {
+                        activeRecorder.read(
+                            frame,
+                            frameSamplesRead,
+                            frame.size - frameSamplesRead,
+                            AudioRecord.READ_BLOCKING,
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "AudioRecord.read threw: ${e.javaClass.simpleName}")
+                        reportCaptureFailure(generation, "microphone read failed")
+                        break
+                    }
                     if (read < 0) {
                         consecutiveErrors++
                         when (read) {
@@ -573,7 +594,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                         if (captureRunning.getAndSet(false)) {
                             Log.w(TAG, "capture worker died unexpectedly; cleared stale running flag")
                             diedUnexpectedly = true
-                            abandonFocus()
+                            abandonCaptureFocus()
                             restoreAudioModeIfIdle()
                         }
                         try { recorder?.release() } catch (_: Exception) {}
@@ -609,6 +630,11 @@ class AudioEngine(private val context: Context) : AudioPipeline {
 
     override fun stopCapture() {
         synchronized(captureLifecycleLock) {
+            // Idempotent: teardown calls this unconditionally, including
+            // when capture never started or already stopped (or its worker
+            // died and cleaned up). A repeat stop must not bump the
+            // generation or release playback's audio-focus holder.
+            if (!captureRunning.get() && recorder == null && !captureFocusHeld) return
             captureRunning.set(false)
             captureGeneration++
             val worker = captureThread
@@ -626,7 +652,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                 try { worker.join(500) } catch (_: InterruptedException) {}
             }
             try { activeRecorder?.release() } catch (_: Exception) {}
-            abandonFocus()
+            abandonCaptureFocus()
             restoreAudioModeIfIdle()
         }
     }
@@ -742,7 +768,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
 
         // Playback holds audio focus too: a session can receive voice without
         // ever starting capture. Refcounted with capture's holder.
-        if (!requestFocus()) {
+        if (!requestPlaybackFocus()) {
             Log.w(TAG, "could not gain audio focus for playback")
         }
 
@@ -752,7 +778,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuf <= 0) {
-            abandonFocus()
+            abandonPlaybackFocus()
             return false
         }
         val format = AudioFormat.Builder()
@@ -812,7 +838,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             at?.release()
             Log.w(TAG, "AudioTrack could not initialize at ${AudioCodec.SAMPLE_RATE} Hz")
             restoreAudioModeIfIdle()
-            abandonFocus()
+            abandonPlaybackFocus()
             return false
         }
         val playbackBuffer = configurePlaybackBuffer(at)
@@ -825,7 +851,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             Log.w(TAG, "AudioTrack play failed: ${e.javaClass.simpleName}")
             try { at.release() } catch (_: Exception) {}
             restoreAudioModeIfIdle()
-            abandonFocus()
+            abandonPlaybackFocus()
             return false
         }
         track = at
@@ -888,6 +914,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             val plcScratch = ShortArray(AudioCodec.FRAME_SAMPLES)
             var last: ShortArray? = null
             var plcCount = 0
+            var consecutiveStalls = 0
             var fecRecoveredFrames = 0L
             var fecFallbackFrames = 0L
             var lastHealthLogNanos = System.nanoTime()
@@ -917,21 +944,45 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                                 r.packet.payload.fill(0)
                             }
                             if (pcm != null) {
-                                if (!writePcm(at, pcm, queueTracker, playbackBuffer.queueLimitFrames, generation)) {
-                                    pcm.fill(0)
-                                    reportPlaybackWriteFailure(generation)
-                                    break@playback
+                                when (writePcm(at, pcm, queueTracker, playbackBuffer.queueLimitFrames, generation)) {
+                                    PcmWriteResult.WRITTEN -> {
+                                        consecutiveStalls = 0
+                                        last?.fill(0)
+                                        last = pcm
+                                        plcCount = 0
+                                    }
+                                    PcmWriteResult.TRANSIENT_STALL -> {
+                                        // Drop this frame and resync the track
+                                        // instead of killing playback for the
+                                        // rest of the session.
+                                        pcm.fill(0)
+                                        consecutiveStalls++
+                                        if (!recoverFromPlaybackStall(at, queueTracker, generation, consecutiveStalls)) {
+                                            break@playback
+                                        }
+                                    }
+                                    PcmWriteResult.FAILED -> {
+                                        pcm.fill(0)
+                                        reportPlaybackWriteFailure(generation)
+                                        break@playback
+                                    }
                                 }
-                                last?.fill(0)
-                                last = pcm
-                                plcCount = 0
                             } else {
-                                val next = conceal(at, queueTracker, last, silence, plcScratch, plcCount, playbackBuffer.queueLimitFrames, generation)
-                                if (next == null) {
-                                    reportPlaybackWriteFailure(generation)
-                                    break@playback
+                                val concealment = conceal(at, queueTracker, last, silence, plcScratch, plcCount, playbackBuffer.queueLimitFrames, generation)
+                                plcCount = concealment.plcCount
+                                when (concealment.writeResult) {
+                                    PcmWriteResult.WRITTEN -> consecutiveStalls = 0
+                                    PcmWriteResult.TRANSIENT_STALL -> {
+                                        consecutiveStalls++
+                                        if (!recoverFromPlaybackStall(at, queueTracker, generation, consecutiveStalls)) {
+                                            break@playback
+                                        }
+                                    }
+                                    PcmWriteResult.FAILED -> {
+                                        reportPlaybackWriteFailure(generation)
+                                        break@playback
+                                    }
                                 }
-                                plcCount = next
                             }
                         }
                         is JitterBuffer.TakeResult.Lost -> {
@@ -946,26 +997,47 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                             }
 
                             if (recovered != null) {
-                                if (!writePcm(at, recovered, queueTracker, playbackBuffer.queueLimitFrames, generation)) {
-                                    recovered.fill(0)
-                                    reportPlaybackWriteFailure(generation)
-                                    break@playback
+                                when (writePcm(at, recovered, queueTracker, playbackBuffer.queueLimitFrames, generation)) {
+                                    PcmWriteResult.WRITTEN -> {
+                                        consecutiveStalls = 0
+                                        last?.fill(0)
+                                        last = recovered
+                                        plcCount = 0
+                                        fecRecoveredFrames++
+                                    }
+                                    PcmWriteResult.TRANSIENT_STALL -> {
+                                        recovered.fill(0)
+                                        consecutiveStalls++
+                                        if (!recoverFromPlaybackStall(at, queueTracker, generation, consecutiveStalls)) {
+                                            break@playback
+                                        }
+                                    }
+                                    PcmWriteResult.FAILED -> {
+                                        recovered.fill(0)
+                                        reportPlaybackWriteFailure(generation)
+                                        break@playback
+                                    }
                                 }
-                                last?.fill(0)
-                                last = recovered
-                                plcCount = 0
-                                fecRecoveredFrames++
                             } else {
                                 if (fecPayload != null) fecFallbackFrames++
-                                val next = conceal(
+                                val concealment = conceal(
                                     at, queueTracker, last, silence, plcScratch, plcCount,
                                     playbackBuffer.queueLimitFrames, generation,
                                 )
-                                if (next == null) {
-                                    reportPlaybackWriteFailure(generation)
-                                    break@playback
+                                plcCount = concealment.plcCount
+                                when (concealment.writeResult) {
+                                    PcmWriteResult.WRITTEN -> consecutiveStalls = 0
+                                    PcmWriteResult.TRANSIENT_STALL -> {
+                                        consecutiveStalls++
+                                        if (!recoverFromPlaybackStall(at, queueTracker, generation, consecutiveStalls)) {
+                                            break@playback
+                                        }
+                                    }
+                                    PcmWriteResult.FAILED -> {
+                                        reportPlaybackWriteFailure(generation)
+                                        break@playback
+                                    }
                                 }
-                                plcCount = next
                             }
                             if (buffer.lost % JITTER_DIAGNOSTIC_INTERVAL == 0L) {
                                 AppLog.log(
@@ -1005,6 +1077,15 @@ class AudioEngine(private val context: Context) : AudioPipeline {
     }
 
     /**
+     * Outcome of one PCM write. A stall (queue pacing or write deadline
+     * exceeded with no hard error) is transient: the caller drops the frame
+     * and resyncs the track. Only a hard AudioTrack error is fatal.
+     */
+    private enum class PcmWriteResult { WRITTEN, TRANSIENT_STALL, FAILED }
+
+    private data class ConcealResult(val plcCount: Int, val writeResult: PcmWriteResult)
+
+    /**
      * Keep a bounded PCM backlog in AudioTrack: three 20 ms frames when the
      * platform actually grants LOW_LATENCY mode, or five frames (100 ms) when it
      * falls back to the default mode. This gives ordinary output a little more
@@ -1018,7 +1099,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         queueTracker: PlaybackQueueTracker,
         queueLimitFrames: Int,
         workerGeneration: Long,
-    ): Boolean {
+    ): PcmWriteResult {
         val queueWaitStartedNanos = System.nanoTime()
         var maxObservedQueuedFrames = 0L
         var readyForWrite = false
@@ -1052,7 +1133,12 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                         "queueLimitFrames=$queueLimitFrames, waitLimitMs=$MAX_PLAYBACK_QUEUE_WAIT_MS",
                 )
             }
-            return false
+            // A pacing timeout means the output head stopped advancing
+            // (HAL/scheduler stall), not that the track is dead: report it
+            // as transient so the worker can flush and resync. Exiting
+            // because playback is stopping is a plain failure; the loop
+            // condition ends the worker either way.
+            return if (queueWaitTimedOut) PcmWriteResult.TRANSIENT_STALL else PcmWriteResult.FAILED
         }
 
         // Never let a blocking AudioTrack.write() pin the playback worker for
@@ -1087,7 +1173,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                             "AudioTrack write failed: result=$written, offset=$offset, samples=${pcm.size}",
                         )
                     }
-                    return false
+                    return PcmWriteResult.FAILED
                 }
                 if (written > 0) {
                     queueTracker.recordWrittenFrames(written)
@@ -1102,7 +1188,9 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                         "AudioTrack non-blocking write deadline exceeded: offset=$offset, " +
                             "samples=${pcm.size}, waitLimitMs=$MAX_AUDIO_TRACK_WRITE_WAIT_MS",
                     )
-                    return false
+                    // No hard error, just no progress within the deadline:
+                    // transient stall, recoverable by flushing the track.
+                    return PcmWriteResult.TRANSIENT_STALL
                 }
                 if (offset < pcm.size) {
                     // Yield after both no-progress and partial writes so a
@@ -1112,14 +1200,14 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                         Thread.sleep(1)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
-                        return false
+                        return PcmWriteResult.FAILED
                     } finally {
                         submissionWaitNanos += (System.nanoTime() - waitStartedAtNanos).coerceAtLeast(0L)
                     }
                 }
             }
             succeeded = offset == pcm.size
-            return succeeded
+            return if (succeeded) PcmWriteResult.WRITTEN else PcmWriteResult.FAILED
         } finally {
             recordPlaybackWriteTiming(nativeWriteNanos, submissionWaitNanos, timedOut, succeeded, workerGeneration)
         }
@@ -1220,8 +1308,39 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         ) {
             val reason = "AudioTrack failed during streaming playback"
             AppLog.log(TAG, reason)
+            // Release playback's own focus holder and routing now; the
+            // teardown stopPlayback that follows is idempotent and will
+            // only clean up the track. Capture's holder is untouched.
+            abandonPlaybackFocus()
+            restoreAudioModeIfIdle()
             pipelineListener?.onPlaybackError(reason)
         }
+    }
+
+    /**
+     * Recover from a transient output stall: discard the queued PCM that
+     * the head is not consuming and resync the queue tracker, so the next
+     * frame writes into a drained track instead of playback dying until
+     * the session reconnects. Returns false when playback is stopping or
+     * stalls repeat past [MAX_CONSECUTIVE_PLAYBACK_STALLS] (a genuinely
+     * dead output), in which case the failure is reported as before.
+     */
+    private fun recoverFromPlaybackStall(
+        at: AudioTrack,
+        queueTracker: PlaybackQueueTracker,
+        workerGeneration: Long,
+        consecutiveStalls: Int,
+    ): Boolean {
+        if (!playbackRunning.get() || playbackGeneration != workerGeneration) return false
+        if (consecutiveStalls > MAX_CONSECUTIVE_PLAYBACK_STALLS) {
+            AppLog.log(TAG, "playback stall persisted across $consecutiveStalls frames; giving up")
+            reportPlaybackWriteFailure(workerGeneration)
+            return false
+        }
+        AppLog.log(TAG, "recovering from transient playback stall ($consecutiveStalls in a row); flushing AudioTrack")
+        try { at.flush() } catch (_: Exception) {}
+        queueTracker.reset(try { at.playbackHeadPosition } catch (_: Exception) { 0 })
+        return playbackRunning.get() && playbackGeneration == workerGeneration
     }
 
     private fun conceal(
@@ -1233,7 +1352,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         plcCount: Int,
         queueLimitFrames: Int,
         workerGeneration: Long,
-    ): Int? {
+    ): ConcealResult {
         val lastFrame = last
         val generated = lastFrame != null && plcCount < MAX_PLC_FRAMES
         // Reuse the scratch buffer instead of allocating per lost packet;
@@ -1254,7 +1373,10 @@ class AudioEngine(private val context: Context) : AudioPipeline {
             silence
         }
         return try {
-            if (writePcm(at, pcm, queueTracker, queueLimitFrames, workerGeneration)) plcCount + 1 else null
+            ConcealResult(
+                plcCount + 1,
+                writePcm(at, pcm, queueTracker, queueLimitFrames, workerGeneration),
+            )
         } finally {
             if (generated) pcm.fill(0)
         }
@@ -1262,6 +1384,12 @@ class AudioEngine(private val context: Context) : AudioPipeline {
 
     override fun stopPlayback() {
         synchronized(playbackLifecycleLock) {
+            // Idempotent, like stopCapture: a repeat stop (or one when
+            // playback never started) must not bump the generation,
+            // refresh the zombie timestamp, or release capture's
+            // audio-focus holder. A failed worker leaves track/focus
+            // behind, so that first cleanup stop still runs in full.
+            if (!playbackRunning.get() && track == null && !playbackFocusHeld) return
             playbackRunning.set(false)
             val worker = playbackThread
             val activeTrack = track
@@ -1307,7 +1435,7 @@ class AudioEngine(private val context: Context) : AudioPipeline {
                 playbackZombieSince = SystemClock.elapsedRealtime()
             }
             restoreAudioModeIfIdle()
-            abandonFocus()
+            abandonPlaybackFocus()
             if (interrupted) Thread.currentThread().interrupt()
         }
     }
@@ -1560,6 +1688,40 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         }
     }
 
+    /** Acquires capture's focus holder; a repeat call while held is a no-op. */
+    private fun requestCaptureFocus(): Boolean = synchronized(focusLock) {
+        if (captureFocusHeld) return@synchronized true
+        val granted = requestFocus()
+        if (granted) captureFocusHeld = true
+        granted
+    }
+
+    /** Releases capture's focus holder if held; otherwise a no-op. */
+    private fun abandonCaptureFocus() {
+        synchronized(focusLock) {
+            if (!captureFocusHeld) return
+            captureFocusHeld = false
+            abandonFocus()
+        }
+    }
+
+    /** Acquires playback's focus holder; a repeat call while held is a no-op. */
+    private fun requestPlaybackFocus(): Boolean = synchronized(focusLock) {
+        if (playbackFocusHeld) return@synchronized true
+        val granted = requestFocus()
+        if (granted) playbackFocusHeld = true
+        granted
+    }
+
+    /** Releases playback's focus holder if held; otherwise a no-op. */
+    private fun abandonPlaybackFocus() {
+        synchronized(focusLock) {
+            if (!playbackFocusHeld) return
+            playbackFocusHeld = false
+            abandonFocus()
+        }
+    }
+
     /**
      * Release framework registrations. Must be safe to call on the main
      * thread: it does NOT stop capture/playback synchronously — the
@@ -1601,6 +1763,8 @@ class AudioEngine(private val context: Context) : AudioPipeline {
         private const val MAX_PLAYBACK_QUEUE_WAIT_MS = 500L
         /** Bound time spent retrying a full/no-progress non-blocking AudioTrack write. */
         private const val MAX_AUDIO_TRACK_WRITE_WAIT_MS = 250L
+        /** Consecutive stall recoveries allowed before playback is declared dead. */
+        private const val MAX_CONSECUTIVE_PLAYBACK_STALLS = 3
         /** HS-09: bounded retries for transient AudioRecord.read errors. */
         private const val MAX_CONSECUTIVE_READ_ERRORS = 10
         /** Separate, more generous budget for zero-progress reads (not hardware errors). */

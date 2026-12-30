@@ -396,6 +396,52 @@ class SessionHandshakeTest {
         rig.close()
     }
     @Test
+    fun `session can restart on same managers after teardown`() {
+        // Generation guards must invalidate the old attempt's collectors/
+        // sender without breaking a fresh attempt on the same managers:
+        // end one session, then run a second handshake to IN_SESSION.
+        val rig = newRig()
+        try {
+            rig.start()
+            rig.await("first sas phase") {
+                rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                    rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+            }
+            rig.a.confirmSas(true)
+            rig.b.confirmSas(true)
+            rig.await("first session established") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+            rig.a.endSession()
+            rig.await("both back to idle") {
+                rig.a.phase.value == SessionManager.Phase.IDLE &&
+                    rig.b.phase.value == SessionManager.Phase.IDLE
+            }
+
+            val (ta2, tb2) = LoopbackTransport.pair()
+            rig.b.acceptIncoming(tb2)
+            rig.a.startOutgoing(ta2, PeerDevice("b", "B", TransportType.WIFI_DIRECT))
+            // Identities were pinned in the first session, so SAS is skipped.
+            rig.await("second session established") {
+                rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                    rig.b.phase.value == SessionManager.Phase.IN_SESSION
+            }
+            // Floor control still works on the restarted session.
+            rig.b.setPttPressed(true)
+            rig.await("peer holds floor after restart") {
+                rig.a.floorHolder.value == FloorController.Holder.PEER
+            }
+            rig.b.setPttPressed(false)
+            rig.await("floor free after restart") {
+                rig.a.floorHolder.value == FloorController.Holder.NONE
+            }
+        } finally {
+            rig.close()
+        }
+    }
+
+    @Test
     fun tamperingWithSignedIdentityProofIsRejectedBeforeSas() {
         val tamperSignature: (ByteArray) -> ByteArray = { bytes ->
             val frame = Frame.decode(bytes)

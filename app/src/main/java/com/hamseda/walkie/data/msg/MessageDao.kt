@@ -160,6 +160,36 @@ interface MessageDao {
     @Query("UPDATE outbox SET attempts = :attempts, nextRetryAt = :nextRetryAt WHERE msgId = :msgId")
     suspend fun scheduleOutboxRetry(msgId: String, attempts: Int, nextRetryAt: Long)
 
+    /**
+     * Manual retry of a FAILED message: back to QUEUED with a fresh
+     * outbox row (attempts reset, due immediately), atomically. The
+     * state write is conditional on still being FAILED, so a concurrent
+     * delete/ACK cannot be resurrected into the outbox. Returns false
+     * when the message was not in FAILED state.
+     */
+    @Transaction
+    suspend fun requeueFailed(msgId: String): Boolean {
+        if (resetFailedToQueued(msgId) == 0) return false
+        insertOutbox(OutboxEntity(msgId = msgId))
+        return true
+    }
+
+    @Query(
+        "UPDATE messages SET state = " + MessageState.QUEUED +
+            " WHERE id = :msgId AND isFromMe = 1 AND state = " + MessageState.FAILED,
+    )
+    suspend fun resetFailedToQueued(msgId: String): Int
+
+    /**
+     * Whether this id was ever fully received (dedup inbox), even if the
+     * message itself was later deleted locally. Lets the engine ACK a
+     * resent attachment at START instead of re-transferring it.
+     */
+    @Query("SELECT COUNT(*) FROM inbox WHERE msgId = :msgId")
+    suspend fun inboxCount(msgId: String): Int
+
+    suspend fun inboxContains(msgId: String): Boolean = inboxCount(msgId) > 0
+
     @Query("SELECT COUNT(*) FROM outbox")
     suspend fun outboxCount(): Int
 

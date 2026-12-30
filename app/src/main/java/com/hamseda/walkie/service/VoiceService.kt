@@ -47,6 +47,9 @@ class VoiceService : Service() {
     private var sessionCpuWakeLock: PowerManager.WakeLock? = null
     @Volatile private var startedViaCommand = false
     @Volatile private var sawActivePhase = false
+    // Most recent onStartCommand id. A pending ACTION_STOP coroutine must
+    // not strip foreground from a newer session started after it.
+    @Volatile private var latestStartId = -1
     lateinit var sessionManager: SessionManager
         private set
     lateinit var messagingEngine: MessagingEngine
@@ -99,6 +102,7 @@ class VoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
                 Log.i(TAG, "stop requested")
@@ -114,8 +118,18 @@ class VoiceService : Service() {
                     withTimeoutOrNull(15_000L) {
                         sessionManager.phase.first { it == SessionManager.Phase.IDLE }
                     }
-                    stopForegroundCompat()
-                    stopSelf(startId)
+                    // If a newer ACTION_START arrived while teardown was
+                    // pending (hangup -> immediate reconnect), this stale
+                    // stop must not remove foreground from the live
+                    // session: stopSelf(oldId) would no-op, but
+                    // stopForegroundCompat() would not, and the phase
+                    // collector only re-foregrounds on phase change.
+                    if (latestStartId == startId &&
+                        sessionManager.phase.value == SessionManager.Phase.IDLE
+                    ) {
+                        stopForegroundCompat()
+                        stopSelf(startId)
+                    }
                 }
             }
             ACTION_START -> {
