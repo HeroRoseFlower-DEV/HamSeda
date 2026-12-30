@@ -76,8 +76,10 @@ import com.hamseda.walkie.ui.screens.SettingsScreen
 import com.hamseda.walkie.ui.theme.HamSedaTheme
 import com.hamseda.walkie.ui.theme.TelegramColors
 import com.hamseda.walkie.ui.screens.StartupPermissionGate
+import com.hamseda.walkie.ui.shouldOpenFileRequests
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.util.toLocalizedDigits
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
@@ -88,9 +90,20 @@ class MainActivity : ComponentActivity() {
     private val messagingState = mutableStateOf<MessagingEngine?>(null)
     private val openFileRequests = mutableStateOf(false)
 
+    /**
+     * Theme read synchronously in [attachBaseContext] (same bounded
+     * DataStore read as the language), used as the flow's initial value.
+     * Defaulting the initial value to SYSTEM flashed the system theme
+     * for a frame on every cold start for users who explicitly chose
+     * LIGHT or DARK opposite to the system.
+     */
+    private var initialThemeMode = SettingsRepository.ThemeMode.SYSTEM
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val local = binder as VoiceService.LocalBinder
+            // Safe cast: a null/foreign binder must not crash startup;
+            // the loading state stays until a real binder arrives.
+            val local = binder as? VoiceService.LocalBinder ?: return
             managerState.value = local.getManager()
             messagingState.value = local.getMessaging()
         }
@@ -130,6 +143,17 @@ class MainActivity : ComponentActivity() {
             }
             else -> normalizeLanguageCode(read.getOrNull())
         }
+        // Same bounded read for the theme, so the first composed frame
+        // already uses the user's explicit LIGHT/DARK choice instead of
+        // flashing SYSTEM until the flow's first emit. The DataStore
+        // file was just read above, so this normally returns from cache.
+        // A failed/timed-out read falls back to SYSTEM for this launch
+        // only; the flow corrects it as soon as it emits.
+        initialThemeMode = runCatching {
+            runBlocking {
+                kotlinx.coroutines.withTimeout(2000) { repo.themeFlow.first() }
+            }
+        }.getOrDefault(SettingsRepository.ThemeMode.SYSTEM)
         if (code.isNotEmpty()) {
             val locale = Locale(code)
             Locale.setDefault(locale)
@@ -161,7 +185,7 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val themeMode by app.settings.themeFlow
-                .collectAsStateWithLifecycle(initialValue = SettingsRepository.ThemeMode.SYSTEM)
+                .collectAsStateWithLifecycle(initialValue = initialThemeMode)
             val darkTheme = when (themeMode) {
                 SettingsRepository.ThemeMode.LIGHT -> false
                 SettingsRepository.ThemeMode.DARK -> true
@@ -283,8 +307,12 @@ private fun HamSedaRoot(
             screen = Screen.FILES
         }
     }
-    LaunchedEffect(openFileRequests) {
-        if (openFileRequests) {
+    // Same blocking rule as incoming offers: a notification tap must not
+    // yank the user out of the profile gate or SAS pairing. The request
+    // stays pending (not handled) until navigation unblocks, then the
+    // effect re-fires on the boolean flip and navigates.
+    LaunchedEffect(openFileRequests, offerNavBlocked) {
+        if (shouldOpenFileRequests(openFileRequests, offerNavBlocked)) {
             screen = Screen.FILES
             onOpenFileRequestsHandled()
         }

@@ -87,17 +87,22 @@ internal class LocalSendStorage(
      * there; the final folder's volume is not portably queryable.
      */
     suspend fun availableSpaceBytes(): Long? = withContext(Dispatchers.IO) {
-        val customTree = settings.downloadTreeUriFlow.first()
-            ?.takeIf { it.isNotBlank() }
-        val directory = if (customTree != null) {
-            context.cacheDir
-        } else {
-            @Suppress("DEPRECATION")
-            Environment.getExternalStorageDirectory()
-        }
-        runCatching { StatFs(directory.absolutePath).availableBytes }
-            .getOrNull()
-            ?.takeIf { it >= 0L }
+        // Fail open on ANY error (settings read included), per the
+        // contract above: callers treat null as "unknown, let the write
+        // report shortage". Previously a settings-flow failure escaped
+        // into handleUpload after the ticket was claimed, leaving it
+        // claimed forever and blocking every later offer.
+        runCatching {
+            val customTree = settings.downloadTreeUriFlow.first()
+                ?.takeIf { it.isNotBlank() }
+            val directory = if (customTree != null) {
+                context.cacheDir
+            } else {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStorageDirectory()
+            }
+            StatFs(directory.absolutePath).availableBytes
+        }.getOrNull()?.takeIf { it >= 0L }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -178,10 +183,18 @@ internal class LocalSendStorage(
                     put(MediaStore.MediaColumns.MIME_TYPE, safeMimeType(metadata.fileType))
                     put(MediaStore.MediaColumns.SIZE, metadata.size)
                 }
-                val uri = context.contentResolver.insert(
-                    MediaStore.Files.getContentUri("external"),
-                    values,
-                ) ?: run {
+                val uri = try {
+                    context.contentResolver.insert(
+                        MediaStore.Files.getContentUri("external"),
+                        values,
+                    )
+                } catch (error: Exception) {
+                    // Insert throwing (not just returning null) used to
+                    // orphan the published file in Downloads: abort()
+                    // only deletes the .part temporary, already moved.
+                    target.delete()
+                    throw error
+                } ?: run {
                     target.delete()
                     throw IOException("Android could not index the completed Downloads file")
                 }

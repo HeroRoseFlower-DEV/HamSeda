@@ -41,7 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,14 +60,19 @@ import com.hamseda.walkie.R
 import com.hamseda.walkie.data.SettingsRepository
 import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.transport.TransportPreference
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.settingsLoadTimedOut
 import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.SettingsViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
 import com.hamseda.walkie.util.toFaDigits
 import com.hamseda.walkie.util.toLocalizedDigits
+
+/** How long the settings spinner may run before offering a retry. */
+private const val SETTINGS_LOAD_TIMEOUT_MS = 5_000L
 
 @Composable
 fun SettingsScreen(
@@ -100,9 +107,30 @@ fun SettingsScreen(
     val folderAccessFailedMessage = stringResource(R.string.settings_folder_access_failed)
     var previousFolderUriToRelease by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingForgetPeerId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Spinner timeout: settings normally emit immediately; if the first
+    // emit never arrives the screen must offer a retry (which restarts
+    // the VM collection) instead of spinning forever.
+    var settingsRetryNonce by remember { mutableIntStateOf(0) }
+    var settingsLoadTimedOutState by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsRetryNonce, settings == null) {
+        settingsLoadTimedOutState = false
+        if (settings == null) {
+            val startedAt = System.currentTimeMillis()
+            kotlinx.coroutines.delay(SETTINGS_LOAD_TIMEOUT_MS)
+            settingsLoadTimedOutState = settingsLoadTimedOut(
+                elapsedMs = System.currentTimeMillis() - startedAt,
+                loaded = settings != null,
+                timeoutMs = SETTINGS_LOAD_TIMEOUT_MS,
+            )
+        }
+    }
+    // One picker at a time: a double-tap before the system picker
+    // appears used to launch it twice.
+    val folderPickerGate = remember { SingleFlightGate() }
     val downloadFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
+        folderPickerGate.release()
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
@@ -171,7 +199,19 @@ fun SettingsScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator()
+                if (settingsLoadTimedOutState) {
+                    // No dedicated "settings failed to load" string exists
+                    // yet; the Retry affordance alone still un-strands the
+                    // user (see report: add a proper message string).
+                    OutlinedButton(onClick = {
+                        settingsRetryNonce++
+                        vm.retrySettingsLoad()
+                    }) {
+                        Text(stringResource(R.string.retry))
+                    }
+                } else {
+                    CircularProgressIndicator()
+                }
             }
             return@Scaffold
         }
@@ -244,7 +284,12 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(onClick = { downloadFolderPicker.launch(null) }) {
+                    OutlinedButton(onClick = {
+                        if (folderPickerGate.tryAcquire()) {
+                            runCatching { downloadFolderPicker.launch(null) }
+                                .onFailure { folderPickerGate.release() }
+                        }
+                    }) {
                         Text(stringResource(R.string.settings_choose_folder))
                     }
                     if (!downloadTreeUri.isNullOrBlank()) {
@@ -372,7 +417,7 @@ fun SettingsScreen(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.height(24.dp))
                     }
-                } else if (trustedPeers.isEmpty()) {
+                } else if (trustedPeers?.isEmpty() == true) {
                     Text(
                         text = stringResource(R.string.settings_trusted_empty),
                         style = MaterialTheme.typography.bodyMedium,

@@ -57,6 +57,47 @@ class UiActionGuardsTest {
     }
 
     @Test
+    fun `picker gate admits one launch until released`() {
+        val gate = SingleFlightGate()
+        assertTrue(gate.tryAcquire())
+        // Double-tap before the picker window appears: second launch refused.
+        assertFalse(gate.tryAcquire())
+        assertTrue(gate.isHeld())
+        // Picker callback (picked or cancelled) frees the next launch.
+        gate.release()
+        assertFalse(gate.isHeld())
+        assertTrue(gate.tryAcquire())
+    }
+
+    @Test
+    fun `picker gate release without acquire is harmless`() {
+        val gate = SingleFlightGate()
+        gate.release()
+        assertTrue(gate.tryAcquire())
+    }
+
+    @Test
+    fun `settings spinner times out only while still loading`() {
+        assertFalse(settingsLoadTimedOut(elapsedMs = 4_999, loaded = false))
+        assertTrue(settingsLoadTimedOut(elapsedMs = 5_000, loaded = false))
+        assertTrue(settingsLoadTimedOut(elapsedMs = 60_000, loaded = false))
+        // Loaded settings never show the retry state, however long the
+        // screen has been open.
+        assertFalse(settingsLoadTimedOut(elapsedMs = 60_000, loaded = true))
+        // Degenerate timeouts never fire.
+        assertFalse(settingsLoadTimedOut(elapsedMs = 60_000, loaded = false, timeoutMs = 0))
+    }
+
+    @Test
+    fun `file requests wait out blocked navigation`() {
+        assertTrue(shouldOpenFileRequests(requested = true, navigationBlocked = false))
+        // Profile gate / SAS pairing: stay put, request remains pending.
+        assertFalse(shouldOpenFileRequests(requested = true, navigationBlocked = true))
+        assertFalse(shouldOpenFileRequests(requested = false, navigationBlocked = false))
+        assertFalse(shouldOpenFileRequests(requested = false, navigationBlocked = true))
+    }
+
+    @Test
     fun `sas confirm only once per code`() {
         val guard = SasConfirmGuard()
         assertTrue(guard.tryConfirm("123456"))

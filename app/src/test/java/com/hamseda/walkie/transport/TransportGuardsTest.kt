@@ -1,5 +1,8 @@
 package com.hamseda.walkie.transport
 
+import com.hamseda.walkie.proto.Frame
+import com.hamseda.walkie.proto.MessageType
+import com.hamseda.walkie.proto.Protocol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -161,8 +164,8 @@ class WriteStallGuardTest {
     }
 }
 
-class GattPeerGateTest {
-    private fun gate() = GattPeerGate(
+class PendingPeerGateTest {
+    private fun gate() = PendingPeerGate(
         pendingTimeoutMs = 20_000,
         progressExtensionMs = 10_000,
         maxStalls = 3,
@@ -176,20 +179,20 @@ class GattPeerGateTest {
     @Test
     fun firstPeerHoldsSlotAndSecondIsRejectedUntilExpiry() {
         val gate = gate()
-        assertTrue(gate.tryClaim(attacker, nowMs = 0) is GattPeerGate.Claim.Accepted)
-        assertEquals(GattPeerGate.Claim.RejectedOccupied, gate.tryClaim(legit, nowMs = 1_000))
+        assertTrue(gate.tryClaim(attacker, nowMs = 0) is PendingPeerGate.Claim.Accepted)
+        assertEquals(PendingPeerGate.Claim.RejectedOccupied, gate.tryClaim(legit, nowMs = 1_000))
         // Before the deadline nothing is evicted; at the deadline the
         // stalling peer is evicted and the legitimate peer can claim.
         assertNull(gate.expireIfDue(nowMs = 19_999))
         assertEquals(attacker.lowercase(), gate.expireIfDue(nowMs = 20_000))
-        assertTrue(gate.tryClaim(legit, nowMs = 20_001) is GattPeerGate.Claim.Accepted)
+        assertTrue(gate.tryClaim(legit, nowMs = 20_001) is PendingPeerGate.Claim.Accepted)
     }
 
     @Test
     fun samePeerReconnectDoesNotExtendDeadline() {
         val gate = gate()
-        val first = gate.tryClaim(attacker, nowMs = 0) as GattPeerGate.Claim.Accepted
-        val again = gate.tryClaim(attacker, nowMs = 15_000) as GattPeerGate.Claim.Accepted
+        val first = gate.tryClaim(attacker, nowMs = 0) as PendingPeerGate.Claim.Accepted
+        val again = gate.tryClaim(attacker, nowMs = 15_000) as PendingPeerGate.Claim.Accepted
         assertEquals(first.deadlineMs, again.deadlineMs)
     }
 
@@ -209,7 +212,7 @@ class GattPeerGateTest {
         val gate = gate()
         gate.tryClaim(attacker, nowMs = 0)
         assertTrue(gate.release(attacker, nowMs = 2_000, countAsStall = true))
-        assertTrue(gate.tryClaim(legit, nowMs = 2_001) is GattPeerGate.Claim.Accepted)
+        assertTrue(gate.tryClaim(legit, nowMs = 2_001) is PendingPeerGate.Claim.Accepted)
         // Releasing a peer that does not hold the slot is a no-op.
         assertFalse(gate.release(attacker, nowMs = 3_000, countAsStall = true))
         assertEquals(legit.lowercase(), gate.pendingAddress())
@@ -220,17 +223,17 @@ class GattPeerGateTest {
         val gate = gate()
         repeat(3) { i ->
             val t = i * 30_000L
-            assertTrue(gate.tryClaim(attacker, nowMs = t) is GattPeerGate.Claim.Accepted)
+            assertTrue(gate.tryClaim(attacker, nowMs = t) is PendingPeerGate.Claim.Accepted)
             assertEquals(attacker.lowercase(), gate.expireIfDue(nowMs = t + 20_000))
         }
         assertEquals(
-            GattPeerGate.Claim.RejectedCooldown,
+            PendingPeerGate.Claim.RejectedCooldown,
             gate.tryClaim(attacker, nowMs = 100_000),
         )
-        assertTrue(gate.tryClaim(legit, nowMs = 100_000) is GattPeerGate.Claim.Accepted)
+        assertTrue(gate.tryClaim(legit, nowMs = 100_000) is PendingPeerGate.Claim.Accepted)
         gate.clear()
         // Cooldown is bounded: after it lapses the address may try again.
-        assertTrue(gate.tryClaim(attacker, nowMs = 200_000) is GattPeerGate.Claim.Accepted)
+        assertTrue(gate.tryClaim(attacker, nowMs = 200_000) is PendingPeerGate.Claim.Accepted)
     }
 
     @Test
@@ -241,6 +244,192 @@ class GattPeerGateTest {
             gate.clear()
         }
         assertNull(gate.pendingAddress())
-        assertTrue(gate.tryClaim(legit, nowMs = 30_000) is GattPeerGate.Claim.Accepted)
+        assertTrue(gate.tryClaim(legit, nowMs = 30_000) is PendingPeerGate.Claim.Accepted)
+    }
+}
+
+class HelloPreambleTest {
+    private fun frameBytes(type: Byte, payload: ByteArray): ByteArray = Frame(
+        type = type,
+        sessionId = ByteArray(8),
+        seq = 0L,
+        timestamp = 0L,
+        codecId = 0xFF.toByte(),
+        payload = payload,
+    ).encode()
+
+    private fun helloBytes(): ByteArray =
+        frameBytes(MessageType.HELLO, byteArrayOf(Protocol.VERSION, 1))
+
+    @Test
+    fun legitimateHelloPreamblePasses() {
+        assertTrue(isHelloPreambleFrame(helloBytes()))
+    }
+
+    @Test
+    fun nonHelloFirstFrameIsRejected() {
+        // A peer that skips the preamble (or speaks another protocol with
+        // the same magic) must not win the pending slot.
+        assertFalse(
+            isHelloPreambleFrame(frameBytes(MessageType.KEY_COMMIT, ByteArray(32))),
+        )
+        assertFalse(
+            isHelloPreambleFrame(frameBytes(MessageType.PING, byteArrayOf(1, 2))),
+        )
+    }
+
+    @Test
+    fun malformedHelloShapesAreRejected() {
+        assertFalse(isHelloPreambleFrame(ByteArray(0)))
+        assertFalse(isHelloPreambleFrame(helloBytes().copyOf(Protocol.HEADER_SIZE)))
+        // HELLO with a payload other than version+codec is not a preamble.
+        assertFalse(
+            isHelloPreambleFrame(frameBytes(MessageType.HELLO, byteArrayOf(Protocol.VERSION))),
+        )
+        assertFalse(
+            isHelloPreambleFrame(
+                frameBytes(MessageType.HELLO, byteArrayOf(Protocol.VERSION, 1, 2)),
+            ),
+        )
+        val badMagic = helloBytes().also { it[0] = 0 }
+        assertFalse(isHelloPreambleFrame(badMagic))
+        // Declared payload length inconsistent with the frame size.
+        val badLength = helloBytes().also { it[28] = 3 }
+        assertFalse(isHelloPreambleFrame(badLength))
+    }
+
+    @Test
+    fun versionMismatchStillPassesGateSoSessionCanReportIt() {
+        // The gate is a shape check only: a real but incompatible HamSeda
+        // peer must reach the session layer, which fails visibly, instead
+        // of being silently evicted (and cooled down) here.
+        val oldVersion = helloBytes().also {
+            it[2] = (Protocol.VERSION - 1).toByte()
+            it[Protocol.HEADER_SIZE] = (Protocol.VERSION - 1).toByte()
+        }
+        assertTrue(isHelloPreambleFrame(oldVersion))
+    }
+}
+
+class StreamPendingGateScenarioTest {
+    // Mirrors how the RFCOMM / owner-TCP accept loops drive the gate: a
+    // peer whose first frame is not a HELLO preamble is released as a
+    // stall and the next peer may claim immediately.
+    private fun gate() = PendingPeerGate(
+        pendingTimeoutMs = 20_000,
+        progressExtensionMs = 0,
+        maxStalls = 4,
+        stallWindowMs = 300_000,
+        cooldownMs = 60_000,
+    )
+
+    private val attacker = "192.168.49.10"
+    private val legit = "192.168.49.11"
+
+    @Test
+    fun garbageFirstFrameEvictsAndLegitPeerClaimsImmediately() {
+        val gate = gate()
+        assertTrue(gate.tryClaim(attacker, nowMs = 0) is PendingPeerGate.Claim.Accepted)
+        // Garbage first frame at t=100ms: evicted as a stall, slot free.
+        assertTrue(gate.release(attacker, nowMs = 100, countAsStall = true))
+        assertTrue(gate.tryClaim(legit, nowMs = 101) is PendingPeerGate.Claim.Accepted)
+        gate.clear()
+    }
+
+    @Test
+    fun repeatedGarbageEarnsCooldownButLegitPeerIsUnaffected() {
+        val gate = gate()
+        repeat(4) { i ->
+            val t = i * 1_000L
+            assertTrue(gate.tryClaim(attacker, nowMs = t) is PendingPeerGate.Claim.Accepted)
+            assertTrue(gate.release(attacker, nowMs = t + 50, countAsStall = true))
+        }
+        assertEquals(
+            PendingPeerGate.Claim.RejectedCooldown,
+            gate.tryClaim(attacker, nowMs = 5_000),
+        )
+        assertTrue(gate.tryClaim(legit, nowMs = 5_000) is PendingPeerGate.Claim.Accepted)
+    }
+}
+
+class AcceptLoopBudgetTest {
+    private fun budget() = AcceptLoopBudget(
+        startMs = 0,
+        initialWaitMs = 12_000,
+        extensionMs = 12_000,
+        maxTotalMs = 90_000,
+    )
+
+    @Test
+    fun nobodyConnectingExpiresAtInitialWait() {
+        val budget = budget()
+        assertFalse(budget.isExpired(nowMs = 11_999))
+        assertTrue(budget.isExpired(nowMs = 12_000))
+        assertEquals(1L, budget.remainingMs(nowMs = 11_999))
+        assertEquals(0L, budget.remainingMs(nowMs = 20_000))
+    }
+
+    @Test
+    fun evictionExtendsWaitForTheNextPeer() {
+        val budget = budget()
+        // Attacker connects at t=1s, holds the full 20s pending slot, and
+        // is evicted at t=21s: the legitimate peer gets until t=33s.
+        budget.onEviction(nowMs = 21_000)
+        assertEquals(33_000L, budget.deadlineMs)
+        assertFalse(budget.isExpired(nowMs = 32_999))
+        assertTrue(budget.isExpired(nowMs = 33_000))
+    }
+
+    @Test
+    fun evictionNeverShortensTheWait() {
+        val budget = AcceptLoopBudget(
+            startMs = 0,
+            initialWaitMs = 12_000,
+            extensionMs = 1_000,
+            maxTotalMs = 90_000,
+        )
+        budget.onEviction(nowMs = 100)
+        assertEquals(12_000L, budget.deadlineMs)
+    }
+
+    @Test
+    fun repeatedEvictionsAreCapped() {
+        val budget = budget()
+        var t = 0L
+        repeat(20) {
+            t += 20_000
+            budget.onEviction(nowMs = t)
+        }
+        assertEquals(90_000L, budget.deadlineMs)
+        assertTrue(budget.isExpired(nowMs = 90_000))
+    }
+}
+
+class PeerExpiryTest {
+    @Test
+    fun exactTtlIsStillFreshAndOlderExpires() {
+        val seen = mapOf("a" to 1_000L, "b" to 2_000L)
+        assertEquals(emptySet<String>(), stalePeerIds(seen, nowMs = 121_000, ttlMs = 120_000))
+        assertEquals(setOf("a"), stalePeerIds(seen, nowMs = 121_001, ttlMs = 120_000))
+        assertEquals(setOf("a", "b"), stalePeerIds(seen, nowMs = 122_001, ttlMs = 120_000))
+    }
+
+    @Test
+    fun futureTimestampNeverExpires() {
+        // Monotonic clock values from before a reboot must not mass-expire.
+        val seen = mapOf("a" to 500_000L)
+        assertEquals(emptySet<String>(), stalePeerIds(seen, nowMs = 1_000, ttlMs = 120_000))
+    }
+
+    @Test
+    fun pruneRemovesEntriesAndTimestampsTogether() {
+        val entries = linkedMapOf("a" to "peer-a", "b" to "peer-b", "c" to "peer-c")
+        val seen = linkedMapOf("a" to 0L, "b" to 100_000L, "c" to 121_000L)
+        val pruned = pruneStalePeers(entries, seen, nowMs = 121_000, ttlMs = 120_000)
+        assertEquals(1, pruned)
+        assertEquals(setOf("b", "c"), entries.keys)
+        assertEquals(setOf("b", "c"), seen.keys)
+        // Nothing stale: no change, no spurious republication signal.
+        assertEquals(0, pruneStalePeers(entries, seen, nowMs = 121_000, ttlMs = 120_000))
     }
 }

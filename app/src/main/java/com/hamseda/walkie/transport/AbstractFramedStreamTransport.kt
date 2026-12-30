@@ -77,11 +77,17 @@ abstract class AbstractFramedStreamTransport {
      * would otherwise look alive forever). The threshold must exceed the
      * longest legitimate quiet period — see
      * [com.hamseda.walkie.proto.Protocol.TRANSPORT_IDLE_TIMEOUT_MS].
+     * @param firstFrame a frame already read from [source] before the
+     * reader started (the pending-peer gate's HELLO preamble on the stream
+     * listeners). It is dispatched through [onFrame] before anything the
+     * reader reads, so frame order is structural rather than depending on
+     * the peer not pipelining a second frame.
      */
     protected fun startReader(
         source: FramedSocket,
         generation: Long,
         idleTimeoutMs: Long = 0L,
+        firstFrame: ByteArray? = null,
     ) {
         readerJob?.cancel()
         readerJob = scope.launch {
@@ -108,6 +114,13 @@ abstract class AbstractFramedStreamTransport {
                             return@launch
                         }
                     }
+                }
+            }
+            if (firstFrame != null) {
+                if (!isReaderActive(source, generation) ||
+                    !onFrame(source, generation, firstFrame)
+                ) {
+                    return@launch // socket was replaced or closed
                 }
             }
             while (isReaderActive(source, generation)) {

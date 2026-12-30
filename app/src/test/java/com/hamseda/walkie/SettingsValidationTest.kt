@@ -1,6 +1,7 @@
 package com.hamseda.walkie
 
 import androidx.datastore.core.CorruptionException
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
@@ -33,7 +34,7 @@ class SettingsValidationTest {
         // CorruptionException is what DataStore throws for an unreadable
         // preferences file; collectors must see defaults, not crash-loop.
         var reported: IOException? = null
-        val recovered = flow { throw CorruptionException("bad file", IOException("crc")) }
+        val recovered = flow<Preferences> { throw CorruptionException("bad file", IOException("crc")) }
             .recoverWithDefaults { reported = it }
             .first()
         assertEquals(emptyPreferences(), recovered)
@@ -42,7 +43,7 @@ class SettingsValidationTest {
 
     @Test
     fun `io read failure recovers to empty preferences`() = runBlocking {
-        val recovered = flow { throw IOException("disk error") }
+        val recovered = flow<Preferences> { throw IOException("disk error") }
             .recoverWithDefaults()
             .first()
         assertEquals(emptyPreferences(), recovered)
@@ -60,7 +61,7 @@ class SettingsValidationTest {
     @Test
     fun `non-io errors still propagate`() = runBlocking {
         try {
-            flow { throw IllegalStateException("bug") }
+            flow<Preferences> { throw IllegalStateException("bug") }
                 .recoverWithDefaults()
                 .first()
             fail("expected IllegalStateException to propagate")

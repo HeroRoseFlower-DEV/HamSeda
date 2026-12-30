@@ -94,6 +94,21 @@ class MessagingEngine(
             runCatching {
                 photoStore.collectOrphans(dao.peerPhotoPaths().toSet())
             }.onFailure { Log.w(TAG, "peer photo orphan GC skipped", it) }
+            // One bounded received-history prune pass per engine
+            // creation: advances watermark floors and deletes covered
+            // tombstone/inbox rows far behind them (see
+            // ReceivedHistoryPruning). Never touches the outbox or
+            // anything above a peer's watermark.
+            runCatching {
+                val result = dao.pruneReceivedHistory()
+                if (result.tombstonesDeleted > 0 || result.inboxRowsDeleted > 0) {
+                    Log.i(
+                        TAG,
+                        "pruned received history: ${result.tombstonesDeleted} tombstones, " +
+                            "${result.inboxRowsDeleted} inbox rows",
+                    )
+                }
+            }.onFailure { Log.w(TAG, "received-history prune skipped", it) }
         }
     }
 
@@ -152,6 +167,25 @@ class MessagingEngine(
      * cursor on drain.
      */
     private val helloLastSeenSeq = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Reaction keys (messageId to updatedAt) already sent in the
+     * CURRENT session, live or via replay: the replay dedupes against
+     * this so one session never sends the same reaction twice. Cleared
+     * when the session goes down — frames queued into a dead session
+     * may never have reached the peer, so the next session replays
+     * afresh (within the per-session bound).
+     */
+    private val reactionSentThisSession: MutableSet<Pair<String, Long>> =
+        ConcurrentHashMap.newKeySet()
+
+    /**
+     * Per-peer rotating window offset for bounded reaction replay
+     * (see ReactionReplay): successive sessions cover successive
+     * slices of a large reaction history instead of resending the
+     * same newest slice forever. Process-lifetime only.
+     */
+    private val reactionReplayOffsets = ConcurrentHashMap<String, Int>()
 
     // ------------------------------------------------------------ observables
 
@@ -316,6 +350,7 @@ class MessagingEngine(
                 } else {
                     fileTransfers.onSessionEnded()
                     currentPeerId.value = ""
+                    reactionSentThisSession.clear()
                     _peerTyping.value = false
                     typingTimeoutJob?.cancel()
                     clearTextReassembly()
@@ -351,6 +386,7 @@ class MessagingEngine(
         _peerTyping.value = false
         typingTimeoutJob?.cancel()
         helloLastSeenSeq.clear()
+        reactionSentThisSession.clear()
         // Drop partial chunk reassemblies: they belong to the old session's
         // key material and must never complete under a new one.
         clearTextReassembly()
@@ -449,39 +485,85 @@ class MessagingEngine(
                 sendEncodedFrame(mgr, MessageType.REACTION) {
                     MessagingCodec.encodeReaction(UUID.fromString(msgId), updatedAt, normalized)
                 }
+            }.onSuccess { queued ->
+                // Dedupe against this session's replay: a reaction
+                // already sent live is not replayed again.
+                if (queued) reactionSentThisSession.add(msgId to updatedAt)
             }.onFailure { Log.w(TAG, "reaction send failed", it) }
         }
     }
 
+    /**
+     * Replays local reactions so the peer converges to the newest
+     * state, bounded per session (see [ReactionReplay]): at most
+     * [ReactionReplay.MAX_PER_SESSION] frames, newest first, rotating
+     * across sessions, never repeating a reaction already sent in this
+     * session. The candidate read is bounded too — a long history must
+     * not flood every reconnect or materialize unboundedly.
+     */
     private suspend fun sendLocalReactions(peerId: String) {
         val mgr = manager ?: return
         if (!_online.value || currentPeerId.value != peerId) return
-        val rows = dao.reactionsByParticipant(peerId, MessageReactionEntity.LOCAL_REACTOR_ID)
-        for (row in rows) {
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            val payload = try {
-                MessagingCodec.encodeReaction(UUID.fromString(row.messageId), row.updatedAt, row.emoji)
-            } catch (e: Exception) {
-                Log.w(TAG, "stored reaction could not be encoded", e)
-                continue
+        val rows = dao.recentReactionsByParticipant(
+            peerId,
+            MessageReactionEntity.LOCAL_REACTOR_ID,
+            ReactionReplay.MAX_CANDIDATES,
+        )
+        val plan = ReactionReplay.plan(
+            candidates = rows.map {
+                ReactionReplay.Candidate(it.messageId, it.updatedAt, it.emoji)
+            },
+            alreadySent = reactionSentThisSession,
+            offset = reactionReplayOffsets[peerId] ?: 0,
+        )
+        var processed = 0
+        try {
+            for (candidate in plan.toSend) {
+                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
+                val payload = try {
+                    MessagingCodec.encodeReaction(
+                        UUID.fromString(candidate.messageId),
+                        candidate.updatedAt,
+                        candidate.emoji,
+                    )
+                } catch (e: Exception) {
+                    // Permanently unencodable (corrupt stored id): count
+                    // it processed so the rotation moves past it instead
+                    // of retrying it every session.
+                    Log.w(TAG, "stored reaction could not be encoded", e)
+                    reactionSentThisSession.add(candidate.sentKey)
+                    processed++
+                    continue
+                }
+                // Respect the same bounded outbound queue as live speech/control.
+                // If it is congested, wait for the sender to drain instead of
+                // silently abandoning the remainder of the reaction snapshot.
+                var waits = 0
+                while (mgr.outboundQueueFreeSlots() < 8 && waits < 50 &&
+                    manager === mgr && _online.value && currentPeerId.value == peerId
+                ) {
+                    delay(100)
+                    waits++
+                }
+                if (manager !== mgr || !_online.value || currentPeerId.value != peerId) {
+                    payload.fill(0)
+                    return
+                }
+                try {
+                    if (mgr.outboundQueueFreeSlots() == 0 ||
+                        !mgr.sendMessagingFrame(MessageType.REACTION, payload)
+                    ) return
+                } finally {
+                    payload.fill(0)
+                }
+                reactionSentThisSession.add(candidate.sentKey)
+                processed++
             }
-            // Respect the same bounded outbound queue as live speech/control.
-            // If it is congested, wait for the sender to drain instead of
-            // silently abandoning the remainder of the reaction snapshot.
-            var waits = 0
-            while (mgr.outboundQueueFreeSlots() < 8 && waits < 50 &&
-                manager === mgr && _online.value && currentPeerId.value == peerId
-            ) {
-                delay(100)
-                waits++
-            }
-            if (manager !== mgr || !_online.value || currentPeerId.value != peerId) return
-            try {
-                if (mgr.outboundQueueFreeSlots() == 0 ||
-                    !mgr.sendMessagingFrame(MessageType.REACTION, payload)
-                ) return
-            } finally {
-                payload.fill(0)
+        } finally {
+            // Resume after what was actually processed; an interrupted
+            // replay continues its window next session.
+            if (plan.candidateCount > 0) {
+                reactionReplayOffsets[peerId] = plan.nextOffset(processed)
             }
         }
     }

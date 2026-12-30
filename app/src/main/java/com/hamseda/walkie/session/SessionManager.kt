@@ -1247,8 +1247,8 @@ class SessionManager(
             // (sent markers, hello/codec state); do not duplicate them here.
             wipeSecrets()
         }
-        pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
-        pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
+        pendingKeyConfirms.clear()
+        pendingSasConfirms.clear()
         handshakeStarted = false
         selfSasConfirmed = false
         _sasCode.value = null
@@ -1328,8 +1328,8 @@ class SessionManager(
             }
             jitter.reset()
             // replay window: reset only by the next beginHandshake().
-            pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
-            pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
+            pendingKeyConfirms.clear()
+            pendingSasConfirms.clear()
             handshakeStarted = false
             selfSasConfirmed = false
             _sasCode.value = null
@@ -1445,6 +1445,10 @@ class SessionManager(
         // for the whole session.
         replay.reset()
         authFailureLimiter.reset()
+        // Confirm stashes are per-attempt: nothing held from a
+        // previous attempt may be tried against fresh keys.
+        pendingKeyConfirms.clear()
+        pendingSasConfirms.clear()
         sequenceExhaustionTriggered.set(false)
         lastPeerSeen = elapsedClock()
         // Queue our protocol preamble before another thread can process the
@@ -1741,29 +1745,79 @@ class SessionManager(
                 // A peer can verify our KEY_CONFIRM and send confirmation just
                 // before we process its KEY_CONFIRM. Defer until transcript
                 // verification makes the SAS-phase state transition.
-                if (hs.keys == null) {
-                    fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM received before key derivation")
+                val activeKeys = hs.keys
+                if (activeKeys == null) {
+                    // No keys yet: this cannot be the legitimate peer
+                    // (it can only confirm after verifying our
+                    // KEY_CONFIRM, which we send only after deriving).
+                    // Count and drop it instead of failing the whole
+                    // handshake on one unauthenticated frame.
+                    frame.payload.fill(0)
+                    recordAuthFailure()
                     return
                 }
-                if (pendingSasConfirmFrame == null) {
-                    pendingSasConfirmFrame = frame.copy(payload = frame.payload.copyOf())
-                } else {
+                // Keys exist, so authenticate NOW, before stashing
+                // (pass-4): a forged SAS_CONFIRM must never occupy
+                // the stash ahead of the legitimate one and stall
+                // the session until the SAS deadline. Only frames
+                // that open under the session keys are held; the
+                // replay window is consumed at drain time, exactly
+                // once, by handleSasPhaseFrame.
+                val plaintext = try {
+                    openControl(frame, activeKeys)
+                } catch (e: Exception) {
+                    frame.payload.fill(0)
                     recordAuthFailure()
+                    AppLog.log(
+                        TAG,
+                        "unauthenticated early SAS_CONFIRM rejected (${e.javaClass.simpleName})",
+                    )
+                    return
+                }
+                val empty = plaintext.isEmpty()
+                plaintext.fill(0)
+                if (!empty) {
+                    // Authenticated but malformed: same verdict as
+                    // the SAS-phase handler.
+                    frame.payload.fill(0)
+                    fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM payload must be empty")
+                    return
+                }
+                when (pendingSasConfirms.offer(frame, elapsedClock())) {
+                    HandshakeConfirmStash.OfferResult.DUPLICATE -> {
+                        frame.payload.fill(0)
+                        recordAuthFailure()
+                    }
+                    HandshakeConfirmStash.OfferResult.STASHED_EVICTING_OLDEST ->
+                        recordAuthFailure()
+                    HandshakeConfirmStash.OfferResult.STASHED -> Unit
                 }
             }
             MessageType.KEY_CONFIRM -> {
                 // May arrive before we finished deriving (both sides race).
                 if (hs.keys == null) {
-                    if (pendingKeyConfirmFrame == null) {
-                        pendingKeyConfirmFrame = frame
-                    } else {
-                        // Keep the FIRST stashed confirm (mirroring the
-                        // SAS_CONFIRM stash): a later frame must not
-                        // overwrite the legitimate one before derivation
-                        // and turn verification into an attacker-chosen
-                        // AUTH_MISMATCH. Duplicates count toward the cap.
+                    // Cannot authenticate yet (no keys), so hold it
+                    // in the bounded multi-stash: deriveAndConfirm()
+                    // tries every held frame, forged ones fail AEAD
+                    // and are discarded, the legitimate one wins.
+                    // A single first-wins slot let one forged frame
+                    // block the real confirm and kill the handshake
+                    // at derivation (pass-4). The exact sealed size
+                    // is known up front (transcript 32 + trust byte,
+                    // sealed), so anything else is refused a slot.
+                    if (frame.payload.size != SessionCrypto.sealedLength(KEY_CONFIRM_PLAINTEXT_BYTES)) {
                         frame.payload.fill(0)
                         recordAuthFailure()
+                        return
+                    }
+                    when (pendingKeyConfirms.offer(frame, elapsedClock())) {
+                        HandshakeConfirmStash.OfferResult.DUPLICATE -> {
+                            frame.payload.fill(0)
+                            recordAuthFailure()
+                        }
+                        HandshakeConfirmStash.OfferResult.STASHED_EVICTING_OLDEST ->
+                            recordAuthFailure()
+                        HandshakeConfirmStash.OfferResult.STASHED -> Unit
                     }
                 } else {
                     verifyPeerKeyConfirm(frame)
@@ -2053,10 +2107,18 @@ class SessionManager(
             } else {
                 transcript.fill(0)
             }
-            pendingKeyConfirmFrame?.let { stashed ->
-                pendingKeyConfirmFrame = null
+            // Try every confirm that raced ahead of derivation, in
+            // arrival order. Forged entries fail AEAD inside
+            // verifyPeerKeyConfirm and are counted + discarded; the
+            // legitimate one authenticates and moves the phase.
+            // Stop as soon as one is accepted (or the session
+            // ended): anything still held is wiped, never tried
+            // against a later state.
+            for (stashed in pendingKeyConfirms.drain(elapsedClock())) {
                 try {
-                    verifyPeerKeyConfirm(stashed)
+                    if (_phase.value == Phase.HANDSHAKE) {
+                        verifyPeerKeyConfirm(stashed)
+                    }
                 } finally {
                     stashed.payload.fill(0)
                 }
@@ -2066,19 +2128,42 @@ class SessionManager(
         }
     }
 
-    // KEY_CONFIRM frames that arrive before we derived are stashed here.
-    private var pendingKeyConfirmFrame: Frame? = null
-    /** SAS confirmation can race ahead of local processing of peer KEY_CONFIRM. */
-    private var pendingSasConfirmFrame: Frame? = null
+    /**
+     * KEY_CONFIRM frames that arrive before we derived are stashed
+     * here (bounded, expiring — see [HandshakeConfirmStash]). They
+     * cannot be authenticated until keys exist, so several are
+     * held and each is tried at derivation; forged entries cannot
+     * block the legitimate one.
+     */
+    private val pendingKeyConfirms = HandshakeConfirmStash()
+
+    /**
+     * SAS confirmations that race ahead of local processing of the
+     * peer KEY_CONFIRM. Unlike KEY_CONFIRM these are authenticated
+     * before stashing (keys already exist), so only genuine peer
+     * frames are ever held.
+     */
+    private val pendingSasConfirms = HandshakeConfirmStash()
 
     private fun verifyPeerKeyConfirm(frame: Frame) {
         val k = hs.keys ?: return
         val opened = try {
             openControl(frame, k)
         } catch (e: Exception) {
+            // Unauthenticated: count and drop, do NOT end the
+            // session (pass-4). Anyone on the radio path can forge
+            // a KEY_CONFIRM-shaped frame; making its AEAD failure
+            // fatal handed them a one-frame handshake kill, and
+            // made the pre-derivation stash race lethal. This now
+            // matches forged SAS_CONFIRM/DISCONNECT handling. An
+            // AUTHENTICATED confirm with a wrong transcript is
+            // still fatal below (verifyKeyConfirm) — that is a
+            // real MITM/key-mismatch signal. If the legitimate
+            // peer's keys genuinely mismatch, no confirm ever
+            // authenticates and the handshake deadline ends the
+            // attempt instead.
             Log.w(TAG, "KEY_CONFIRM failed authentication (" + e.javaClass.simpleName + ")")
-            endSession(SessionError.AUTH_MISMATCH, notifyPeer = true,
-                disconnectReason = DisconnectReason.AUTH_MISMATCH)
+            recordAuthFailure()
             return
         }
         // Authenticate first, then consume replay-window state (same
@@ -2235,11 +2320,18 @@ class SessionManager(
             AppLog.log(TAG, "first contact or asymmetric trust; awaiting SAS comparison")
         }
         startSasDeadline()
-        val pendingSas = pendingSasConfirmFrame
-        pendingSasConfirmFrame = null
-        if (pendingSas != null) {
+        // Replay early SAS confirmations (already authenticated
+        // before stashing) in arrival order. The first genuine one
+        // sets peerSasConfirmed; duplicates are dropped by the
+        // replay window inside handleSasPhaseFrame. Stop once
+        // confirmed or the phase moved; wipe the rest untried.
+        for (pendingSas in pendingSasConfirms.drain(elapsedClock())) {
             try {
-                handleSasPhaseFrame(pendingSas)
+                if (_phase.value == Phase.AWAITING_SAS_CONFIRM &&
+                    !_peerSasConfirmed.value
+                ) {
+                    handleSasPhaseFrame(pendingSas)
+                }
             } finally {
                 pendingSas.payload.fill(0)
             }
@@ -2946,6 +3038,8 @@ class SessionManager(
         private const val AUDIO_BURST_GAP_THRESHOLD_MS = 250L
         /** Bounded join for the sender coroutine before key wipe (see stopSenderAndJoin). */
         private const val SENDER_JOIN_TIMEOUT_MS = 1000L
+        /** KEY_CONFIRM plaintext: 32-byte transcript hash + 1 trust byte. */
+        private const val KEY_CONFIRM_PLAINTEXT_BYTES = 33
         private const val TAG = "HamSedaSession"
     }
 }

@@ -124,7 +124,7 @@ class ChatViewModel(
 
     init {
         engine.setActivePeer(peerId)
-        viewModelScope.launch { engine.markReadVisible(peerId) }
+        launchMessageAction("mark read") { engine.markReadVisible(peerId) }
     }
 
     private fun launchMessageAction(
@@ -184,9 +184,13 @@ class ChatViewModel(
 
     fun sendAttachment(uri: Uri) {
         if (_attachmentSending.value) return
+        // Claim synchronously: setting the flag inside the launched
+        // coroutine left a window where a second call (double-tap /
+        // picker result racing recomposition) also passed the check
+        // and sent the attachment twice.
+        _attachmentSending.value = true
+        _attachmentSendFailed.value = false
         viewModelScope.launch {
-            _attachmentSending.value = true
-            _attachmentSendFailed.value = false
             try {
                 engine.sendAttachment(peerId, uri)
             } catch (cancelled: CancellationException) {
@@ -267,7 +271,7 @@ class ChatViewModel(
 
     /** Re-marks read when new messages arrive while the thread is open. */
     fun onMessagesVisible() {
-        viewModelScope.launch { engine.markReadVisible(peerId) }
+        launchMessageAction("mark read") { engine.markReadVisible(peerId) }
     }
 
     override fun onCleared() {
@@ -327,9 +331,11 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun setName(name: String) {
         if (_savingName.value) return
+        // Claim synchronously (see ChatViewModel.sendAttachment): a flag
+        // set inside the coroutine does not stop a same-frame second call.
+        _savingName.value = true
+        _nameSaveFailed.value = false
         viewModelScope.launch {
-            _savingName.value = true
-            _nameSaveFailed.value = false
             try {
                 deps.settings.setProfileName(name)
                 _nameSavedTick.value += 1L
@@ -346,13 +352,13 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun setPhoto(uri: Uri) {
         if (_photoBusy.value) return
+        _photoBusy.value = true
+        _photoActionFailed.value = false
         viewModelScope.launch {
-            _photoBusy.value = true
-            _photoActionFailed.value = false
             try {
                 val file = photoStore.importOwnPhoto(uri)
                 if (file != null) {
-                    _photoTick.value = System.currentTimeMillis()
+                    _photoTick.value += 1L // increment: same-ms wall-clock values conflate in StateFlow
                 } else {
                     _photoActionFailed.value = true
                 }
@@ -369,12 +375,12 @@ class ProfileViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun removePhoto() {
         if (_photoBusy.value) return
+        _photoBusy.value = true
+        _photoActionFailed.value = false
         viewModelScope.launch {
-            _photoBusy.value = true
-            _photoActionFailed.value = false
             try {
                 if (photoStore.removeOwnPhoto()) {
-                    _photoTick.value = System.currentTimeMillis()
+                    _photoTick.value += 1L // increment: same-ms wall-clock values conflate in StateFlow
                 } else {
                     _photoActionFailed.value = true
                 }

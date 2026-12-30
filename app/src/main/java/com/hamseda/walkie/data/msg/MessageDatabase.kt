@@ -16,11 +16,13 @@ import java.io.File
  * (user profiles keyed by identity fingerprint). Version 6 adds
  * received-seq tombstones so local deletion cannot punch permanent
  * gaps in the HELLO watermark, inbox origin columns, and composite
- * message indices for the conversation window.
+ * message indices for the conversation window. Version 7 adds the
+ * persisted watermark floor (`received_watermarks`) that makes
+ * covered tombstone/inbox pruning safe (see ReceivedHistoryPruning).
  */
 @Database(
-    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class, PeerSequenceEntity::class, ReceivedSeqEntity::class],
-    version = 6,
+    entities = [MessageEntity::class, OutboxEntity::class, InboxEntity::class, PeerEntity::class, MessageReactionEntity::class, ContentSecurityEntity::class, PeerSequenceEntity::class, ReceivedSeqEntity::class, ReceivedWatermarkEntity::class],
+    version = 7,
     exportSchema = false,
 )
 @TypeConverters(SecureTextConverter::class)
@@ -148,6 +150,22 @@ abstract class MessageDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_messages_isFromMe_state_peerId` " +
                         "ON `messages` (`isFromMe`, `state`, `peerId`)",
+                )
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Persisted HELLO watermark floor (see
+                // ReceivedWatermarkEntity). Deliberately NOT backfilled
+                // here: an absent floor means 0 and the watermark is
+                // computed from the tombstones exactly as in v6. The
+                // first prune pass advances the floor to the proven
+                // watermark in the same transaction that first deletes
+                // covered tombstones, so the floor can never claim
+                // coverage the tombstones did not prove.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `received_watermarks` (`peerId` TEXT NOT NULL, `watermark` INTEGER NOT NULL, PRIMARY KEY(`peerId`))",
                 )
             }
         }
@@ -350,40 +368,18 @@ abstract class MessageDatabase : RoomDatabase() {
          * there is nothing to recover.
          */
         fun quarantineEncryptedStore(context: Context): File? = synchronized(this) {
-            val health = ContentKeyHealth.state.value
-            if (health != ContentKeyHealth.State.KEY_MISSING &&
-                health != ContentKeyHealth.State.KEY_MISMATCH
-            ) {
+            if (!ContentKeyHealth.isKeyLoss(ContentKeyHealth.state.value)) {
                 return@synchronized null
             }
             val appContext = context.applicationContext
             instance?.close()
             instance = null
 
-            val quarantineDir = File(
-                File(appContext.filesDir, "quarantine"),
-                "hamseda-${System.currentTimeMillis()}",
-            ).apply { mkdirs() }
-            val dbFile = appContext.getDatabasePath(DB_NAME)
-            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
-                val source = File(dbFile.path + suffix)
-                if (source.exists()) {
-                    check(source.renameTo(File(quarantineDir, source.name))) {
-                        "could not quarantine ${source.name}"
-                    }
-                }
-            }
-            // Plaintext files referenced by the quarantined database
-            // move with it; leaving them behind would let orphan GC
-            // delete them once the fresh store has no references.
-            // Own profile photo is not referenced by the DB and stays.
-            for (relative in listOf("attachments", "profile/peers")) {
-                val source = File(appContext.filesDir, relative)
-                if (source.exists()) {
-                    val target = File(quarantineDir, relative.replace('/', '_'))
-                    check(source.renameTo(target)) { "could not quarantine $relative" }
-                }
-            }
+            val quarantineDir = QuarantineStore.moveStoreFiles(
+                dbFile = appContext.getDatabasePath(DB_NAME),
+                filesDir = appContext.filesDir,
+                nowMs = System.currentTimeMillis(),
+            )
             LocalContentCipher.resetAfterQuarantine()
             ContentKeyHealth.reset()
             quarantineDir
@@ -399,7 +395,7 @@ abstract class MessageDatabase : RoomDatabase() {
                     DB_NAME,
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6,
+                    MIGRATION_5_6, MIGRATION_6_7,
                 )
                     .addCallback(SECURE_CONTENT_CALLBACK)
                     .build().also { instance = it }

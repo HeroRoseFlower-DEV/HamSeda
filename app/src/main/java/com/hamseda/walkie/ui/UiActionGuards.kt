@@ -41,6 +41,55 @@ class OneShotClaim {
 }
 
 /**
+ * Single-flight gate for actions that must not overlap themselves: an
+ * activity-result picker launch (a double-tap before the picker window
+ * appears used to launch it twice), a one-shot recovery, and similar.
+ * [tryAcquire] wins exactly once until [release] — the picker callback,
+ * a launch failure, or the action finishing. Thread-safe because
+ * callbacks and taps can arrive on different threads.
+ */
+class SingleFlightGate {
+    private var held = false
+
+    @Synchronized
+    fun tryAcquire(): Boolean {
+        if (held) return false
+        held = true
+        return true
+    }
+
+    @Synchronized
+    fun release() {
+        held = false
+    }
+
+    @Synchronized
+    fun isHeld(): Boolean = held
+}
+
+/**
+ * Whether the Settings loading spinner has run long enough to be
+ * replaced by a retry affordance: settings normally emit within a
+ * frame or two, so still-null after [timeoutMs] means the read is
+ * stuck (hung DataStore, dead collector) and spinning forever would
+ * strand the user on a dead screen.
+ */
+fun settingsLoadTimedOut(
+    elapsedMs: Long,
+    loaded: Boolean,
+    timeoutMs: Long = 5_000L,
+): Boolean = !loaded && timeoutMs > 0 && elapsedMs >= timeoutMs
+
+/**
+ * Whether a file-requests deep link (notification tap) may navigate to
+ * the Files screen now. It must not yank the user out of the profile
+ * gate or SAS pairing; the request stays pending until navigation is
+ * unblocked instead of being dropped or forcing the jump.
+ */
+fun shouldOpenFileRequests(requested: Boolean, navigationBlocked: Boolean): Boolean =
+    requested && !navigationBlocked
+
+/**
  * SAS confirmation may be sent at most once per code. After tapping
  * "codes match" the waiting row appears and shifts the buttons, so the
  * second half of a double-tap could otherwise land on "codes don't match"

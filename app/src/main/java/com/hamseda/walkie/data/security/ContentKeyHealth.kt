@@ -52,6 +52,14 @@ object ContentKeyHealth {
     private val _corruptValueCount = MutableStateFlow(0)
     val corruptValueCount: StateFlow<Int> = _corruptValueCount.asStateFlow()
 
+    /**
+     * True only for states where stored ciphertext is unreadable and
+     * quarantine-and-reset is the recovery. UNKNOWN (not probed yet)
+     * and HEALTHY must never trigger it.
+     */
+    fun isKeyLoss(state: State): Boolean =
+        state == State.KEY_MISSING || state == State.KEY_MISMATCH
+
     fun report(state: State) {
         _state.value = state
     }

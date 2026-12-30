@@ -513,6 +513,218 @@ class MessageDaoTest {
         assertEquals(listOf("/files/profile/peers/$fp.jpg"), dao.peerPhotoPaths())
     }
 
+    /**
+     * Pass-4 pruning: covered tombstones below watermark-minus-margin
+     * are deleted only after the watermark floor is persisted, so the
+     * advertised HELLO watermark never regresses and keeps extending
+     * as new seqs arrive.
+     */
+    @Test
+    fun prune_advancesFloorAndWatermarkSurvivesTombstoneDeletion() = runTest {
+        for (seq in 1L..10L) {
+            dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq))
+        }
+        val result = dao.pruneReceivedHistory(
+            retainBehindWatermark = 3L,
+            minInboxAgeMs = Long.MAX_VALUE / 2,
+            keepNewestInboxRows = Int.MAX_VALUE,
+            batchLimit = 100,
+        )
+        // Watermark 10, margin 3: tombstones 1..7 pruned, 8..10 kept.
+        assertEquals(7, result.tombstonesDeleted)
+        assertEquals(0, result.inboxRowsDeleted)
+        assertEquals(1, result.watermarkFloorsAdvanced)
+        assertEquals(listOf(8L, 9L, 10L), dao.receivedSeqs("peer1"))
+        assertEquals(10L, dao.receivedWatermarkFloor("peer1"))
+        assertEquals(10L, dao.receivedWatermark("peer1"))
+
+        // The watermark still extends contiguously above the floor,
+        // and a gap above the floor still stops it.
+        dao.insertIncomingDedup(msg("in-11", fromMe = false, seq = 11L))
+        dao.insertIncomingDedup(msg("in-13", fromMe = false, seq = 13L))
+        assertEquals(11L, dao.receivedWatermark("peer1"))
+        dao.insertIncomingDedup(msg("in-12", fromMe = false, seq = 12L))
+        assertEquals(13L, dao.receivedWatermark("peer1"))
+    }
+
+    /**
+     * Pruning must never touch seqs above the watermark (the sender
+     * may still redeliver around the gap), unknown-origin legacy
+     * inbox rows, or the outbox.
+     */
+    @Test
+    fun prune_neverTouchesAboveWatermarkUnknownOriginOrOutbox() = runTest {
+        for (seq in listOf(1L, 2L, 4L, 5L)) {
+            dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq))
+        }
+        // Legacy pre-v6 inbox row: origin unknown, message long gone.
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT INTO inbox (msgId, seenAt, peerId, senderSeq) VALUES ('legacy', 1, NULL, NULL)",
+        )
+        dao.insertOutgoing(msg("out-1", seq = 1L), OutboxEntity("out-1"))
+        assertEquals(2L, dao.receivedWatermark("peer1"))
+
+        val result = dao.pruneReceivedHistory(
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = 0L,
+            keepNewestInboxRows = 0,
+            batchLimit = 100,
+        )
+        // Only the covered prefix (seq 1..2) is pruned.
+        assertEquals(2, result.tombstonesDeleted)
+        assertEquals(2, result.inboxRowsDeleted)
+        assertEquals(listOf(4L, 5L), dao.receivedSeqs("peer1"))
+        assertEquals(2L, dao.receivedWatermark("peer1"))
+        assertFalse(dao.inboxContains("in-1"))
+        assertTrue(dao.inboxContains("in-4"))
+        assertTrue(dao.inboxContains("in-5"))
+        // Unknown origin is never pruned; outbox obligation intact.
+        assertTrue(dao.inboxContains("legacy"))
+        assertEquals(1, dao.outboxCount())
+    }
+
+    @Test
+    fun prune_withGapAtAnchorDeletesNothing() = runTest {
+        dao.insertIncomingDedup(msg("in-2", fromMe = false, seq = 2L))
+        dao.insertIncomingDedup(msg("in-3", fromMe = false, seq = 3L))
+        val result = dao.pruneReceivedHistory(
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = 0L,
+            keepNewestInboxRows = 0,
+            batchLimit = 100,
+        )
+        assertEquals(0, result.tombstonesDeleted)
+        assertEquals(0, result.inboxRowsDeleted)
+        assertEquals(listOf(2L, 3L), dao.receivedSeqs("peer1"))
+        assertEquals(0L, dao.receivedWatermark("peer1"))
+    }
+
+    /**
+     * Inbox rows need coverage AND (age OR count) eligibility: young
+     * covered rows inside the keep-newest cap survive; each rule alone
+     * can make a covered row eligible.
+     */
+    @Test
+    fun prune_inboxAgeAndCountRules() = runTest {
+        for (seq in 1L..6L) {
+            dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq))
+        }
+        val now = 1_800_000_000_000L
+        // seq 1..3 seen long ago; seq 4..6 seen just now (distinct).
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE inbox SET seenAt = ${now - 10_000L} WHERE senderSeq <= 3",
+        )
+        for (seq in 4L..6L) {
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE inbox SET seenAt = ${now + seq} WHERE senderSeq = $seq",
+            )
+        }
+        // Age rule only (count cap huge): old covered rows go.
+        val aged = dao.pruneReceivedHistory(
+            nowMs = now,
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = 1_000L,
+            keepNewestInboxRows = Int.MAX_VALUE,
+            batchLimit = 100,
+        )
+        assertEquals(3, aged.inboxRowsDeleted)
+        assertTrue(dao.inboxContains("in-6"))
+
+        // Count rule only (age rule unreachable): beyond newest 1 goes.
+        val counted = dao.pruneReceivedHistory(
+            nowMs = now,
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = Long.MAX_VALUE / 2,
+            keepNewestInboxRows = 1,
+            batchLimit = 100,
+        )
+        assertEquals(2, counted.inboxRowsDeleted)
+        assertFalse(dao.inboxContains("in-4"))
+        assertFalse(dao.inboxContains("in-5"))
+        assertTrue(dao.inboxContains("in-6"))
+        // Watermark unaffected throughout (floor persisted first pass).
+        assertEquals(6L, dao.receivedWatermark("peer1"))
+    }
+
+    @Test
+    fun prune_batchLimitBoundsEachPass() = runTest {
+        for (seq in 1L..10L) {
+            dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq))
+        }
+        val first = dao.pruneReceivedHistory(
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = Long.MAX_VALUE / 2,
+            keepNewestInboxRows = Int.MAX_VALUE,
+            batchLimit = 3,
+        )
+        assertEquals(3, first.tombstonesDeleted)
+        val second = dao.pruneReceivedHistory(
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = Long.MAX_VALUE / 2,
+            keepNewestInboxRows = Int.MAX_VALUE,
+            batchLimit = 3,
+        )
+        assertEquals(3, second.tombstonesDeleted)
+        // Floor already advanced: second pass does not re-advance it,
+        // and the watermark never regressed between passes.
+        assertEquals(0, second.watermarkFloorsAdvanced)
+        assertEquals(10L, dao.receivedWatermark("peer1"))
+    }
+
+    /**
+     * After inbox pruning, a redelivery of a message we still hold is
+     * deduped via the surviving message row (no PK throw, no
+     * duplicate), and a colliding id from another peer fabricates no
+     * tombstone progress.
+     */
+    @Test
+    fun dedup_survivesInboxPruneWhileMessageSurvives() = runTest {
+        for (seq in 1L..5L) {
+            dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq))
+        }
+        dao.pruneReceivedHistory(
+            retainBehindWatermark = 0L,
+            minInboxAgeMs = 0L,
+            keepNewestInboxRows = 0,
+            batchLimit = 100,
+        )
+        assertFalse(dao.inboxContains("in-3"))
+        assertEquals(5L, dao.receivedWatermark("peer1"))
+
+        // Redelivery: deduped, not re-stored, dedup record restored.
+        assertFalse(dao.insertIncomingDedup(msg("in-3", fromMe = false, seq = 3L)))
+        assertEquals(5, dao.observeConversation("peer1").first().size)
+        assertTrue(dao.inboxContains("in-3"))
+
+        // Same surviving id claimed by another peer: no progress there.
+        assertFalse(
+            dao.insertIncomingDedup(msg("in-4", peerId = "peer2", fromMe = false, seq = 1L)),
+        )
+        assertEquals(0L, dao.receivedWatermark("peer2"))
+        assertTrue(dao.receivedSeqs("peer2").isEmpty())
+    }
+
+    @Test
+    fun recentReactionsByParticipant_boundedNewestFirst() = runTest {
+        for (i in 1..3) {
+            dao.insertOutgoing(msg("r$i", seq = i.toLong()), OutboxEntity("r$i"))
+        }
+        fun reaction(messageId: String, reactorId: String, updatedAt: Long) =
+            MessageReactionEntity("peer1", messageId, reactorId, "👍", updatedAt)
+        dao.upsertReaction(reaction("r1", MessageReactionEntity.LOCAL_REACTOR_ID, 1L))
+        dao.upsertReaction(reaction("r2", MessageReactionEntity.LOCAL_REACTOR_ID, 3L))
+        dao.upsertReaction(reaction("r3", MessageReactionEntity.LOCAL_REACTOR_ID, 2L))
+        // The peer's own reaction is not part of our replay candidates.
+        dao.upsertReaction(reaction("r1", "peer1", 99L))
+
+        val recent = dao.recentReactionsByParticipant(
+            "peer1",
+            MessageReactionEntity.LOCAL_REACTOR_ID,
+            limit = 2,
+        )
+        assertEquals(listOf("r2", "r3"), recent.map { it.messageId })
+    }
+
     @Test
     fun updatePeerPhotoState_preservesNameCiphertext() = runTest {
         val fp = "dd".repeat(32)

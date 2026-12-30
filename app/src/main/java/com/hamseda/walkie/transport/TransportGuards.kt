@@ -1,12 +1,16 @@
 package com.hamseda.walkie.transport
 
+import com.hamseda.walkie.proto.MessageType
+import com.hamseda.walkie.proto.Protocol
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pure, Android-free guard policies for the transports. Kept separate from
  * the radio code so the decision logic is JVM-unit-testable: Wi-Fi Direct
- * group-adoption identity, LE write-stall detection, and the LE GATT
- * pending-peer slot.
+ * group-adoption identity, LE write-stall detection, the unauthenticated
+ * pending-peer slot shared by the LE GATT, Classic RFCOMM and Wi-Fi-owner
+ * TCP listeners, the stream listeners' HELLO-preamble check, the Wi-Fi
+ * owner accept-loop budget, and discovered-peer expiry.
  */
 
 // ---------------------------------------------------------- Wi-Fi Direct
@@ -145,23 +149,27 @@ internal class WriteStallGuard(startNanos: Long) {
     }
 }
 
-// -------------------------------------------------------- LE GATT listen
+// ------------------------------------------------------- pending peer slot
 
 /**
- * Pending-peer slot for the LE GATT listener.
+ * Pending-peer slot for an incoming listener (LE GATT, Classic RFCOMM,
+ * Wi-Fi-owner TCP).
  *
- * Only one unauthenticated GATT peer may hold the slot while it reads the
- * PSM and opens the CoC. Previously the first peer to connect held the slot
- * forever (and its disconnect killed the whole listener), so any nearby
- * device could deny the legitimate peer indefinitely. The slot now has a
- * deadline: a peer that does not finish setup in time is evicted and the
- * listener keeps running. Reading the PSM (real progress) earns one bounded
- * extension. Repeated stalls/disconnects from the same address earn a
- * cooldown, so a single device cannot churn the slot continuously.
+ * Only one unauthenticated peer may hold the slot while it finishes
+ * transport setup: reading the PSM and opening the CoC on LE, or sending
+ * the HELLO preamble on the stream transports. Previously the first peer
+ * to connect held the slot forever (on LE its disconnect also killed the
+ * whole listener; on the stream transports it was installed as CONNECTED
+ * and burned the listen session), so any nearby device could deny the
+ * legitimate peer indefinitely. The slot now has a deadline: a peer that
+ * does not finish setup in time is evicted and the listener keeps running.
+ * Real setup progress (the LE PSM read) earns one bounded extension.
+ * Repeated stalls/disconnects from the same address earn a cooldown, so a
+ * single device cannot churn the slot continuously.
  *
  * All times are caller-supplied monotonic milliseconds.
  */
-internal class GattPeerGate(
+internal class PendingPeerGate(
     private val pendingTimeoutMs: Long,
     private val progressExtensionMs: Long,
     private val maxStalls: Int,
@@ -205,8 +213,9 @@ internal class GattPeerGate(
     }
 
     /**
-     * Record setup progress (PSM read) for the pending peer. Grants a single
-     * extension to `now + progressExtensionMs` when that is later than the
+     * Record setup progress (e.g. the LE PSM read) for the pending peer.
+     * Grants a single extension to `now + progressExtensionMs` when that
+     * is later than the
      * current deadline; returns the new deadline, or null when no extension
      * applies (not pending, already extended, or deadline already later).
      */
@@ -267,4 +276,112 @@ internal class GattPeerGate(
             history.clear()
         }
     }
+}
+
+// ------------------------------------------------- stream HELLO preamble
+
+/**
+ * Whether [frameBytes] is a HamSeda HELLO preamble frame: the first frame
+ * a legitimate peer sends on a stream transport (RFCOMM / Wi-Fi-owner TCP),
+ * immediately when its transport reports CONNECTED. The stream listeners
+ * require this frame from a pending peer before publishing CONNECTED, so a
+ * device that connects and then stalls, disconnects, or speaks garbage is
+ * evicted by the [PendingPeerGate] instead of burning the listen session.
+ *
+ * This is deliberately only a shape check (magic, HELLO type, 2-byte
+ * payload, consistent length field). Protocol-version and codec-preference
+ * validation stays with the session layer, which fails visibly for a real
+ * but incompatible HamSeda peer; silently evicting that peer here would
+ * hide the version mismatch from the user. A forged HELLO still passes —
+ * exactly as a forged PSM read passes the LE gate — and is then bounded by
+ * the session handshake deadline.
+ */
+internal fun isHelloPreambleFrame(frameBytes: ByteArray): Boolean {
+    if (frameBytes.size != Protocol.HEADER_SIZE + HELLO_PAYLOAD_BYTES) return false
+    if (frameBytes[0] != Protocol.MAGIC_0 || frameBytes[1] != Protocol.MAGIC_1) return false
+    if (frameBytes[3] != MessageType.HELLO) return false
+    // payloadLen is the big-endian uint32 at header offset 25 (see Frame).
+    val payloadLen = ((frameBytes[25].toInt() and 0xFF) shl 24) or
+        ((frameBytes[26].toInt() and 0xFF) shl 16) or
+        ((frameBytes[27].toInt() and 0xFF) shl 8) or
+        (frameBytes[28].toInt() and 0xFF)
+    return payloadLen == HELLO_PAYLOAD_BYTES
+}
+
+/** HELLO payload is exactly protocolVersion(1) + codecPreference(1). */
+private const val HELLO_PAYLOAD_BYTES = 2
+
+// ---------------------------------------------------- owner accept budget
+
+/**
+ * Overall wait budget for the Wi-Fi-owner TCP accept loop.
+ *
+ * Before the pending-peer gate, the owner accepted exactly one socket
+ * inside the 12s socket-setup timeout and a peer that never connected
+ * failed visibly at that bound. The gate loop must keep that fail-visible
+ * bound when nobody connects, yet give the legitimate peer a fresh chance
+ * after a stalling peer is evicted (which can take the whole 20s pending
+ * slot). Each eviction therefore extends the deadline to
+ * `eviction + extensionMs`, capped at `start + maxTotalMs` so repeated
+ * connect/stall churn from changing addresses cannot hold the group in
+ * AUTHENTICATING forever.
+ *
+ * All times are caller-supplied monotonic milliseconds.
+ */
+internal class AcceptLoopBudget(
+    startMs: Long,
+    initialWaitMs: Long,
+    private val extensionMs: Long,
+    maxTotalMs: Long,
+) {
+    private val hardDeadlineMs: Long = startMs + maxTotalMs
+
+    var deadlineMs: Long = minOf(startMs + initialWaitMs, hardDeadlineMs)
+        private set
+
+    /** A pending peer was evicted; give the next peer a bounded chance. */
+    fun onEviction(nowMs: Long) {
+        deadlineMs = maxOf(deadlineMs, minOf(nowMs + extensionMs, hardDeadlineMs))
+    }
+
+    fun isExpired(nowMs: Long): Boolean = nowMs >= deadlineMs
+
+    fun remainingMs(nowMs: Long): Long = (deadlineMs - nowMs).coerceAtLeast(0L)
+}
+
+// ----------------------------------------------------- discovered peers
+
+/**
+ * Returns discovered peer IDs older than the freshness window. Uses elapsed
+ * realtime values supplied by Android so wall-clock changes cannot retain or
+ * prematurely evict a peer. Exact TTL equality is still considered fresh.
+ */
+internal fun stalePeerIds(
+    lastSeenMs: Map<String, Long>,
+    nowMs: Long,
+    ttlMs: Long,
+): Set<String> {
+    require(ttlMs >= 0L) { "ttlMs must be non-negative" }
+    return lastSeenMs.filterValues { lastSeen ->
+        nowMs >= lastSeen && nowMs - lastSeen > ttlMs
+    }.keys.toSet()
+}
+
+/**
+ * Remove peers not seen within [ttlMs] from [entries] and [lastSeenMs]
+ * together (the two maps are kept in lockstep by the discovery code).
+ * Returns how many peers expired.
+ */
+internal fun <V> pruneStalePeers(
+    entries: MutableMap<String, V>,
+    lastSeenMs: MutableMap<String, Long>,
+    nowMs: Long,
+    ttlMs: Long,
+): Int {
+    val stale = stalePeerIds(lastSeenMs, nowMs, ttlMs)
+    stale.forEach { id ->
+        entries.remove(id)
+        lastSeenMs.remove(id)
+    }
+    return stale.size
 }

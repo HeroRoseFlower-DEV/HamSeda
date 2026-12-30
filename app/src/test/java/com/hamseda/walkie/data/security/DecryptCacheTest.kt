@@ -70,6 +70,61 @@ class DecryptCacheTest {
     }
 
     @Test
+    fun `empty plaintext is cached, not confused with failure`() {
+        var calls = 0
+        var failures = 0
+        val cache = DecryptCache(
+            decryptor = { calls++; "" },
+            onFirstFailure = { failures++ },
+        )
+        repeat(5) { assertEquals("", cache.decryptOrNull("empty-cipher")) }
+        assertEquals(1, calls)
+        assertEquals(0, failures)
+    }
+
+    @Test
+    fun `evicted failure is retried and reported again`() {
+        var calls = 0
+        var failures = 0
+        // Budget holds one 1-char entry (key+value = 2 chars); the
+        // failure entry retains only its key.
+        val cache = DecryptCache(
+            maxChars = 2,
+            decryptor = {
+                calls++
+                if (it == "x") throw IllegalStateException("bad tag") else it
+            },
+            onFirstFailure = { failures++ },
+        )
+        assertNull(cache.decryptOrNull("x"))
+        assertEquals("y", cache.decryptOrNull("y")) // evicts the failure
+        assertNull(cache.decryptOrNull("x")) // retried after eviction
+        assertEquals(3, calls)
+        assertEquals(2, failures)
+    }
+
+    @Test
+    fun `concurrent readers all get correct results`() {
+        val cache = DecryptCache(
+            decryptor = { "plain-$it" },
+            onFirstFailure = {},
+        )
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val threads = (1..8).map { t ->
+            Thread {
+                repeat(200) { i ->
+                    val key = "k${(i + t) % 16}"
+                    val got = cache.decryptOrNull(key)
+                    if (got != "plain-$key") failures.add("$key -> $got")
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(emptyList<String>(), failures.toList())
+    }
+
+    @Test
     fun `single oversize value is kept rather than thrashing`() {
         var calls = 0
         val cache = DecryptCache(

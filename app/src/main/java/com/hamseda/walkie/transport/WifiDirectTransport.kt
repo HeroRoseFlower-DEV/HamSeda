@@ -16,7 +16,9 @@ import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import com.hamseda.walkie.proto.FrameException
 import com.hamseda.walkie.proto.FramedSocket
 import com.hamseda.walkie.proto.Protocol
 import com.hamseda.walkie.util.AppLog
@@ -81,6 +83,10 @@ internal object P2pListenRetryPolicy {
  * Incoming connections are handled symmetrically: when the framework
  * reports a formed group and this device is the owner, the transport
  * accepts the peer's socket without any prior outgoing [connect] call.
+ * An accepted owner-side peer must send its HELLO preamble within the
+ * pending-peer gate deadline before CONNECTED is published; stalling or
+ * garbage peers are evicted (with a cooldown for repeat offenders) and
+ * the owner listener keeps accepting, mirroring the LE GATT gate.
  *
  * No internet, no access point, no router: the group is negotiated directly
  * between the two phones over the Wi-Fi radio.
@@ -126,6 +132,26 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // published (mirrors Bluetooth's synchronized readerGate).
     @Volatile private var framed: FramedSocket? = null
     @Volatile private var serverSocket: ServerSocket? = null
+
+    /**
+     * Deadline/cooldown gate for the unauthenticated TCP peer holding the
+     * group-owner accept slot while it sends its HELLO preamble. Without
+     * it the first device to connect to the owner port was installed as
+     * CONNECTED and burned the whole listen/connect attempt (mirrors the
+     * LE GATT pending-peer gate). Keyed by the peer's group IP address.
+     */
+    private val pendingPeerGate = PendingPeerGate(
+        pendingTimeoutMs = PENDING_PEER_TIMEOUT_MS,
+        // No progress stage on a stream socket: the HELLO preamble either
+        // arrives within the pending timeout or the peer is evicted.
+        progressExtensionMs = 0L,
+        maxStalls = PENDING_PEER_MAX_STALLS,
+        stallWindowMs = PENDING_PEER_STALL_WINDOW_MS,
+        cooldownMs = PENDING_PEER_COOLDOWN_MS,
+    )
+
+    /** Accepted owner socket still proving itself to the gate; closed by Stop. */
+    @Volatile private var pendingOwnerSocket: Socket? = null
     /** Socket currently inside the blocking client connect loop; closed by Stop/disconnect. */
     @Volatile private var inFlightClientSocket: Socket? = null
     /** Connected TCP socket retained only to expose the Wi-Fi Direct interface address. */
@@ -1455,17 +1481,27 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     socketJob?.cancel()
                     socketJob = scope.launch {
                         try {
-                            val socket = withTimeout(Protocol.CONNECT_TIMEOUT_MS.toLong()) {
-                                // Android can announce groupFormed=true before it has
-                                // populated groupOwnerAddress. Do not fail the whole
-                                // transport on that short-lived framework race: query
-                                // the authoritative connection info for a bounded window.
-                                val readyInfo = awaitGroupOwnerAddress(expectedGeneration)
-                                if (readyInfo.isGroupOwner) acceptAsOwner(readyInfo, expectedGeneration)
-                                else connectAsClient(readyInfo, expectedGeneration)
+                            // Android can announce groupFormed=true before it has
+                            // populated groupOwnerAddress. Do not fail the whole
+                            // transport on that short-lived framework race: query
+                            // the authoritative connection info for a bounded window.
+                            val readyInfo = withTimeout(Protocol.CONNECT_TIMEOUT_MS.toLong()) {
+                                awaitGroupOwnerAddress(expectedGeneration)
+                            }
+                            val (socket, firstFrame) = if (readyInfo.isGroupOwner) {
+                                // The owner accept loop carries its own
+                                // budget: evicting a stalling pending peer
+                                // can take longer than the plain connect
+                                // timeout, and the legitimate peer queued
+                                // behind it must still get its chance.
+                                acceptAsOwner(readyInfo, expectedGeneration)
+                            } else {
+                                withTimeout(Protocol.CONNECT_TIMEOUT_MS.toLong()) {
+                                    connectAsClient(readyInfo, expectedGeneration)
+                                } to null
                             }
                             AppLog.log(TAG, "p2p socket established")
-                            onSocketReady(socket, expectedGeneration)
+                            onSocketReady(socket, expectedGeneration, firstFrame)
                         } catch (e: TimeoutCancellationException) {
                             // The bounded socket setup actually timed out. A
                             // concurrent disconnect/group-loss may already have
@@ -1520,7 +1556,17 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         }
     }
 
-    private suspend fun acceptAsOwner(info: WifiP2pInfo, expectedGeneration: Long): Socket {
+    /**
+     * Bind the owner listener and accept the first peer that proves itself
+     * to the pending-peer gate, returning its socket and the HELLO preamble
+     * frame the gate already read (replayed to the session by the reader).
+     * Stalling/garbage peers are evicted and the listener keeps accepting
+     * within the [AcceptLoopBudget]; repeat offenders earn a cooldown.
+     */
+    private suspend fun acceptAsOwner(
+        info: WifiP2pInfo,
+        expectedGeneration: Long,
+    ): Pair<Socket, ByteArray> {
         // Bind only to the P2P group-owner interface. Never bind to 0.0.0.0:
         // the fixed listener must not be exposed on unrelated LAN/VPN interfaces.
         val groupAddress = info.groupOwnerAddress
@@ -1584,26 +1630,179 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
 
         val listener = server ?: throw IOException("P2P listener was not created")
         Log.i(TAG, "group owner: accepting on P2P interface (port ${Protocol.WIFI_DIRECT_PORT})")
+        // Nobody connecting at all still fails at the plain connect
+        // timeout; each evicted pending peer extends the wait so the
+        // legitimate peer queued behind it gets a bounded chance, capped
+        // so connect/stall churn cannot hold AUTHENTICATING forever.
+        val budget = AcceptLoopBudget(
+            startMs = SystemClock.elapsedRealtime(),
+            initialWaitMs = Protocol.CONNECT_TIMEOUT_MS.toLong(),
+            extensionMs = Protocol.CONNECT_TIMEOUT_MS.toLong(),
+            maxTotalMs = OWNER_ACCEPT_MAX_TOTAL_MS,
+        )
         try {
-            val accepted = listener.accept()
-            // The blocking accept() is not cancellable: it can return a
-            // socket after this job was cancelled (disconnect/group loss).
-            // Never hand such a socket to onSocketReady — close it before
-            // ownership moves and let the cancellation propagate, otherwise
-            // the peer sees a half-open, unauthenticated connection.
-            try {
+            while (true) {
                 currentCoroutineContext().ensureActive()
-            } catch (e: CancellationException) {
-                try { accepted.close() } catch (_: IOException) {}
-                throw e
+                if (operationGeneration.get() != expectedGeneration) {
+                    throw IOException("stale Wi-Fi Direct owner socket attempt")
+                }
+                val remainingMs = budget.remainingMs(SystemClock.elapsedRealtime())
+                if (remainingMs <= 0L) {
+                    throw SocketTimeoutException(
+                        "no HamSeda peer completed owner accept within the accept budget",
+                    )
+                }
+                // Slice the blocking accept so the budget/generation are
+                // re-checked even when nobody connects.
+                listener.soTimeout = minOf(remainingMs, OWNER_ACCEPT_SLICE_MS)
+                    .coerceAtLeast(1L)
+                    .toInt()
+                val accepted = try {
+                    listener.accept()
+                } catch (e: SocketTimeoutException) {
+                    continue
+                }
+                // The blocking accept() is not cancellable: it can return a
+                // socket after this job was cancelled (disconnect/group
+                // loss). Never hand such a socket to onSocketReady — close
+                // it before ownership moves and let the cancellation
+                // propagate, otherwise the peer sees a half-open,
+                // unauthenticated connection.
+                try {
+                    currentCoroutineContext().ensureActive()
+                } catch (e: CancellationException) {
+                    try { accepted.close() } catch (_: IOException) {}
+                    throw e
+                }
+                if (operationGeneration.get() != expectedGeneration) {
+                    try { accepted.close() } catch (_: IOException) {}
+                    throw IOException("stale Wi-Fi Direct owner socket attempt")
+                }
+                val address = accepted.inetAddress?.hostAddress ?: UNKNOWN_PENDING_PEER
+                when (val claim = pendingPeerGate.tryClaim(
+                    address,
+                    SystemClock.elapsedRealtime(),
+                )) {
+                    is PendingPeerGate.Claim.Accepted -> {
+                        Log.i(TAG, "group owner: peer socket accepted; awaiting HELLO preamble")
+                        pendingOwnerSocket = accepted
+                        // Stop may have landed between accept() and the
+                        // assignment above, before it could close this
+                        // socket; do not sit in the gate read.
+                        if (operationGeneration.get() != expectedGeneration) {
+                            if (pendingOwnerSocket === accepted) pendingOwnerSocket = null
+                            try { accepted.close() } catch (_: IOException) {}
+                            pendingPeerGate.release(
+                                address,
+                                SystemClock.elapsedRealtime(),
+                                countAsStall = false,
+                            )
+                            throw IOException("stale Wi-Fi Direct owner socket attempt")
+                        }
+                        val hello = try {
+                            awaitHelloPreamble(accepted, claim.deadlineMs)
+                        } finally {
+                            if (pendingOwnerSocket === accepted) pendingOwnerSocket = null
+                        }
+                        if (hello == null) {
+                            try { accepted.close() } catch (_: IOException) {}
+                            // A user Stop supersedes the gate: it bumps
+                            // the generation before closing the pending
+                            // socket, and must not count as a peer stall.
+                            val stillCurrent =
+                                operationGeneration.get() == expectedGeneration
+                            pendingPeerGate.release(
+                                address,
+                                SystemClock.elapsedRealtime(),
+                                countAsStall = stillCurrent,
+                            )
+                            if (!stillCurrent) {
+                                throw IOException("stale Wi-Fi Direct owner socket attempt")
+                            }
+                            budget.onEviction(SystemClock.elapsedRealtime())
+                            AppLog.log(
+                                TAG,
+                                "evicted unauthenticated owner-TCP peer without a HELLO " +
+                                    "preamble; listener stays up",
+                            )
+                            continue
+                        }
+                        // Session setup proven: the pending deadline and
+                        // stall accounting no longer apply to this peer.
+                        pendingPeerGate.clear()
+                        Log.i(TAG, "group owner: peer proved HELLO preamble; listener closed")
+                        return accepted to hello
+                    }
+                    PendingPeerGate.Claim.RejectedOccupied -> {
+                        // The serial loop holds the slot itself, so this is
+                        // defensive only; never queue a second pending peer.
+                        AppLog.log(TAG, "rejecting owner-TCP peer while the pending slot is held")
+                        try { accepted.close() } catch (_: IOException) {}
+                    }
+                    PendingPeerGate.Claim.RejectedCooldown -> {
+                        AppLog.log(TAG, "rejecting owner-TCP peer in stall cooldown")
+                        try { accepted.close() } catch (_: IOException) {}
+                    }
+                }
             }
-            Log.i(TAG, "group owner: peer socket accepted; listener closed")
-            return accepted
         } finally {
             // Only the accepted socket is used for the session. Close the
-            // listening endpoint immediately after accept or on every failure.
+            // listening endpoint once a peer is installed or on failure;
+            // it stayed open across gate evictions above.
             try { listener.close() } catch (_: IOException) {}
             if (serverSocket === listener) serverSocket = null
+        }
+    }
+
+    /**
+     * Read the pending owner peer's first frame, bounded by [deadlineMs]:
+     * a timer closes the socket at the deadline to unblock the read (the
+     * framed reader's own SO_TIMEOUT only resumes partial reads, it never
+     * gives up). Returns the frame only when it is a HELLO preamble; null
+     * on timeout, disconnect, framing error, or a non-HELLO first frame.
+     * Exactly one of the timer and a valid HELLO wins, so a HELLO read in
+     * the same instant the deadline expires is never installed on a
+     * closed socket.
+     */
+    private fun awaitHelloPreamble(socket: Socket, deadlineMs: Long): ByteArray? {
+        val settled = AtomicBoolean(false)
+        val timer = scope.launch {
+            delay((deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            if (settled.compareAndSet(false, true)) {
+                AppLog.log(TAG, "pending owner-TCP peer sent no HELLO in time; evicting it")
+                try { socket.close() } catch (_: IOException) {}
+            }
+        }
+        try {
+            // No onClosed callback: evicting a pending peer must not look
+            // like a session loss. The installed socket gets its own
+            // FramedSocket (with the callback) in onSocketReady.
+            val pending = FramedSocket.fromTcpSocket(socket)
+            return when (val result = pending.readFrame()) {
+                is FramedSocket.ReadResult.Frame ->
+                    if (isHelloPreambleFrame(result.frame) &&
+                        settled.compareAndSet(false, true)
+                    ) {
+                        result.frame
+                    } else {
+                        discardStaleFrame(result.frame)
+                        AppLog.log(TAG, "pending owner-TCP peer's first frame was not a HELLO preamble")
+                        null
+                    }
+                is FramedSocket.ReadResult.Closed -> null
+                is FramedSocket.ReadResult.Error -> null
+            }
+        } catch (e: FrameException) {
+            AppLog.log(TAG, "pending owner-TCP peer sent a malformed first frame: ${e.message}")
+            return null
+        } catch (e: Exception) {
+            AppLog.log(
+                TAG,
+                "pending owner-TCP peer first-frame read failed: ${e.javaClass.simpleName}",
+            )
+            return null
+        } finally {
+            timer.cancel()
         }
     }
 
@@ -1675,7 +1874,13 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         )
     }
 
-    private suspend fun onSocketReady(socket: Socket, expectedGeneration: Long) {
+    private suspend fun onSocketReady(
+        socket: Socket,
+        expectedGeneration: Long,
+        // HELLO preamble already read by the pending-peer gate (owner
+        // accept path only); replayed to the session before reader frames.
+        firstFrame: ByteArray? = null,
+    ) {
         mutex.withLock {
             if (operationGeneration.get() != expectedGeneration ||
                 _state.value != TransportState.AUTHENTICATING
@@ -1683,6 +1888,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 try { socket.close() } catch (_: IOException) {}
                 if (inFlightClientSocket === socket) inFlightClientSocket = null
                 AppLog.log(TAG, "discarding stale Wi-Fi Direct socket after stop/disconnect")
+                firstFrame?.let(::discardStaleFrame)
                 return@withLock
             }
             // Keep the client socket cancellable until ownership has safely
@@ -1707,7 +1913,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             _state.value = TransportState.CONNECTED
             _error.value = null
             acquireWifiLock()
-            startReaderForCurrentSocket(expectedGeneration)
+            startReaderForCurrentSocket(expectedGeneration, firstFrame)
         }
     }
 
@@ -1719,9 +1925,17 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
 
     // NOTE: the old name "startReaderLocked" was misleading — this takes no
     // lock itself; the caller (onSocketReady) holds the transport mutex.
-    private fun startReaderForCurrentSocket(expectedGeneration: Long) {
+    private fun startReaderForCurrentSocket(
+        expectedGeneration: Long,
+        firstFrame: ByteArray? = null,
+    ) {
         val f = framed ?: return
-        startReader(f, expectedGeneration, Protocol.TRANSPORT_IDLE_TIMEOUT_MS)
+        startReader(
+            f,
+            expectedGeneration,
+            Protocol.TRANSPORT_IDLE_TIMEOUT_MS,
+            firstFrame = firstFrame,
+        )
     }
 
     override fun isReaderActive(source: FramedSocket, generation: Long): Boolean =
@@ -1814,6 +2028,12 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         connectedSocket = null
         try { inFlightClientSocket?.close() } catch (_: IOException) {}
         inFlightClientSocket = null
+        // Unblock a pending owner peer still inside its HELLO-preamble
+        // read, and free its gate slot without penalty (teardown is not
+        // a peer stall; the cooldown history itself is preserved).
+        try { pendingOwnerSocket?.close() } catch (_: IOException) {}
+        pendingOwnerSocket = null
+        pendingPeerGate.clear()
         try { serverSocket?.close() } catch (_: IOException) {}
         serverSocket = null
     }
@@ -2279,5 +2499,23 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         private const val TCP_WRITE_STALL_TIMEOUT_MS = 12_000L
         private const val GROUP_VERIFY_ATTEMPTS = 3
         private const val GROUP_VERIFY_RETRY_DELAY_MS = 400L
+
+        // Pending owner-TCP peer budget, mirroring the LE GATT gate: a
+        // legitimate peer sends its HELLO preamble immediately on
+        // connect, so 20s is generous while still bounding how long a
+        // stalling device can hold the accept slot.
+        private const val PENDING_PEER_TIMEOUT_MS = 20_000L
+        private const val PENDING_PEER_MAX_STALLS = 4
+        private const val PENDING_PEER_STALL_WINDOW_MS = 300_000L
+        private const val PENDING_PEER_COOLDOWN_MS = 60_000L
+
+        /** Hard cap on the owner accept loop, eviction extensions included. */
+        private const val OWNER_ACCEPT_MAX_TOTAL_MS = 90_000L
+
+        /** Blocking-accept slice so budget/generation are re-checked. */
+        private const val OWNER_ACCEPT_SLICE_MS = 1_000L
+
+        /** Gate key when the remote address cannot be read (shared slot). */
+        private const val UNKNOWN_PENDING_PEER = "unknown-owner-peer"
     }
 }

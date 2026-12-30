@@ -161,6 +161,10 @@ class LocalSendTransferEngine internal constructor(
     // a Keystore failure must not prevent voice/chat from starting.
     private val identity by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { LocalSendTlsIdentity() }
     private val storage = LocalSendStorage(appContext, settings)
+    // Atomic send claim: canSend's !sending check-then-set was not
+    // atomic, so two concurrent sendFiles calls (engine scope is
+    // multi-threaded) could both pass and interleave two offers.
+    private val sendInFlight = AtomicBoolean(false)
     private var manager: SessionManager? = null
     private var server: LocalSendHttpServer? = null
     private var localPort: Int = 0
@@ -334,6 +338,18 @@ class LocalSendTransferEngine internal constructor(
     }
 
     suspend fun sendFiles(uris: List<Uri>) {
+        if (!sendInFlight.compareAndSet(false, true)) {
+            _state.update { it.copy(message = "A file transfer is already in progress.") }
+            return
+        }
+        try {
+            sendFilesClaimed(uris)
+        } finally {
+            sendInFlight.set(false)
+        }
+    }
+
+    private suspend fun sendFilesClaimed(uris: List<Uri>) {
         val session = manager
         val endpoint = peerEndpoint
         if (session == null || session.phase.value != SessionManager.Phase.IN_SESSION ||
@@ -947,6 +963,20 @@ private class LocalSendHttpServer(
                 }
                 else -> LocalSendHttp.writeResponse(output, 404)
             }
+        } catch (_: org.json.JSONException) {
+            runCatching {
+                if (socket.isConnected && !socket.isClosed) {
+                    LocalSendHttp.writeResponse(socket.outputStream, 400)
+                }
+            }
+        } catch (_: IllegalArgumentException) {
+            // Malformed request target / query encoding (URI parsing,
+            // URLDecoder): client error, not 500.
+            runCatching {
+                if (socket.isConnected && !socket.isClosed) {
+                    LocalSendHttp.writeResponse(socket.outputStream, 400)
+                }
+            }
         } catch (failure: HttpStatusException) {
             runCatching {
                 if (socket.isConnected && !socket.isClosed) {
@@ -971,7 +1001,14 @@ private class LocalSendHttpServer(
 
     private suspend fun prepareUpload(body: ByteArray, peerCertificate: X509Certificate): String {
         pruneSessions()
-        val root = JSONObject(String(body, StandardCharsets.UTF_8))
+        // Malformed JSON / missing fields are the sender's error (400),
+        // not a server fault (500): the sender UI reports them
+        // differently, and a 500 invited pointless retries.
+        val root = try {
+            JSONObject(String(body, StandardCharsets.UTF_8))
+        } catch (error: org.json.JSONException) {
+            throw HttpStatusException(400)
+        }
         val info = root.getJSONObject("info")
         if (info.optString("protocol") != "https" ||
             !info.optString("version").startsWith("2.")
@@ -1337,10 +1374,17 @@ private class LocalSendHttpClient(
                     onFileComplete(metadata.id)
                 }
             }
+        } catch (cancelled: CancellationException) {
+            // Do not block cancellation on a best-effort network cancel;
+            // the receiver expires the abandoned session on inactivity.
+            throw cancelled
         } catch (error: Exception) {
             runCatching {
                 val cancel = "/api/localsend/v2/cancel?sessionId=${LocalSendHttp.encodeQuery(sessionId)}"
-                execute("POST", cancel, ByteArray(0))
+                // Bounded: with the normal 180s socket timeout, a cancel
+                // to an unreachable receiver kept `sending` stuck for
+                // minutes after the real failure was already known.
+                execute("POST", cancel, ByteArray(0), connectTimeoutMs = 3_000, socketTimeoutMs = 3_000)
             }
             throw error
         }
@@ -1393,8 +1437,14 @@ private class LocalSendHttpClient(
         }
     }
 
-    private fun execute(method: String, path: String, body: ByteArray): HttpResponse {
-        val socket = openSocket()
+    private fun execute(
+        method: String,
+        path: String,
+        body: ByteArray,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
+    ): HttpResponse {
+        val socket = openSocket(connectTimeoutMs, socketTimeoutMs)
         socket.use {
             val output = socket.outputStream
             val header = "$method $path HTTP/1.1\r\n" +
@@ -1409,15 +1459,18 @@ private class LocalSendHttpClient(
         }
     }
 
-    private fun openSocket(): SSLSocket {
+    private fun openSocket(
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
+    ): SSLSocket {
         val sslContext = identity.createContext { endpoint.certificate }
         val socket = sslContext.socketFactory.createSocket() as SSLSocket
         try {
             socket.connect(
                 java.net.InetSocketAddress(endpoint.address, endpoint.port),
-                CONNECT_TIMEOUT_MS,
+                connectTimeoutMs,
             )
-            socket.soTimeout = SOCKET_TIMEOUT_MS
+            socket.soTimeout = socketTimeoutMs
             socket.enabledProtocols = socket.supportedProtocols.filter {
                 it == "TLSv1.2" || it == "TLSv1.3"
             }.toTypedArray()

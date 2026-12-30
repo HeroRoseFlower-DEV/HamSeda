@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.proto.Protocol
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.components.PeerAvatar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.theme.TelegramColors
@@ -142,9 +143,14 @@ fun ProfileScreen(
         }
     }
 
+    // One picker at a time (double-tap launched it twice).
+    val pickPhotoGate = remember { SingleFlightGate() }
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) vm.setPhoto(uri) }
+    ) { uri ->
+        pickPhotoGate.release()
+        if (uri != null) vm.setPhoto(uri)
+    }
 
     Scaffold(
         topBar = {
@@ -232,11 +238,15 @@ fun ProfileScreen(
                 }
                 IconButton(
                     onClick = {
-                        pickPhoto.launch(
-                            PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.ImageOnly,
-                            ),
-                        )
+                        if (pickPhotoGate.tryAcquire()) {
+                            runCatching {
+                                pickPhoto.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                    ),
+                                )
+                            }.onFailure { pickPhotoGate.release() }
+                        }
                     },
                     enabled = !photoBusy,
                     modifier = Modifier

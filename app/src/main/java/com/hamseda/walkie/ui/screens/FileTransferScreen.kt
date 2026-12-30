@@ -64,6 +64,7 @@ import com.hamseda.walkie.transfer.TransferDirection
 import com.hamseda.walkie.transfer.FileTransferUiState
 import com.hamseda.walkie.transfer.TransferStatus
 import com.hamseda.walkie.ui.OneShotClaim
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.VmDeps
@@ -212,9 +213,12 @@ fun FileTransferScreen(
         }
     }
 
+    // One picker at a time (double-tap launched it twice).
+    val pickerGate = remember { SingleFlightGate() }
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { selected ->
+        pickerGate.release()
         if (selected.isNotEmpty()) {
             android.util.Log.i("FileTransferScreen", "document picker returned ${selected.size} item(s)")
             AppLog.log("HamSedaFileTransfer", "document picker returned ${selected.size} item(s)")
@@ -347,7 +351,12 @@ fun FileTransferScreen(
 
             item {
                 Button(
-                    onClick = { picker.launch(arrayOf("*/*")) },
+                    onClick = {
+                        if (pickerGate.tryAcquire()) {
+                            runCatching { picker.launch(arrayOf("*/*")) }
+                                .onFailure { pickerGate.release() }
+                        }
+                    },
                     enabled = state.canSend,
                     modifier = Modifier.fillMaxWidth(),
                 ) {

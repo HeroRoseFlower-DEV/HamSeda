@@ -70,8 +70,12 @@ class ReaderLoopTest {
 
         override fun isIgnorableReadError(cause: IOException) = ignorable(cause)
 
-        fun start(source: FramedSocket, generation: Long, idleTimeoutMs: Long = 0L) =
-            startReader(source, generation, idleTimeoutMs)
+        fun start(
+            source: FramedSocket,
+            generation: Long,
+            idleTimeoutMs: Long = 0L,
+            firstFrame: ByteArray? = null,
+        ) = startReader(source, generation, idleTimeoutMs, firstFrame)
 
         fun stop() = cancelReader()
     }
@@ -280,6 +284,47 @@ class ReaderLoopTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun firstFrame_deliveredBeforeStreamFrames() = runTest {
+        // The pending-peer gate already read the HELLO preamble; it must
+        // reach the session before anything pipelined behind it on the
+        // stream, with this reader's generation.
+        val t = FakeReaderTransport(this)
+        val socket = socketOf(frameBytes(2, 2), frameBytes(3, 3))
+        t.start(socket, generation = 31L, firstFrame = byteArrayOf(1, 1))
+        awaitTrue { t.receivedFrames.size >= 3 }
+        assertEquals(listOf(31L, 31L, 31L), t.receivedFrames.map { it.first })
+        assertEquals(
+            listOf(listOf<Byte>(1, 1), listOf<Byte>(2, 2), listOf<Byte>(3, 3)),
+            t.receivedFrames.map { it.second.toList() },
+        )
+        t.stop()
+    }
+
+    @Test
+    fun firstFrame_onFrameFalse_stopsReader() = runTest {
+        val t = FakeReaderTransport(this)
+        t.frameResult = false
+        val socket = socketOf(frameBytes(2, 2))
+        t.start(socket, generation = 32L, firstFrame = byteArrayOf(1, 1))
+        awaitTrue { t.receivedFrames.isNotEmpty() }
+        delay(100)
+        assertEquals(1, t.receivedFrames.size)
+        assertEquals(listOf<Byte>(1, 1), t.receivedFrames[0].second.toList())
+        t.stop()
+    }
+
+    @Test
+    fun firstFrame_inactiveReaderDropsIt() = runTest {
+        val t = FakeReaderTransport(this)
+        t.active = false
+        val socket = socketOf(frameBytes(2, 2))
+        t.start(socket, generation = 33L, firstFrame = byteArrayOf(1, 1))
+        delay(100)
+        assertTrue(t.receivedFrames.isEmpty())
+        t.stop()
     }
 
     @Test

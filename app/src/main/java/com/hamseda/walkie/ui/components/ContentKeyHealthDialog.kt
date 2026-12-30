@@ -25,8 +25,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamseda.walkie.R
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.security.ContentKeyHealth
+import com.hamseda.walkie.ui.SingleFlightGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -81,6 +83,9 @@ fun ContentKeyHealthGate() {
     var confirming by remember { mutableStateOf(false) }
     var recovering by remember { mutableStateOf(false) }
     var recoveryFailed by remember { mutableStateOf(false) }
+    // Synchronous claim: `recovering` state alone does not stop a
+    // double-tap in the same frame from launching quarantine twice.
+    val recoveryGate = remember { SingleFlightGate() }
     val scope = rememberCoroutineScope()
 
     if (!contentKeyPromptVisible(health, dismissedFor)) return
@@ -146,11 +151,18 @@ fun ContentKeyHealthGate() {
             TextButton(
                 enabled = !recovering,
                 onClick = {
+                    if (!recoveryGate.tryAcquire()) return@TextButton
                     recovering = true
                     recoveryFailed = false
                     scope.launch {
+                        // NonCancellable: navigating away disposes this
+                        // composition and cancels rememberCoroutineScope,
+                        // but the quarantine move itself is blocking and
+                        // would complete anyway — leaving the store moved
+                        // aside with the process never restarted and the
+                        // engine holding the closed database.
                         val quarantined = try {
-                            withContext(Dispatchers.IO) {
+                            withContext(NonCancellable + Dispatchers.IO) {
                                 MessageDatabase.quarantineEncryptedStore(context)
                             }
                         } catch (cancelled: CancellationException) {
@@ -166,6 +178,7 @@ fun ContentKeyHealthGate() {
                         if (quarantined != null) {
                             restartProcess(context)
                         } else {
+                            recoveryGate.release()
                             // Nothing moved (health changed under us, or
                             // the move failed): stay in the dialog and
                             // say so instead of restarting into the

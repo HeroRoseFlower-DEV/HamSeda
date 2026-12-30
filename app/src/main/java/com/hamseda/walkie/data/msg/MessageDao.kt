@@ -205,6 +205,27 @@ interface MessageDao {
             healTombstoneFor(existing, msg.peerId, msg.senderSeq)
             return false
         }
+        // The inbox row may be gone while the message row survives:
+        // received-history pruning deletes covered inbox rows, and a
+        // UUID collision with an existing row is also possible. Either
+        // way this is a duplicate, not a new message — falling through
+        // to insertMessage would throw on the primary key, roll back,
+        // and (because the caller ACKs only after this returns) make
+        // the sender retry the same frame forever.
+        val surviving = getMessageMeta(msg.id)
+        if (surviving != null) {
+            if (!surviving.isFromMe && surviving.peerId == msg.peerId &&
+                surviving.senderSeq == msg.senderSeq
+            ) {
+                // Genuine redelivery of a message we still hold:
+                // restore the dedup record pruning removed.
+                insertInbox(InboxEntity(msg.id, peerId = msg.peerId, senderSeq = msg.senderSeq))
+                recordReceivedSeqFor(msg.peerId, msg.senderSeq)
+            }
+            // A colliding id from another peer/direction records
+            // nothing: it must not fabricate tombstone progress.
+            return false
+        }
         insertInbox(InboxEntity(msg.id, peerId = msg.peerId, senderSeq = msg.senderSeq))
         insertMessage(msg)
         recordReceivedSeqFor(msg.peerId, msg.senderSeq)
@@ -465,24 +486,136 @@ interface MessageDao {
     )
     suspend fun receivedSeqs(peerId: String): List<Long>
 
+    /** Persisted watermark floor for [peerId], or null if never advanced. */
+    @Query("SELECT watermark FROM received_watermarks WHERE peerId = :peerId")
+    suspend fun receivedWatermarkFloor(peerId: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReceivedWatermark(entry: ReceivedWatermarkEntity)
+
     /**
-     * Contiguous HELLO watermark computed in SQL over the tombstones:
-     * the largest N such that every seq 1..N was received, 0 when seq 1
-     * itself is missing. Equivalent to
-     * MessagingEngine.contiguousWatermark(receivedSeqs(peerId)) without
-     * materializing the full history on every session setup.
+     * Contiguous extension of [floor] over the tombstones: the largest
+     * N >= floor such that every seq floor+1..N was received, or [floor]
+     * itself when floor+1 is missing. The MIN-of-run-ends trick: among
+     * tombstones above the floor with no successor, the smallest ends
+     * the first contiguous run — which, given floor+1 exists, is the
+     * run starting at floor+1. The upper bound keeps senderSeq + 1 from
+     * overflowing SQLite int64 (inserts already cap seq below it).
      */
     @Query(
-        "SELECT CASE WHEN NOT EXISTS (" +
-            "SELECT 1 FROM received_seqs WHERE peerId = :peerId AND senderSeq = 1" +
-            ") THEN 0 ELSE COALESCE((" +
-            "SELECT MIN(r.senderSeq) FROM received_seqs r " +
-            "WHERE r.peerId = :peerId AND r.senderSeq < 9223372036854775807 AND NOT EXISTS (" +
-            "SELECT 1 FROM received_seqs n " +
-            "WHERE n.peerId = r.peerId AND n.senderSeq = r.senderSeq + 1" +
-            ")), 0) END",
+        "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM received_seqs WHERE peerId = :peerId AND senderSeq = :floor + 1) THEN :floor ELSE COALESCE((SELECT MIN(r.senderSeq) FROM received_seqs r WHERE r.peerId = :peerId AND r.senderSeq > :floor AND r.senderSeq < 9223372036854775807 AND NOT EXISTS (SELECT 1 FROM received_seqs n WHERE n.peerId = r.peerId AND n.senderSeq = r.senderSeq + 1)), :floor) END",
     )
-    suspend fun receivedWatermark(peerId: String): Long
+    suspend fun receivedWatermarkAbove(peerId: String, floor: Long): Long
+
+    /**
+     * Contiguous HELLO watermark: the persisted floor (see
+     * [ReceivedWatermarkEntity]) extended by the contiguous tombstone
+     * run above it. With no floor this is exactly the largest N such
+     * that every seq 1..N was received, 0 when seq 1 itself is missing
+     * — equivalent to MessagingEngine.contiguousWatermark over
+     * [receivedSeqs] without materializing the full history on every
+     * session setup. The floor is what allows covered tombstones to
+     * be pruned without regressing the watermark.
+     */
+    @Transaction
+    suspend fun receivedWatermark(peerId: String): Long {
+        val floor = receivedWatermarkFloor(peerId) ?: 0L
+        return receivedWatermarkAbove(peerId, floor)
+    }
+
+    // ------------------------------------------------- received-history prune
+
+    /** Peers with any received-history rows (tombstones or known-origin inbox). */
+    @Query(
+        "SELECT peerId FROM received_seqs UNION SELECT peerId FROM inbox WHERE peerId IS NOT NULL",
+    )
+    suspend fun receivedHistoryPeerIds(): List<String>
+
+    /**
+     * Deletes up to [limit] oldest tombstones of [peerId] at or below
+     * [maxSeq]. Callers must only pass a maxSeq covered by the
+     * persisted watermark floor minus the retain margin — see
+     * [pruneReceivedHistory] and [ReceivedHistoryPruning].
+     */
+    @Query(
+        "DELETE FROM received_seqs WHERE peerId = :peerId AND senderSeq IN (SELECT senderSeq FROM received_seqs WHERE peerId = :peerId AND senderSeq <= :maxSeq ORDER BY senderSeq ASC LIMIT :limit)",
+    )
+    suspend fun deleteReceivedSeqsUpTo(peerId: String, maxSeq: Long, limit: Int): Int
+
+    /**
+     * Deletes up to [limit] oldest inbox rows of [peerId] at or below
+     * [maxSeq] that also satisfy the age rule (seen at or before
+     * [ageCutoffMs]) or the count rule (beyond the newest
+     * [keepNewestRows] inbox rows overall). Unknown-origin rows
+     * (senderSeq null) never match. See [ReceivedHistoryPruning].
+     */
+    @Query(
+        "DELETE FROM inbox WHERE msgId IN (SELECT msgId FROM inbox WHERE peerId = :peerId AND senderSeq IS NOT NULL AND senderSeq <= :maxSeq AND (seenAt <= :ageCutoffMs OR msgId NOT IN (SELECT msgId FROM inbox ORDER BY seenAt DESC, msgId DESC LIMIT :keepNewestRows)) ORDER BY seenAt ASC, msgId ASC LIMIT :limit)",
+    )
+    suspend fun deleteInboxRowsUpTo(
+        peerId: String,
+        maxSeq: Long,
+        ageCutoffMs: Long,
+        keepNewestRows: Int,
+        limit: Int,
+    ): Int
+
+    /**
+     * One bounded received-history prune pass over all peers, in ONE
+     * transaction: for each peer, advance the persisted watermark
+     * floor to the current contiguous watermark FIRST, then delete
+     * covered tombstones/inbox rows below watermark minus the retain
+     * margin. Floor-before-delete inside one transaction means a crash
+     * can never leave pruned tombstones without the floor that covers
+     * them, and the watermark can never regress.
+     *
+     * Never prunes: seqs above the watermark (gap/redelivery record),
+     * unknown-origin inbox rows, or anything in the outbox. Policy
+     * parameters default to [ReceivedHistoryPruning]; tests pass small
+     * values. Returns per-pass counts; a backlog larger than
+     * [batchLimit] per table/peer is reclaimed over successive passes.
+     */
+    @Transaction
+    suspend fun pruneReceivedHistory(
+        nowMs: Long = System.currentTimeMillis(),
+        retainBehindWatermark: Long = ReceivedHistoryPruning.RETAIN_BEHIND_WATERMARK,
+        minInboxAgeMs: Long = ReceivedHistoryPruning.MIN_INBOX_AGE_MS,
+        keepNewestInboxRows: Int = ReceivedHistoryPruning.KEEP_NEWEST_INBOX_ROWS,
+        batchLimit: Int = ReceivedHistoryPruning.BATCH_LIMIT,
+    ): ReceivedHistoryPruneResult {
+        require(keepNewestInboxRows >= 0) { "keep-newest inbox cap must not be negative" }
+        require(batchLimit > 0) { "prune batch limit must be positive" }
+        val ageCutoffMs = ReceivedHistoryPruning.inboxAgeCutoffMs(nowMs, minInboxAgeMs)
+        val peers = receivedHistoryPeerIds()
+        var floorsAdvanced = 0
+        var tombstonesDeleted = 0
+        var inboxRowsDeleted = 0
+        for (peerId in peers) {
+            val floor = receivedWatermarkFloor(peerId) ?: 0L
+            val watermark = receivedWatermarkAbove(peerId, floor)
+            if (watermark > floor) {
+                upsertReceivedWatermark(ReceivedWatermarkEntity(peerId, watermark))
+                floorsAdvanced++
+            }
+            val maxPrunableSeq =
+                ReceivedHistoryPruning.maxPrunableSeq(watermark, retainBehindWatermark)
+            if (maxPrunableSeq < 1L) continue
+            tombstonesDeleted += deleteReceivedSeqsUpTo(peerId, maxPrunableSeq, batchLimit)
+            inboxRowsDeleted += deleteInboxRowsUpTo(
+                peerId = peerId,
+                maxSeq = maxPrunableSeq,
+                ageCutoffMs = ageCutoffMs,
+                keepNewestRows = keepNewestInboxRows,
+                limit = batchLimit,
+            )
+        }
+        return ReceivedHistoryPruneResult(
+            peersConsidered = peers.size,
+            watermarkFloorsAdvanced = floorsAdvanced,
+            tombstonesDeleted = tombstonesDeleted,
+            inboxRowsDeleted = inboxRowsDeleted,
+        )
+    }
 
     @Query("SELECT * FROM messages WHERE id = :id")
     suspend fun getMessage(id: String): MessageEntity?
@@ -610,6 +743,22 @@ interface MessageDao {
             "AND reactorId = :reactorId ORDER BY updatedAt ASC",
     )
     suspend fun reactionsByParticipant(peerId: String, reactorId: String): List<MessageReactionEntity>
+
+    /**
+     * Newest [limit] reactions by one participant, newest first — the
+     * bounded candidate read for per-session replay (see
+     * ReactionReplay). The unbounded [reactionsByParticipant] remains
+     * for tests/tools; production replay must not materialize the
+     * whole reaction history on every reconnect.
+     */
+    @Query(
+        "SELECT * FROM message_reactions WHERE peerId = :peerId AND reactorId = :reactorId ORDER BY updatedAt DESC, messageId ASC LIMIT :limit",
+    )
+    suspend fun recentReactionsByParticipant(
+        peerId: String,
+        reactorId: String,
+        limit: Int,
+    ): List<MessageReactionEntity>
 
     @Query("SELECT * FROM message_reactions WHERE messageId = :messageId AND reactorId = :reactorId")
     suspend fun getReaction(messageId: String, reactorId: String): MessageReactionEntity?

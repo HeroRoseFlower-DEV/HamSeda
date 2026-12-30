@@ -429,6 +429,90 @@ class SessionSecurityTest {
     }
 
     @Test
+    fun `forged confirms racing ahead of key exchange do not block the handshake`() {
+        // Pass-4 stash race: a forged KEY_CONFIRM arriving before B
+        // derives keys used to occupy the single-slot stash, the
+        // legitimate confirm was dropped as a duplicate, and the
+        // forged frame then killed the handshake at derivation. A
+        // forged SAS_CONFIRM in the same window was outright fatal.
+        // Both must now be counted and discarded while the real
+        // handshake completes.
+        var rigRef: Rig? = null
+        var injected = false
+        val rig = newRig(interceptA = { bytes ->
+            val frame = try {
+                Frame.decode(bytes)
+            } catch (_: Exception) {
+                null
+            }
+            if (!injected && frame?.type == MessageType.KEY_EXCHANGE) {
+                injected = true
+                val tb = rigRef!!.tb
+                // Correct sealed size (61 bytes) so it earns a stash
+                // slot; garbage content so AEAD must reject it.
+                val forgedKeyConfirm = Frame(
+                    type = MessageType.KEY_CONFIRM,
+                    sessionId = ByteArray(8) { 0x11 },
+                    seq = 500_000L,
+                    timestamp = System.currentTimeMillis(),
+                    codecId = 0xFF.toByte(),
+                    payload = ByteArray(61) { 0x5A },
+                ).encode()
+                val forgedSasConfirm = Frame(
+                    type = MessageType.SAS_CONFIRM,
+                    sessionId = ByteArray(8) { 0x11 },
+                    seq = 500_001L,
+                    timestamp = System.currentTimeMillis(),
+                    codecId = 0xFF.toByte(),
+                    payload = ByteArray(28) { 0x5A },
+                ).encode()
+                // Queued into B's inbound flow ahead of the
+                // KEY_EXCHANGE that triggered this intercept.
+                assertTrue(tb.inject(forgedKeyConfirm))
+                assertTrue(tb.inject(forgedSasConfirm))
+            }
+            bytes
+        })
+        rigRef = rig
+        rig.start()
+        rig.await("both endpoints waiting for SAS despite forged confirms") {
+            rig.a.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM &&
+                rig.b.phase.value == SessionManager.Phase.AWAITING_SAS_CONFIRM
+        }
+        assertTrue("forged frames were injected", injected)
+        assertTrue(
+            "forged confirms counted as auth failures",
+            rig.b.authFailures.value >= 2,
+        )
+
+        // A forged KEY_CONFIRM after derivation (SAS phase) must
+        // also be non-fatal: unauthenticated frames never end the
+        // session, only authenticated transcript mismatches do.
+        val failuresBefore = rig.b.authFailures.value
+        val forgedLate = Frame(
+            type = MessageType.KEY_CONFIRM,
+            sessionId = ByteArray(8) { 0x22 },
+            seq = 500_002L,
+            timestamp = System.currentTimeMillis(),
+            codecId = 0xFF.toByte(),
+            payload = ByteArray(61) { 0x33 },
+        ).encode()
+        assertTrue(rig.tb.inject(forgedLate))
+        rig.await("late forged KEY_CONFIRM counted") {
+            rig.b.authFailures.value > failuresBefore
+        }
+        assertEquals(SessionManager.Phase.AWAITING_SAS_CONFIRM, rig.b.phase.value)
+
+        rig.a.confirmSas(true)
+        rig.b.confirmSas(true)
+        rig.await("session established after forged confirms") {
+            rig.a.phase.value == SessionManager.Phase.IN_SESSION &&
+                rig.b.phase.value == SessionManager.Phase.IN_SESSION
+        }
+        rig.close()
+    }
+
+    @Test
     fun `first inbound frame starts handshake if connected state observer is late`() = runTest {
         val (transport, _) = LoopbackTransport.pair()
         val sm = SessionManager(this, FakeAudioPipeline())

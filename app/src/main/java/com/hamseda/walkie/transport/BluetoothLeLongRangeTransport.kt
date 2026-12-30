@@ -126,7 +126,7 @@ class BluetoothLeLongRangeTransport(
      * the incoming slot while it reads the PSM and opens the CoC. Without it
      * the first nearby device to connect GATT locked the listener forever.
      */
-    private val gattPeerGate = GattPeerGate(
+    private val pendingPeerGate = PendingPeerGate(
         pendingTimeoutMs = GATT_PENDING_PEER_TIMEOUT_MS,
         progressExtensionMs = GATT_PROGRESS_EXTENSION_MS,
         maxStalls = GATT_MAX_STALLS,
@@ -139,6 +139,12 @@ class BluetoothLeLongRangeTransport(
     @Volatile private var lastWriteProgressNanos: Long = 0L
     private val peerLock = Any()
     private val discoveredPeers = LinkedHashMap<String, PeerDevice>()
+
+    /** Monotonic timestamps for discovered peers; they expire by TTL. */
+    private val discoveredSeenAt = LinkedHashMap<String, Long>()
+
+    /** Periodic discovered-peer expiry while a scan is running. */
+    @Volatile private var peerPruneJob: Job? = null
 
     private fun longRangeSupported(): Boolean {
         if (Build.VERSION.SDK_INT < 29 ||
@@ -218,7 +224,10 @@ class BluetoothLeLongRangeTransport(
 
         stopDiscovery()
         val attempt = scanGeneration.incrementAndGet()
-        synchronized(peerLock) { discoveredPeers.clear() }
+        synchronized(peerLock) {
+            discoveredPeers.clear()
+            discoveredSeenAt.clear()
+        }
         _peers.value = emptyList()
         _error.value = null
 
@@ -233,6 +242,8 @@ class BluetoothLeLongRangeTransport(
 
             override fun onScanFailed(errorCode: Int) {
                 if (scanGeneration.get() != attempt) return
+                peerPruneJob?.cancel()
+                peerPruneJob = null
                 AppLog.log(TAG, "LE coded scan failed (code=$errorCode)")
                 _error.value = TransportError.ConnectFailed(
                     "Bluetooth LE long-range scan failed (code=$errorCode)",
@@ -265,6 +276,7 @@ class BluetoothLeLongRangeTransport(
                 scanCallback = callback
                 scanner.startScan(listOf(filter), settings, callback)
                 _state.value = TransportState.DISCOVERING
+                startPeerPruneJob(attempt)
                 AppLog.log(TAG, "LE extended scan started on PHY_LE_CODED")
             } catch (e: SecurityException) {
                 scanCallback = null
@@ -307,13 +319,21 @@ class BluetoothLeLongRangeTransport(
             displayName = name,
             transport = TransportType.BLUETOOTH_LE_LONG_RANGE,
         )
+        val nowMs = SystemClock.elapsedRealtime()
         synchronized(peerLock) {
+            // Expire vanished peers on every sighting, and re-insert so
+            // insertion order tracks the latest sighting: the size cap
+            // below must evict the stalest peer, never a fresh one.
+            pruneStalePeers(discoveredPeers, discoveredSeenAt, nowMs, DISCOVERED_PEER_TTL_MS)
+            discoveredPeers.remove(address)
             discoveredPeers[address] = peer
+            discoveredSeenAt[address] = nowMs
             while (discoveredPeers.size > MAX_DISCOVERED_PEERS) {
                 val iterator = discoveredPeers.entries.iterator()
                 if (iterator.hasNext()) {
-                    iterator.next()
+                    val eldest = iterator.next()
                     iterator.remove()
+                    discoveredSeenAt.remove(eldest.key)
                 } else break
             }
             _peers.value = discoveredPeers.values.toList()
@@ -324,8 +344,39 @@ class BluetoothLeLongRangeTransport(
         )
     }
 
+    /**
+     * Expire discovered peers that have not been seen within the TTL.
+     * Scan results also prune on arrival, but when every peer vanishes no
+     * further results arrive to trigger that — without this timer the
+     * peer list would keep showing ghosts indefinitely.
+     */
+    private fun startPeerPruneJob(attempt: Long) {
+        peerPruneJob?.cancel()
+        peerPruneJob = scope.launch {
+            while (scanGeneration.get() == attempt) {
+                delay(PEER_PRUNE_INTERVAL_MS)
+                if (scanGeneration.get() != attempt) return@launch
+                val expired = synchronized(peerLock) {
+                    val count = pruneStalePeers(
+                        discoveredPeers,
+                        discoveredSeenAt,
+                        SystemClock.elapsedRealtime(),
+                        DISCOVERED_PEER_TTL_MS,
+                    )
+                    if (count > 0) _peers.value = discoveredPeers.values.toList()
+                    count
+                }
+                if (expired > 0) {
+                    AppLog.log(TAG, "expiring $expired stale LE discovered peer(s)")
+                }
+            }
+        }
+    }
+
     override suspend fun stopDiscovery() {
         scanGeneration.incrementAndGet()
+        peerPruneJob?.cancel()
+        peerPruneJob = null
         val callback = scanCallback ?: return
         scanCallback = null
         try {
@@ -988,20 +1039,20 @@ class BluetoothLeLongRangeTransport(
                     val alreadyEstablished = framed != null &&
                         gattPeerDevice?.address?.equals(device.address, ignoreCase = true) == true
                     if (!alreadyEstablished) {
-                        when (val claim = gattPeerGate.tryClaim(
+                        when (val claim = pendingPeerGate.tryClaim(
                             device.address,
                             SystemClock.elapsedRealtime(),
                         )) {
-                            is GattPeerGate.Claim.Accepted -> {
+                            is PendingPeerGate.Claim.Accepted -> {
                                 gattPeerDevice = device
                                 armPendingPeerTimer(device, claim.deadlineMs, expectedGeneration)
                             }
-                            GattPeerGate.Claim.RejectedOccupied -> {
+                            PendingPeerGate.Claim.RejectedOccupied -> {
                                 AppLog.log(TAG, "rejecting second GATT peer while a one-to-one session is pending")
                                 try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
                                 return
                             }
-                            GattPeerGate.Claim.RejectedCooldown -> {
+                            PendingPeerGate.Claim.RejectedCooldown -> {
                                 AppLog.log(TAG, "rejecting GATT peer in stall cooldown")
                                 try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
                                 return
@@ -1037,7 +1088,7 @@ class BluetoothLeLongRangeTransport(
                             gattPeerDevice = null
                             pendingPeerTimer?.cancel()
                             pendingPeerTimer = null
-                            gattPeerGate.release(
+                            pendingPeerGate.release(
                                 device.address,
                                 SystemClock.elapsedRealtime(),
                                 countAsStall = acceptingIncoming,
@@ -1090,7 +1141,7 @@ class BluetoothLeLongRangeTransport(
                     value.copyOfRange(offset, value.size),
                 )
                 if (offset == 0) {
-                    gattPeerGate.recordProgress(
+                    pendingPeerGate.recordProgress(
                         device.address,
                         SystemClock.elapsedRealtime(),
                     )?.let { newDeadline ->
@@ -1129,7 +1180,7 @@ class BluetoothLeLongRangeTransport(
     @SuppressLint("MissingPermission")
     private fun expirePendingGattPeer(device: BluetoothDevice, expectedGeneration: Long) {
         if (generation.get() != expectedGeneration || framed != null) return
-        val expired = gattPeerGate.expireIfDue(SystemClock.elapsedRealtime()) ?: return
+        val expired = pendingPeerGate.expireIfDue(SystemClock.elapsedRealtime()) ?: return
         if (!expired.equals(device.address, ignoreCase = true)) return
         if (gattPeerDevice?.address?.equals(device.address, ignoreCase = true) == true) {
             gattPeerDevice = null
@@ -1182,7 +1233,7 @@ class BluetoothLeLongRangeTransport(
 
             // Session established: the pending-peer deadline no longer
             // applies (gattPeerDevice stays for control-link liveness).
-            gattPeerGate.clear()
+            pendingPeerGate.clear()
             pendingPeerTimer?.cancel()
             pendingPeerTimer = null
             closeSocketLocked()
@@ -1420,7 +1471,7 @@ class BluetoothLeLongRangeTransport(
             IOException("GATT listen attempt superseded"),
         )
         serviceAddedWaiter = null
-        gattPeerGate.clear()
+        pendingPeerGate.clear()
         pendingPeerTimer?.cancel()
         pendingPeerTimer = null
     }
@@ -1439,6 +1490,8 @@ class BluetoothLeLongRangeTransport(
 
     private fun releaseResourcesLocked() {
         scanGeneration.incrementAndGet()
+        peerPruneJob?.cancel()
+        peerPruneJob = null
         val callback = scanCallback
         scanCallback = null
         try {
@@ -1458,9 +1511,11 @@ class BluetoothLeLongRangeTransport(
         acceptingIncoming = false
         pendingPeerTimer?.cancel()
         pendingPeerTimer = null
-        gattPeerGate.clear()
+        pendingPeerGate.clear()
         pendingClientSocket.get()?.let { try { it.close() } catch (_: IOException) {} }
         scanGeneration.incrementAndGet()
+        peerPruneJob?.cancel()
+        peerPruneJob = null
         val callback = scanCallback
         scanCallback = null
         try {
@@ -1474,7 +1529,10 @@ class BluetoothLeLongRangeTransport(
             _state.value = TransportState.IDLE
             _error.value = null
             _peers.value = emptyList()
-            synchronized(peerLock) { discoveredPeers.clear() }
+            synchronized(peerLock) {
+                discoveredPeers.clear()
+                discoveredSeenAt.clear()
+            }
         }
     }
 
@@ -1486,6 +1544,10 @@ class BluetoothLeLongRangeTransport(
         private const val TAG = "HamSedaBluetoothLE"
         private const val MAX_DISCOVERED_PEERS = 128
         private const val MAX_PEER_NAME_CHARS = 64
+
+        /** Discovered peers expire after two minutes without a fresh sighting. */
+        const val DISCOVERED_PEER_TTL_MS = 120_000L
+        private const val PEER_PRUNE_INTERVAL_MS = 15_000L
         private const val SERVICE_SETUP_TIMEOUT_MS = 5_000L
         private const val ADVERTISING_START_TIMEOUT_MS = 8_000L
         private const val LE_WRITE_STALL_TIMEOUT_MS = 8_000L

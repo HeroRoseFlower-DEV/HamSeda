@@ -100,6 +100,7 @@ import com.hamseda.walkie.messaging.MessagingEngine
 import com.hamseda.walkie.ui.components.ChatWallpaper
 import com.hamseda.walkie.ui.components.ContentKeyHealthGate
 import com.hamseda.walkie.ui.components.PeerAvatar
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.shouldLoadOlderMessages
 import com.hamseda.walkie.ui.components.TelegramBubble
 import com.hamseda.walkie.ui.theme.TelegramColors
@@ -170,9 +171,16 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    // One picker at a time: a double-tap on Attach before the system
+    // picker appears used to launch it twice (two stacked pickers, and
+    // the first result could send while the second was still open).
+    val attachmentPickerGate = remember { SingleFlightGate() }
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) vm.sendAttachment(uri) },
+        onResult = { uri ->
+            attachmentPickerGate.release()
+            if (uri != null) vm.sendAttachment(uri)
+        },
     )
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -873,7 +881,12 @@ fun ChatScreen(
                     vm.onTyping(false)
                 },
                 onTyping = { vm.onTyping(it) },
-                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                onAttach = {
+                    if (attachmentPickerGate.tryAcquire()) {
+                        runCatching { attachmentPicker.launch(arrayOf("*/*")) }
+                            .onFailure { attachmentPickerGate.release() }
+                    }
+                },
                 attachmentBusy = attachmentSending,
                 dark = dark,
             )

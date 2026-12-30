@@ -75,6 +75,7 @@ import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PeerCard
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.SingleFlightGate
 import com.hamseda.walkie.ui.shouldAutoRequestNotificationPermission
 import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.DiscoveryViewModel
@@ -122,9 +123,15 @@ fun DiscoveryScreen(
     // Bumped when a grant arrives; the LaunchedEffect below (defined after
     // the do* helpers it invokes) consumes it and runs the queued action.
     var grantNonce by remember { mutableStateOf(0) }
+    // One system dialog at a time: a double-tap (or tapping Scan then
+    // Listen) before the permission dialog appears used to launch it
+    // twice and overwrite the queued pending action.
+    val permGate = remember { SingleFlightGate() }
+    val discoverableGate = remember { SingleFlightGate() }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
+        permGate.release()
         // Do not retry automatically when the user denied a permission; that
         // would reopen the same system dialog in a loop.
         if (results.isNotEmpty() && results.values.all { it }) {
@@ -145,6 +152,7 @@ fun DiscoveryScreen(
     val discoverableLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        discoverableGate.release()
         // ACTION_REQUEST_DISCOVERABLE returns the accepted duration in
         // seconds (e.g. 300), not Activity.RESULT_OK (-1) — but some devices
         // return RESULT_OK instead. Accept either; 0 / RESULT_CANCELED means
@@ -224,6 +232,24 @@ fun DiscoveryScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    /**
+     * Queues [kind]/[peerId] and launches the permission dialog, but
+     * only if no dialog is already open: overwriting the queued action
+     * while an earlier dialog is up would run the new action on the
+     * old dialog's grant — e.g. connect (needs mic) on a scan grant.
+     */
+    fun launchPermissions(permissions: List<String>, kind: String, peerId: String? = null) {
+        if (!permGate.tryAcquire()) return
+        pendingActionKind = kind
+        pendingActionPeerId = peerId
+        runCatching { permLauncher.launch(permissions.toTypedArray()) }
+            .onFailure {
+                permGate.release()
+                pendingActionKind = null
+                pendingActionPeerId = null
+            }
+    }
+
     fun requestDiscoverable() {
         val intent = android.content.Intent(
             android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE,
@@ -233,9 +259,11 @@ fun DiscoveryScreen(
                 300, // max the platform honors
             )
         }
+        if (!discoverableGate.tryAcquire()) return
         pendingActionKind = PENDING_DISCOVERABLE
         pendingActionPeerId = null
-        discoverableLauncher.launch(intent)
+        runCatching { discoverableLauncher.launch(intent) }
+            .onFailure { discoverableGate.release() }
     }
 
     fun missingForScan(): List<String> = if (activeType == TransportType.WIFI_DIRECT) {
@@ -255,9 +283,7 @@ fun DiscoveryScreen(
     fun doScan() {
         val missing = missingForScan()
         if (missing.isNotEmpty()) {
-            pendingActionKind = PENDING_SCAN
-            pendingActionPeerId = null
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_SCAN)
         } else {
             vm.startScan()
         }
@@ -266,9 +292,7 @@ fun DiscoveryScreen(
     fun doConnectPeer(peer: com.hamseda.walkie.transport.PeerDevice) {
         val missing = missingForSessionStart()
         if (missing.isNotEmpty()) {
-            pendingActionKind = PENDING_CONNECT
-            pendingActionPeerId = peer.id
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_CONNECT, peer.id)
         } else {
             vm.connectPeer(peer)
         }
@@ -279,9 +303,7 @@ fun DiscoveryScreen(
         if (missing.isNotEmpty()) {
             // Re-enter the full role setup after permission grant; Bluetooth
             // discoverability is requested once the listener is ready.
-            pendingActionKind = PENDING_LISTEN
-            pendingActionPeerId = null
-            permLauncher.launch(missing.toTypedArray())
+            launchPermissions(missing, PENDING_LISTEN)
             return
         }
         // Bluetooth Classic scans only find discoverable phones. Request the
@@ -291,9 +313,7 @@ fun DiscoveryScreen(
             val missingAdvertise =
                 PermissionHelper.missingBluetoothAdvertisePermission(context)
             if (missingAdvertise.isNotEmpty()) {
-                pendingActionKind = PENDING_LISTEN
-                pendingActionPeerId = null
-                permLauncher.launch(missingAdvertise.toTypedArray())
+                launchPermissions(missingAdvertise, PENDING_LISTEN)
                 return
             }
             // Open the RFCOMM server first, then expose the device. If
@@ -443,10 +463,9 @@ fun DiscoveryScreen(
                     PermissionRationaleCard(
                         message = stringResource(rationaleRes),
                         onGrant = {
-                            pendingActionKind = PENDING_SCAN
-                            pendingActionPeerId = null
-                            permLauncher.launch(
-                                (missingScan + missingLocalNet).distinct().toTypedArray(),
+                            launchPermissions(
+                                (missingScan + missingLocalNet).distinct(),
+                                PENDING_SCAN,
                             )
                         },
                     )
