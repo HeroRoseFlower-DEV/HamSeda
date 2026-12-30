@@ -20,9 +20,11 @@ set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_CUSTOM_MODES OFF CACHE BOOL "" FORCE)
 set(OPUS_DRED OFF CACHE BOOL "" FORCE)
 set(OPUS_OSCE OFF CACHE BOOL "" FORCE)
-# The JNI bridge uses only the int16 API (opus_encode/opus_decode); the
-# float API is dead code in the APK, so do not compile it in.
-set(OPUS_ENABLE_FLOAT_API OFF CACHE BOOL "" FORCE)
+# Keep the float API ON even though the JNI bridge uses only the int16
+# API: libopus 1.6.1 does not compile with DISABLE_FLOAT_API in a float
+# (non-FIXED_POINT) build — opus_decoder.c calls celt_float2int16, which
+# is only declared when the float API is enabled (CI failure, pass 5).
+set(OPUS_ENABLE_FLOAT_API ON CACHE BOOL "" FORCE)
 set(OPUS_HARDENING ON CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
