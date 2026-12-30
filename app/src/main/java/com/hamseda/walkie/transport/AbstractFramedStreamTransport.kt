@@ -33,7 +33,9 @@ abstract class AbstractFramedStreamTransport {
     protected abstract val tag: String
     protected abstract val scope: CoroutineScope
 
-    private var readerJob: Job? = null
+    // Volatile: cancelled from teardown paths that may not hold the
+    // concrete transport's mutex; generation guards decide liveness.
+    @Volatile private var readerJob: Job? = null
 
     /** True while the reader may keep consuming [source] for [generation]. */
     protected abstract fun isReaderActive(source: FramedSocket, generation: Long): Boolean

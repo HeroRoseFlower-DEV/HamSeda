@@ -34,7 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.Alignment
@@ -76,6 +78,12 @@ fun PairingScreen(
     val peerFingerprint by vm.peerIdentityFingerprint.collectAsStateWithLifecycle()
     val peerTrusted by vm.peerIdentityTrusted.collectAsStateWithLifecycle()
     val phase by deps.manager.phase.collectAsStateWithLifecycle()
+    // Disable both verdict buttons after the first tap: confirming shows
+    // the waiting row and shifts the buttons, so the second half of a
+    // double-tap could land on "mismatch" and abort the approved session.
+    // Keyed by code so a new pairing starts enabled. (The ViewModel also
+    // guards, in case a tap races recomposition.)
+    var verdictTapped by remember(sasCode) { mutableStateOf(false) }
 
     // Hide the one-time authentication string from screenshots and task snapshots.
     val context = LocalContext.current
@@ -225,8 +233,12 @@ fun PairingScreen(
                 Spacer(Modifier.height(16.dp))
             }
             Button(
-                onClick = { vm.confirm(true) },
-                enabled = sasCode != null && phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
+                onClick = {
+                    verdictTapped = true
+                    vm.confirm(true)
+                },
+                enabled = !verdictTapped && sasCode != null &&
+                    phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             ) {
@@ -238,8 +250,12 @@ fun PairingScreen(
             }
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
-                onClick = { vm.confirm(false) },
-                enabled = phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
+                onClick = {
+                    verdictTapped = true
+                    vm.confirm(false)
+                },
+                enabled = !verdictTapped &&
+                    phase == SessionManager.Phase.AWAITING_SAS_CONFIRM,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(

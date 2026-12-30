@@ -6,6 +6,7 @@ import android.util.Log
 import com.hamseda.walkie.data.AttachmentStore
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.data.SettingsRepository
+import com.hamseda.walkie.data.security.DecryptCache
 import com.hamseda.walkie.data.msg.MessageDao
 import com.hamseda.walkie.data.msg.MessageDatabase
 import com.hamseda.walkie.data.msg.MessageEntity
@@ -77,6 +78,25 @@ class MessagingEngine(
     private val photoStore = ProfilePhotoStore(appContext)
     private val attachmentStore = AttachmentStore(appContext)
 
+    /** Cached, failure-isolating decoder for raw ciphertext rows. */
+    private val decryptCache = DecryptCache.shared
+
+    init {
+        // One best-effort orphan sweep per engine creation: plaintext
+        // attachment/photo files whose DB reference never landed (or
+        // whose unlink was lost to a crash) must not accumulate
+        // forever. Each sweep runs only after its referenced-path
+        // query succeeds; a failed query skips that sweep entirely.
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                attachmentStore.collectOrphans(dao.attachmentPaths().toSet())
+            }.onFailure { Log.w(TAG, "attachment orphan GC skipped", it) }
+            runCatching {
+                photoStore.collectOrphans(dao.peerPhotoPaths().toSet())
+            }.onFailure { Log.w(TAG, "peer photo orphan GC skipped", it) }
+        }
+    }
+
     /** Independent LocalSend v2.2 file transfer over pinned HTTPS/Wi-Fi Direct. */
     val fileTransfers = LocalSendTransferEngine(appContext, settings, scope)
 
@@ -142,6 +162,8 @@ class MessagingEngine(
         val lastTimestamp: Long,
         val lastIsFromMe: Boolean,
         val unread: Int,
+        /** Latest row could not be decrypted; lastBody is a placeholder. */
+        val isCorrupt: Boolean = false,
     )
 
     data class MessageView(
@@ -158,6 +180,8 @@ class MessagingEngine(
         val attachmentName: String? = null,
         val attachmentMimeType: String? = null,
         val attachmentSizeBytes: Long? = null,
+        /** A secure field could not be decrypted; body/name is a placeholder. */
+        val isCorrupt: Boolean = false,
     )
 
     data class ReactionView(
@@ -168,18 +192,32 @@ class MessagingEngine(
     /** Conversations ordered by recency, with unread badges. */
     val conversations: StateFlow<List<ConversationView>> =
         combine(
-            dao.observeLatestPerPeer(),
+            dao.observeLatestPerPeerRaw(),
             dao.observeUnread(),
         ) { latest, unreadRows ->
             val unreadByPeer = unreadRows.associate { it.peerId to it.unread }
             latest.map { last ->
+                // Current profile name wins over the name denormalized
+                // onto the message at insert time; either may be
+                // corrupt, in which case fall through to the next.
+                val profileName = last.profileNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
+                    .orEmpty()
+                val messageName = decryptCache.decryptOrNull(last.peerNameCipher).orEmpty()
+                val attachmentName = last.attachmentNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
+                val body = decryptCache.decryptOrNull(last.bodyCipher)
                 ConversationView(
                     peerId = last.peerId,
-                    peerName = last.peerName.value.ifEmpty { shortId(last.peerId) },
-                    lastBody = last.attachmentName?.value?.let { "📎 $it" } ?: last.body.value,
+                    peerName = profileName.ifEmpty { messageName }
+                        .ifEmpty { shortId(last.peerId) },
+                    lastBody = attachmentName?.let { "📎 $it" }
+                        ?: body ?: CORRUPT_PLACEHOLDER,
                     lastTimestamp = last.timestamp,
                     lastIsFromMe = last.isFromMe,
                     unread = unreadByPeer[last.peerId] ?: 0,
+                    isCorrupt = body == null ||
+                        (last.attachmentNameCipher != null && attachmentName == null),
                 )
             }
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -199,25 +237,43 @@ class MessagingEngine(
     private val _online = MutableStateFlow(false)
     val online: StateFlow<Boolean> = _online.asStateFlow()
 
-    fun observeMessages(peerId: String): Flow<List<MessageView>> =
-        combine(dao.observeConversation(peerId), dao.observeReactions(peerId)) { list, reactionRows ->
+    /**
+     * Newest [limit] messages of the conversation, oldest first.
+     * The window bounds query + mapping cost for arbitrarily long
+     * histories; raise [limit] to page older history in (normal
+     * histories are far below the default and see everything).
+     * Corrupt rows render as placeholders instead of killing the Flow.
+     */
+    fun observeMessages(
+        peerId: String,
+        limit: Int = DEFAULT_MESSAGE_WINDOW,
+    ): Flow<List<MessageView>> =
+        combine(
+            dao.observeConversationWindowRaw(peerId, limit),
+            dao.observeReactionsWindow(peerId, limit),
+        ) { list, reactionRows ->
             val reactionsByMessage = reactionRows
                 .filter { it.emoji.isNotEmpty() }
                 .groupBy { it.messageId }
             list.map { message ->
+                val body = decryptCache.decryptOrNull(message.bodyCipher)
+                val attachmentName = message.attachmentNameCipher
+                    ?.let { decryptCache.decryptOrNull(it) }
                 MessageView(
                     id = message.id,
                     isFromMe = message.isFromMe,
-                    body = message.body.value,
+                    body = body ?: CORRUPT_PLACEHOLDER,
                     timestamp = message.timestamp,
                     state = message.state,
                     replyToMessageId = message.replyToMessageId,
                     isPinned = message.isPinned,
                     isStarred = message.isStarred,
                     attachmentPath = message.attachmentPath,
-                    attachmentName = message.attachmentName?.value,
+                    attachmentName = attachmentName,
                     attachmentMimeType = message.attachmentMimeType,
                     attachmentSizeBytes = message.attachmentSizeBytes,
+                    isCorrupt = body == null ||
+                        (message.attachmentNameCipher != null && attachmentName == null),
                     reactions = reactionsByMessage[message.id].orEmpty().map {
                         ReactionView(it.emoji, it.reactorId == MessageReactionEntity.LOCAL_REACTOR_ID)
                     },
@@ -329,7 +385,7 @@ class MessagingEngine(
     }
 
     suspend fun deleteMessageLocally(peerId: String, msgId: String) {
-        val message = dao.getMessage(msgId) ?: return
+        val message = dao.getMessageMeta(msgId) ?: return
         if (message.peerId != peerId) return
         // Serialize with the drain claim (same mutex): either the claim
         // registered this id in-flight first — then flag it aborted so
@@ -357,7 +413,7 @@ class MessagingEngine(
      */
     suspend fun retryFailedMessage(peerId: String, msgId: String): Boolean {
         val requeued = sendMutex.withLock {
-            val message = dao.getMessage(msgId) ?: return@withLock false
+            val message = dao.getMessageMeta(msgId) ?: return@withLock false
             if (message.peerId != peerId || !message.isFromMe ||
                 message.state != MessageState.FAILED
             ) return@withLock false
@@ -372,7 +428,7 @@ class MessagingEngine(
 
     /** Persist the newest local reaction, including empty clear tombstones. */
     suspend fun setReaction(peerId: String, msgId: String, emoji: String?) {
-        val message = dao.getMessage(msgId) ?: return
+        val message = dao.getMessageMeta(msgId) ?: return
         if (message.peerId != peerId) return
         val normalized = emoji.orEmpty()
         val previous = dao.getReaction(msgId, MessageReactionEntity.LOCAL_REACTOR_ID)
@@ -432,7 +488,7 @@ class MessagingEngine(
 
     private suspend fun onReactionFrame(reaction: MessagingCodec.DecodedReaction, peerId: String) {
         val messageId = reaction.msgId.toString()
-        val message = dao.getMessage(messageId) ?: return
+        val message = dao.getMessageMeta(messageId) ?: return
         if (message.peerId != peerId) return
         // updatedAt is peer-controlled: clamp it so a far-future value
         // (e.g. Long.MAX_VALUE) cannot permanently lock out every later
@@ -467,7 +523,7 @@ class MessagingEngine(
             "message exceeds ${Protocol.MSG_MAX_BYTES} bytes"
         }
         if (replyToMessageId != null) {
-            require(dao.getMessage(replyToMessageId)?.peerId == peerId) {
+            require(dao.getMessageMeta(replyToMessageId)?.peerId == peerId) {
                 "reply target does not belong to this conversation"
             }
         }
@@ -600,7 +656,7 @@ class MessagingEngine(
             var stopPass = false
             val item = sendMutex.withLock {
                 val due = if (!isLiveSession(mgr, peerId)) null
-                else dao.dueOutbox(peerId, System.currentTimeMillis(), 1).firstOrNull()
+                else dao.dueOutboxRaw(peerId, System.currentTimeMillis(), 1).firstOrNull()
                 when {
                     due == null || due.peerId != peerId -> {
                         stopPass = true
@@ -611,14 +667,45 @@ class MessagingEngine(
                         null
                     }
                     else -> {
-                        inFlightSendIds.add(due.msgId)
-                        due
+                        // Decode through the cache with per-row failure
+                        // isolation: one corrupt queued row is
+                        // quarantined as FAILED (message row kept,
+                        // user-visible, deletable) instead of throwing
+                        // on every drain pass and head-of-line blocking
+                        // every later seq for this peer forever.
+                        val body = decryptCache.decryptOrNull(due.bodyCipher)
+                        val attachmentName = due.attachmentNameCipher
+                            ?.let { decryptCache.decryptOrNull(it) }
+                        if (body == null ||
+                            (due.attachmentNameCipher != null && attachmentName == null)
+                        ) {
+                            Log.w(TAG, "quarantining undecryptable outbox row ${due.msgId}")
+                            dao.failOutbox(due.msgId)
+                            null
+                        } else {
+                            inFlightSendIds.add(due.msgId)
+                            OutboxItem(
+                                msgId = due.msgId,
+                                peerId = due.peerId,
+                                senderSeq = due.senderSeq,
+                                body = SecureText(body),
+                                replyToMessageId = due.replyToMessageId,
+                                attachmentPath = due.attachmentPath,
+                                attachmentName = attachmentName?.let { SecureText(it) },
+                                attachmentMimeType = due.attachmentMimeType,
+                                attachmentSizeBytes = due.attachmentSizeBytes,
+                                attachmentSha256 = due.attachmentSha256,
+                                timestamp = due.timestamp,
+                                attempts = due.attempts,
+                                nextRetryAt = due.nextRetryAt,
+                            )
+                        }
                     }
                 }
             }
             if (stopPass) return false
             processed++
-            if (item == null) continue // ack-dropped via HELLO; claim next
+            if (item == null) continue // ack-dropped via HELLO or quarantined; claim next
             try {
                 // Wait briefly for the 64-slot outbound queue to drain
                 // instead of treating queue saturation from a large
@@ -1005,7 +1092,7 @@ class MessagingEngine(
     }
 
     private suspend fun onTextFrame(decoded: MessagingCodec.DecodedText, peerId: String) {
-        val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+        val storedName = storedPeerName(peerId)
         val entity = MessageEntity(
             id = decoded.msgId.toString(),
             peerId = peerId,
@@ -1167,7 +1254,7 @@ class MessagingEngine(
         // only move messages that belong to that peer's conversation.
         // (The DAO already guards direction/state; this stops a peer
         // from acking ids of a conversation it is not part of.)
-        val msg = dao.getMessage(id) ?: return
+        val msg = dao.getMessageMeta(id) ?: return
         if (msg.peerId != peerId) return
         // The peer already has this message: if a (re)send is streaming
         // right now — e.g. it ACKed a duplicate attachment at START —
@@ -1181,7 +1268,7 @@ class MessagingEngine(
         val id = msgId.toString()
         // Same scoping as onAck: read receipts apply only to the sender's
         // own conversation with the peer that sent the receipt.
-        val msg = dao.getMessage(id) ?: return
+        val msg = dao.getMessageMeta(id) ?: return
         if (msg.peerId != peerId) return
         // Guarded: a remote peer may only advance our own outgoing messages
         // forward to READ — never incoming, FAILED, or unknown ids.
@@ -1326,7 +1413,7 @@ class MessagingEngine(
             // Advertise a contiguous WATERMARK, not the max seq: a gap
             // below the max (a receive lost in a crash/race window) must
             // not make the sender drop a message we never actually got.
-            val lastSeen = contiguousWatermark(dao.receivedSeqs(peerId))
+            val lastSeen = dao.receivedWatermark(peerId)
             // DAO access suspends. Never send peer A's cursor over a session
             // that has since been reused for peer B.
             if (!isLiveSession(mgr, peerId)) return@launch
@@ -1440,34 +1527,36 @@ class MessagingEngine(
     private suspend fun onProfileFrame(profile: MessagingCodec.DecodedProfile, peerId: String) {
         try {
             val now = System.currentTimeMillis()
-            val existing = dao.getPeer(peerId)
+            val existing = dao.getPeerRaw(peerId)
             val hashChanged = existing == null ||
                 !existing.photoHash.contentEquals(profile.photoHash)
             val hasPhoto = profile.hasPhoto
-            dao.upsertPeer(
-                PeerEntity(
-                    fingerprint = peerId,
-                    // An empty name (e.g. peer-side decrypt failure sending
-                    // "") must not wipe the previously stored display name.
-                    displayName = if (profile.name.isNotEmpty()) {
-                        SecureText(profile.name)
-                    } else {
-                        existing?.displayName ?: SecureText("")
-                    },
-                    photoHash = profile.photoHash,
-                    photoPath = if (hashChanged) null else existing?.photoPath,
-                    lastSeen = now,
-                ),
-            )
+            val photoPath = if (hashChanged) null else existing?.photoPath
+            if (profile.name.isNotEmpty() || existing == null) {
+                dao.upsertPeer(
+                    PeerEntity(
+                        fingerprint = peerId,
+                        displayName = SecureText(profile.name),
+                        photoHash = profile.photoHash,
+                        photoPath = photoPath,
+                        lastSeen = now,
+                    ),
+                )
+            } else {
+                // Empty name (e.g. peer-side decrypt failure sending "")
+                // must not wipe the stored display name. Update photo
+                // state only, preserving the name ciphertext verbatim —
+                // this also works when the stored name is corrupt.
+                dao.updatePeerPhotoState(peerId, profile.photoHash, photoPath, now)
+            }
             if (hashChanged && !hasPhoto) {
                 // Commit the new hash/path state before deleting the stale file.
                 photoStore.removePeerPhoto(peerId)
             }
-            // Keep the denormalized names on past messages in sync when the peer
-            // actually configured a profile name; avoid wiping transport names with "".
-            if (profile.name.isNotEmpty()) {
-                dao.updatePeerName(peerId, SecureText(profile.name))
-            }
+            // No updatePeerName rewrite of the peer's whole history:
+            // the conversation list joins the current profile name
+            // (observeLatestPerPeerRaw), and new messages capture the
+            // stored name at insert time.
             refreshPeerProfile()
         } finally {
             // The profile digest is copied into SQLite by upsertPeer. Do not
@@ -1502,7 +1591,7 @@ class MessagingEngine(
      * PROFILE frame before saving to app-private storage.
      */
     private suspend fun onPhotoChunk(chunk: MessagingCodec.DecodedPhotoChunk, peerId: String) {
-        val peer = dao.getPeer(peerId)
+        val peer = dao.getPeerRaw(peerId)
         if (peer == null) {
             chunk.bytes.fill(0)
             return
@@ -1600,14 +1689,17 @@ class MessagingEngine(
         var retainedByTransfer = false
         try {
             val id = metadata.msgId.toString()
-            val existing = dao.getMessage(id)
+            val existing = dao.getMessageMeta(id)
             if (existing == null && dao.inboxContains(id)) {
-                // Fully received before, then deleted locally. Deletion
-                // leaves a gap in the HELLO watermark, so the sender
-                // resends; ACK at START (its drain aborts the stream on
-                // ACK) instead of re-transferring the whole file only
-                // for dedup to discard it at END. Chunks already in
-                // flight have no transfer state here and are dropped.
+                // Fully received before, then deleted locally. Record
+                // the tombstone (heals pre-v6 watermark gaps; a no-op
+                // when already recorded) so future HELLOs cover this
+                // seq, and ACK at START (the sender's drain aborts the
+                // stream on ACK) instead of re-transferring the whole
+                // file only for dedup to discard it at END. Chunks
+                // already in flight have no transfer state here and
+                // are dropped.
+                dao.healReceivedTombstone(id, peerId, metadata.senderSeq)
                 if (!ackChannel.trySend(peerId to id).isSuccess) {
                     Log.w(TAG, "deleted-attachment duplicate ACK queue full")
                 }
@@ -1619,7 +1711,7 @@ class MessagingEngine(
                     existing.attachmentPath != null &&
                     existing.attachmentSizeBytes == metadata.fileSize &&
                     existing.attachmentSha256 == expectedHash &&
-                    existing.attachmentName?.value == metadata.displayName &&
+                    existing.attachmentNameCipher?.let { decryptCache.decryptOrNull(it) } == metadata.displayName &&
                     existing.attachmentMimeType == metadata.mimeType
                 if (sameAttachment && !ackChannel.trySend(peerId to id).isSuccess) {
                     Log.w(TAG, "attachment duplicate ACK queue full")
@@ -1734,7 +1826,7 @@ class MessagingEngine(
             } ?: return
             var messageStored = false
             try {
-                val storedName = dao.getPeer(peerId)?.displayName?.value.orEmpty()
+                val storedName = storedPeerName(peerId)
                 val incoming = MessageEntity(
                     id = end.fileId.toString(),
                     peerId = peerId,
@@ -1821,7 +1913,7 @@ class MessagingEngine(
      */
     fun observePeerProfile(fingerprint: String): Flow<PeerProfile?> =
         combine(
-            dao.observePeer(fingerprint),
+            dao.observePeerRaw(fingerprint),
             _online,
             currentPeerId,
             peerProfileTick,
@@ -1829,7 +1921,9 @@ class MessagingEngine(
             entity?.let {
                 PeerProfile(
                     fingerprint = it.fingerprint,
-                    displayName = it.displayName.value,
+                    // Corrupt stored name degrades to empty (UI falls
+                    // back to the conversation name / short id).
+                    displayName = decryptCache.decryptOrNull(it.displayNameCipher).orEmpty(),
                     photoPath = it.photoPath,
                     online = online && liveId == it.fingerprint,
                     lastSeen = it.lastSeen,
@@ -1856,6 +1950,12 @@ class MessagingEngine(
         currentPeerId.value = resolvePeerId(mgr)
     }
 
+    /** Stored profile name for [peerId], or "" if none/corrupt. Never throws. */
+    private suspend fun storedPeerName(peerId: String): String =
+        dao.getPeerRaw(peerId)
+            ?.let { decryptCache.decryptOrNull(it.displayNameCipher) }
+            .orEmpty()
+
     private fun peerDisplayName(peerId: String): String {
         val mgr = manager
         val live = mgr?.peerName?.value
@@ -1865,6 +1965,12 @@ class MessagingEngine(
 
     companion object {
         private const val TAG = "MessagingEngine"
+
+        /** Default conversation window; see observeMessages. */
+        const val DEFAULT_MESSAGE_WINDOW = 1_000
+
+        /** Shown in place of a message whose stored content cannot be decrypted. */
+        const val CORRUPT_PLACEHOLDER = "⚠️ پیام قابل خواندن نیست / Message unavailable"
         private const val DRAIN_BATCH = 20
         private const val MAX_ATTEMPTS = 12
         /** Reserve headroom for up to 16 chunks plus live control/ACK frames. */

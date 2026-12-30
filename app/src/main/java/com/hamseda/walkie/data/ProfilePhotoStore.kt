@@ -126,7 +126,11 @@ class ProfilePhotoStore(private val appContext: Context) {
      */
     fun readOwnPhotoBytes(): ByteArray? = synchronized(FILE_LOCK) {
         try {
-            ownPhotoFile()?.readBytes()
+            // Bounded read: a corrupted/replaced own.jpg must not be
+            // loaded (and then hashed/sent) without a size check.
+            ownPhotoFile()
+                ?.takeIf { it.length() <= Protocol.PROFILE_PHOTO_MAX_BYTES }
+                ?.readBytes()
         } catch (e: Exception) {
             Log.w(TAG, "readOwnPhotoBytes failed", e)
             null
@@ -144,6 +148,12 @@ class ProfilePhotoStore(private val appContext: Context) {
             // delete racing this write must not interleave with it.
             synchronized(FILE_LOCK) {
                 try {
+                    // Defense in depth: callers cap reassembly, but the
+                    // store must never persist an oversize photo.
+                    if (bytes.size > Protocol.PROFILE_PHOTO_MAX_BYTES) {
+                        Log.w(TAG, "peer photo over size cap; discarding")
+                        return@withContext null
+                    }
                     val out = peerPhotoTarget(fingerprint) ?: return@withContext null
                     val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
                     val matches = MessageDigest.isEqual(actual, expectedHash)
@@ -203,6 +213,33 @@ class ProfilePhotoStore(private val appContext: Context) {
                 }
             }
         }
+
+    /**
+     * Deletes peer photos no peer row references anymore (hash changed
+     * before the replacement transfer linked, crash between save and
+     * DB link, …) and stale atomic-write temp files. The own photo is
+     * never collected — it is not DB-referenced. [referencedPaths]
+     * must come from a successful DAO query; see OrphanFileGc.
+     * Returns files deleted.
+     */
+    fun collectOrphans(
+        referencedPaths: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int = synchronized(FILE_LOCK) {
+        OrphanFileGc.collect(
+            directories = listOf(peersDir()),
+            referencedPaths = referencedPaths,
+            extensions = setOf("jpg"),
+            nowMs = nowMs,
+            minAgeMs = ORPHAN_MIN_AGE_MS,
+        ) + OrphanFileGc.collect(
+            directories = listOf(profileDir(), peersDir()),
+            referencedPaths = referencedPaths,
+            extensions = setOf("tmp"),
+            nowMs = nowMs,
+            minAgeMs = STAGING_MAX_AGE_MS,
+        )
+    }
 
     /** SHA-256 of raw bytes; used to advertise the own photo in PROFILE. */
     fun sha256(bytes: ByteArray): ByteArray =
@@ -264,6 +301,12 @@ class ProfilePhotoStore(private val appContext: Context) {
         private const val MAX_EDGE_PX = 256
         private const val JPEG_QUALITY = 85
         private const val MIN_JPEG_QUALITY = 35
+
+        /** Grace period before an unreferenced peer photo is collected. */
+        private const val ORPHAN_MIN_AGE_MS = 24L * 60 * 60 * 1000
+
+        /** Atomic-write temp files older than this are abandoned. */
+        private const val STAGING_MAX_AGE_MS = 60L * 60 * 1000
 
         /**
          * Serializes photo file mutations across ALL store instances

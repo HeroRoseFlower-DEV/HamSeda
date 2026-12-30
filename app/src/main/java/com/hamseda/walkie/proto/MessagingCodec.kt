@@ -41,6 +41,9 @@ object MessagingCodec {
     /** Encodes one message for a single MSG frame. @throws IllegalArgumentException if oversize. */
     fun encodeText(msgId: UUID, senderSeq: Long, timestamp: Long, text: String, replyToId: UUID? = null): ByteArray {
         val textBytes = text.toByteArray(Charsets.UTF_8)
+        // decodeText() requires at least one text byte; refuse to emit a
+        // payload our own decoder (and every peer) would reject.
+        require(textBytes.isNotEmpty()) { "cannot encode empty text" }
         require(textBytes.size <= Protocol.MSG_CHUNK_PLAINTEXT - Header.SIZE) {
             "single-frame text too large: ${textBytes.size}"
         }
@@ -77,11 +80,24 @@ object MessagingCodec {
     }
 
     /** Decodes strict UTF-8 message bytes, including text reassembled from CHUNK frames. */
-    fun decodeMessageText(bytes: ByteArray): String =
-        decodeUtf8Strict(bytes, "message text")
+    fun decodeMessageText(bytes: ByteArray): String {
+        // Cap here, not only in callers: reassembled text is bounded by
+        // MSG_MAX_BYTES by construction, so anything larger is malformed
+        // and must not be handed to the UTF-8 decoder / UI layer.
+        if (bytes.size > Protocol.MSG_MAX_BYTES) {
+            throw MsgCodecException("message text too large: ${bytes.size}")
+        }
+        return decodeUtf8Strict(bytes, "message text")
+    }
 
     /** Decodes an MSG payload. */
     fun decodeText(payload: ByteArray): DecodedText {
+        // Mirror decodeChunk/decodePhotoChunk: enforce the single-frame
+        // plaintext cap in the codec itself instead of relying solely on
+        // the session layer's payload-shape validation upstream.
+        if (payload.size > Protocol.MSG_CHUNK_PLAINTEXT) {
+            throw MsgCodecException("MSG payload too large: ${payload.size}")
+        }
         val h = Header.read(payload, minSize = Header.SIZE + 1)
         val text = decodeMessageText(payload.copyOfRange(Header.SIZE, payload.size))
         return DecodedText(h.msgId, h.senderSeq, h.timestamp, text, h.replyToId)

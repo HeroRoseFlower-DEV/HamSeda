@@ -18,6 +18,8 @@ import com.hamseda.walkie.transport.TransportManager
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.transport.TransportState
 import com.hamseda.walkie.transport.TransportType
+import com.hamseda.walkie.ui.SasConfirmGuard
+import com.hamseda.walkie.ui.StartGeneration
 import com.hamseda.walkie.util.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,14 @@ data class VmDeps(
     val transports: TransportManager,
     val settings: SettingsRepository,
     val messaging: MessagingEngine,
+    /**
+     * True while a connect/listen attempt is starting (previous session
+     * winding down, service starting, phase still IDLE). Shared through
+     * deps because the transport selector exists on two screens
+     * (Discovery and Settings) backed by different ViewModels, and both
+     * must lock while a start is in flight.
+     */
+    val sessionStarting: MutableStateFlow<Boolean> = MutableStateFlow(false),
 )
 
 class HomeViewModel(private val deps: VmDeps) : ViewModel() {
@@ -82,8 +92,9 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     val phase = deps.manager.phase
     val sessionRole = deps.manager.role
 
-    private val _starting = MutableStateFlow(false)
+    private val _starting = deps.sessionStarting
     val starting: StateFlow<Boolean> = _starting.asStateFlow()
+    private val startGeneration = StartGeneration()
 
     val peers: StateFlow<List<PeerDevice>> =
         deps.transports.activeType.flatMapLatest { type ->
@@ -147,6 +158,10 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun setPreference(p: TransportPreference) {
         viewModelScope.launch {
+            // Not while a session is starting either: the phase is still
+            // IDLE then, and switching would move the pending session to
+            // a radio the user did not pick for it.
+            if (_starting.value) return@launch
             if (deps.manager.phase.value != SessionManager.Phase.IDLE) return@launch
             // Switch synchronously before the first suspension so a session
             // started concurrently always captures the selected transport.
@@ -201,9 +216,13 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     fun connectPeer(peer: PeerDevice) {
         if (_starting.value) return
         _starting.value = true
+        val generation = startGeneration.begin()
         viewModelScope.launch {
             try {
                 if (!restartIdle()) return@launch
+                // Cancelled while the previous session wound down: do not
+                // start a session the user already called off.
+                if (!startGeneration.isCurrent(generation)) return@launch
                 val transport = activeTransport()
                 // Reset transport state before the session collector attaches.
                 // Wi-Fi Direct overrides this without sending asynchronous
@@ -216,7 +235,9 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
             } catch (e: Exception) {
                 onSessionStartFailed("connectPeer", e)
             } finally {
-                _starting.value = false
+                // Only the current attempt owns the flag: a cancelled
+                // attempt finishing late must not clear a newer start's.
+                if (startGeneration.isCurrent(generation)) _starting.value = false
             }
         }
     }
@@ -225,11 +246,13 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
     fun listenForIncoming(onListeningReady: (() -> Unit)? = null) {
         if (_starting.value) return
         _starting.value = true
+        val generation = startGeneration.begin()
         viewModelScope.launch {
             try {
                 // Do not present a new listening attempt as active if the prior
                 // session failed to finish teardown and the manager is not IDLE.
                 if (!restartIdle()) return@launch
+                if (!startGeneration.isCurrent(generation)) return@launch
 
                 val transport = activeTransport()
                 // Switch roles before starting the receiver. Wi-Fi Direct overrides
@@ -240,7 +263,10 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
                     onListeningReady?.let { ready ->
                         // Activity-result launchers must be invoked on the UI thread.
                         viewModelScope.launch(Dispatchers.Main.immediate) {
-                            ready()
+                            // Not after a cancel: popping the Bluetooth
+                            // discoverability dialog for a listen the user
+                            // already stopped would be a surprise prompt.
+                            if (startGeneration.isCurrent(generation)) ready()
                         }
                     }
                 }
@@ -249,13 +275,18 @@ class DiscoveryViewModel(private val deps: VmDeps) : ViewModel() {
             } catch (e: Exception) {
                 onSessionStartFailed("listenForIncoming", e)
             } finally {
-                _starting.value = false
+                if (startGeneration.isCurrent(generation)) _starting.value = false
             }
         }
     }
 
     /** Stops waiting/connecting and returns everything to idle. */
     fun cancelSession() {
+        // Invalidate any start still waiting in restartIdle so it cannot
+        // resurrect a session after this cancel, and free the starting
+        // flag so the user can immediately try the other role.
+        startGeneration.invalidate()
+        _starting.value = false
         deps.manager.endSession()
         VoiceService.stop(deps.appContext)
     }
@@ -279,25 +310,84 @@ class PairingViewModel(private val deps: VmDeps) : ViewModel() {
     val peerIdentityFingerprint = deps.manager.peerIdentityFingerprint
     val peerIdentityTrusted = deps.manager.peerIdentityTrusted
 
-    fun confirm(match: Boolean) = deps.manager.confirmSas(match)
+    // One confirmation per code: after "match" the waiting row shifts the
+    // buttons, and the second half of a double-tap must not land on
+    // "mismatch" and abort the session just approved.
+    private val confirmGuard = SasConfirmGuard()
+
+    init {
+        viewModelScope.launch {
+            sasCode.collect { code -> if (code == null) confirmGuard.reset() }
+        }
+    }
+
+    fun confirm(match: Boolean) {
+        if (!confirmGuard.tryConfirm(sasCode.value)) return
+        deps.manager.confirmSas(match)
+    }
     fun cancel() {
         deps.manager.endSession()
         VoiceService.stop(deps.appContext)
     }
 }
 
+/** One consistent snapshot of every persisted setting the screen shows. */
+data class SettingsUiState(
+    val transportPreference: TransportPreference,
+    val speakerphone: Boolean,
+    val vibration: Boolean,
+    val readReceipts: Boolean,
+    val profileName: String,
+    val theme: SettingsRepository.ThemeMode,
+    val language: String,
+    val downloadTreeUri: String?,
+)
+
 class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
-    val transportPreference = deps.settings.transportPreferenceFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransportPreference.AUTO_RECOMMEND)
-    val speakerphone = deps.settings.speakerphoneFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    val vibration = deps.settings.vibrationFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    val readReceipts = deps.settings.readReceiptsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    /** Own profile, surfaced as the entry card at the top of Settings. */
-    val profileName = deps.settings.profileNameFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+    /**
+     * Null until DataStore's first emit. The previous per-setting
+     * stateIn defaults (AUTO / all-on / SYSTEM / system language / no
+     * custom folder) were shown as if they were the user's choices for
+     * the first frames — and a fast tap in that window wrote a value
+     * based on a state that was never real. The screen shows a loading
+     * indicator instead of lying defaults. One combined snapshot also
+     * keeps downloadTreeUri's genuine null (no custom folder)
+     * distinguishable from "not loaded yet".
+     */
+    val uiState: StateFlow<SettingsUiState?> = combine(
+        deps.settings.transportPreferenceFlow,
+        deps.settings.speakerphoneFlow,
+        deps.settings.vibrationFlow,
+        deps.settings.readReceiptsFlow,
+        deps.settings.profileNameFlow,
+    ) { transport, speaker, vibrate, receipts, name ->
+        PartialSettings(transport, speaker, vibrate, receipts, name)
+    }.combine(deps.settings.themeFlow) { partial, theme -> partial to theme }
+        .combine(deps.settings.languageFlow) { (partial, theme), language ->
+            Triple(partial, theme, language)
+        }
+        .combine(deps.settings.downloadTreeUriFlow) { (partial, theme, language), treeUri ->
+            SettingsUiState(
+                transportPreference = partial.transportPreference,
+                speakerphone = partial.speakerphone,
+                vibration = partial.vibration,
+                readReceipts = partial.readReceipts,
+                profileName = partial.profileName,
+                theme = theme,
+                language = language,
+                downloadTreeUri = treeUri,
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private data class PartialSettings(
+        val transportPreference: TransportPreference,
+        val speakerphone: Boolean,
+        val vibration: Boolean,
+        val readReceipts: Boolean,
+        val profileName: String,
+    )
+
     private val photoStore = ProfilePhotoStore(deps.appContext)
     private val _photoTick = MutableStateFlow(0L)
     val profilePhotoRevision: StateFlow<Long> = _photoTick.asStateFlow()
@@ -309,14 +399,11 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
     fun refreshProfilePhoto() {
         _photoTick.value = System.currentTimeMillis()
     }
-    val theme = deps.settings.themeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsRepository.ThemeMode.SYSTEM)
-    val language = deps.settings.languageFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
-    val downloadTreeUri = deps.settings.downloadTreeUriFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val phase = deps.manager.phase
+
+    /** A connect/listen attempt is starting; transport switching locks. */
+    val sessionStarting: StateFlow<Boolean> = deps.sessionStarting.asStateFlow()
 
     /** Active radio type; exposed so the screen does not reach into TransportManager directly. */
     val activeTransportType: StateFlow<TransportType> = deps.transports.activeType
@@ -325,9 +412,11 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
     // service), not a second store: both are SharedPreferences-backed, but
     // one instance keeps the DI graph consistent.
     private val identityStore: PeerIdentityStore = deps.manager.peerIdentityStore
-    private val _trustedPeers = MutableStateFlow<List<TrustedPeerIdentity>>(emptyList())
+    // Null until the first load finishes: an empty-list initial value
+    // rendered "no trusted devices" before the store was even read.
+    private val _trustedPeers = MutableStateFlow<List<TrustedPeerIdentity>?>(null)
     /** Trusted peer identities, loaded off the main thread (SharedPreferences I/O). */
-    val trustedPeers: StateFlow<List<TrustedPeerIdentity>> = _trustedPeers.asStateFlow()
+    val trustedPeers: StateFlow<List<TrustedPeerIdentity>?> = _trustedPeers.asStateFlow()
 
     init {
         refreshTrustedPeers()
@@ -349,6 +438,7 @@ class SettingsViewModel(private val deps: VmDeps) : ViewModel() {
 
     fun setTransportPreference(p: TransportPreference) {
         viewModelScope.launch {
+            if (deps.sessionStarting.value) return@launch
             if (deps.manager.phase.value != SessionManager.Phase.IDLE) return@launch
             // Transport changes are immediate; persist after selection so the
             // currently active session cannot be silently moved to another radio.

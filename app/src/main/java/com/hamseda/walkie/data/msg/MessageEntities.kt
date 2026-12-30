@@ -27,7 +27,14 @@ object MessageState {
  */
 @Entity(
     tableName = "messages",
-    indices = [Index("peerId"), Index("senderSeq")],
+    indices = [
+        // Conversation window + latest-per-peer ordering.
+        Index(value = ["peerId", "createdAt", "id"]),
+        // Per-peer sequence lookups (max seq, watermark backfill).
+        Index(value = ["peerId", "isFromMe", "senderSeq"]),
+        // Unread badge aggregation re-runs on every messages change.
+        Index(value = ["isFromMe", "state", "peerId"]),
+    ],
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -83,11 +90,36 @@ data class OutboxEntity(
  * Dedup inbox: every message ID ever received, kept well beyond any
  * plausible redelivery window (rows are tiny). INSERT … ON CONFLICT IGNORE
  * makes the consumer idempotent.
+ *
+ * [peerId]/[senderSeq] record who sent it (v6+; null on rows written by
+ * older builds). They let a redelivery of a locally-deleted message
+ * re-record its [ReceivedSeqEntity] tombstone only when the frame's
+ * peer/seq match the original receipt, so a UUID collision from another
+ * peer cannot fabricate watermark progress.
  */
 @Entity(tableName = "inbox")
 data class InboxEntity(
     @PrimaryKey val msgId: String,
     val seenAt: Long = System.currentTimeMillis(),
+    val peerId: String? = null,
+    val senderSeq: Long? = null,
+)
+
+/**
+ * Received-sequence tombstone: one row per (peer, senderSeq) ever fully
+ * received, retained after the message itself is deleted locally.
+ *
+ * The HELLO watermark must be derived from this table, never from
+ * surviving message rows: deleting a received message used to punch a
+ * permanent gap in the contiguous watermark, so the sender resent the
+ * deleted message (and everything queued above the gap was never
+ * HELLO-ack-dropped) on every reconnect. No foreign key to messages —
+ * surviving local deletion is the entire point.
+ */
+@Entity(tableName = "received_seqs", primaryKeys = ["peerId", "senderSeq"])
+data class ReceivedSeqEntity(
+    val peerId: String,
+    val senderSeq: Long,
 )
 
 

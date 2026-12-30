@@ -5,6 +5,7 @@ import com.hamseda.walkie.audio.AudioCodec
 import com.hamseda.walkie.audio.AudioPipeline
 import com.hamseda.walkie.audio.JitterBuffer
 import com.hamseda.walkie.audio.OpusCodec
+import com.hamseda.walkie.crypto.HandshakeReplayGuard
 import com.hamseda.walkie.crypto.MemoryPeerIdentityStore
 import com.hamseda.walkie.crypto.PeerIdentityStore
 import com.hamseda.walkie.crypto.ReplayProtection
@@ -267,7 +268,22 @@ class SessionManager(
     private val sequenceExhaustionTriggered = AtomicBoolean(false)
     /** Dense audio-only sequence for playout; wire seq also numbers control frames. */
     private var receivedAudioSeq: Long = 0
+    /**
+     * Replay window for the peer's wire sequence space, spanning the
+     * WHOLE attempt: sealed handshake frames (KEY_CONFIRM, SAS_CONFIRM,
+     * DISCONNECT) are recorded as they authenticate, and the same window
+     * keeps guarding in-session frames. It is reset only in
+     * [beginHandshake] — never on session entry, or a captured handshake
+     * frame (e.g. DISCONNECT) could be replayed into the live session.
+     * Cross-session replay is handled by fresh ephemeral keys (old
+     * sealed frames fail AEAD) plus [handshakeReplayGuard] for the
+     * plaintext handshake.
+     */
     private val replay = ReplayProtection()
+    /** Verified-handshake material from earlier attempts in this process. */
+    private val handshakeReplayGuard = HandshakeReplayGuard()
+    /** Per-attempt auth-failure cap; reset in [beginHandshake], never a peer ban. */
+    private val authFailureLimiter = AuthFailureLimiter()
     private val jitter = JitterBuffer()
     private val floor = FloorController(elapsedClock, this)
 
@@ -1221,7 +1237,10 @@ class SessionManager(
             drainAudioExecutor()
             floor.reset()
             jitter.reset()
-            replay.reset()
+            // replay/authFailureLimiter are reset in beginHandshake(),
+            // not here: the window must cover the attempt end-to-end and
+            // only a fresh attempt (fresh keys, fresh peer seq space)
+            // may clear it.
             receivedAudioSeq = 0
             synchronized(handshakeFrameLock) { clearPendingSessionFramesLocked() }
             // hs.wipe() inside wipeSecrets() already reset all handshake flags
@@ -1308,7 +1327,7 @@ class SessionManager(
                 Log.w(TAG, "close: wipeSecrets failed: ${e.javaClass.simpleName}")
             }
             jitter.reset()
-            replay.reset()
+            // replay window: reset only by the next beginHandshake().
             pendingKeyConfirmFrame?.payload?.fill(0); pendingKeyConfirmFrame = null
             pendingSasConfirmFrame?.payload?.fill(0); pendingSasConfirmFrame = null
             handshakeStarted = false
@@ -1419,6 +1438,13 @@ class SessionManager(
             return@synchronized
         }
         sendSequence.reset()
+        // The peer's sequence space restarts with its fresh ephemeral
+        // keys, so the replay window and auth-failure cap restart here —
+        // and ONLY here. In particular they are not reset on session
+        // entry: sealed handshake frames recorded below stay replay-proof
+        // for the whole session.
+        replay.reset()
+        authFailureLimiter.reset()
         sequenceExhaustionTriggered.set(false)
         lastPeerSeen = elapsedClock()
         // Queue our protocol preamble before another thread can process the
@@ -1485,6 +1511,17 @@ class SessionManager(
 
     /** Called only while holding handshakeFrameLock. Keeps early session traffic bounded and ordered. */
     private fun queuePendingSessionFrameLocked(frame: Frame) {
+        // Cheap session binding before buffering: frames for a foreign
+        // session can never authenticate at drain time, and letting them
+        // occupy the bounded entry buffer would let a flood of them
+        // trip the buffer limit and fail an otherwise healthy session
+        // entry. Full AEAD + replay checks still run at drain.
+        val activeKeys = hs.keys
+        if (activeKeys == null || !MessageDigest.isEqual(frame.sessionId, activeKeys.sessionId)) {
+            frame.payload.fill(0)
+            recordAuthFailure()
+            return
+        }
         val frameBytes = frame.payload.size
         if (pendingSessionFrames.size >= MAX_PENDING_SESSION_FRAMES ||
             pendingSessionFrameBytes + frameBytes > MAX_PENDING_SESSION_FRAME_BYTES
@@ -1550,7 +1587,7 @@ class SessionManager(
                 "inbound frame rejected (phase=${_phase.value}, bytes=${bytes.size}, reason=${e.message})",
             )
             if (_phase.value == Phase.IN_SESSION || _phase.value == Phase.ENTERING_SESSION) {
-                _authFailures.value += 1
+                recordAuthFailure()
             } else if (_phase.value == Phase.HANDSHAKE ||
                 _phase.value == Phase.AWAITING_SAS_CONFIRM
             ) {
@@ -1634,11 +1671,27 @@ class SessionManager(
                     fail(SessionError.PROTOCOL_ERROR, "peer KEY_COMMIT arrived before local commitment")
                     return
                 }
+                if (handshakeReplayGuard.isReplayedCommitment(frame.payload)) {
+                    // Exact replay of a handshake verified in an earlier
+                    // attempt in this process. A legitimate peer commits
+                    // to fresh ephemeral material every attempt, so this
+                    // is never a reconnect. Fail before any ECDH/SAS.
+                    Log.w(TAG, "replayed KEY_COMMIT from an earlier session attempt")
+                    fail(SessionError.AUTH_MISMATCH, "replayed handshake commitment")
+                    return
+                }
                 hs.peerKeyCommitment = frame.payload.copyOf()
                 if (!hs.keyExchangeSent) sendKeyExchange()
             }
             MessageType.KEY_EXCHANGE -> {
-                if (hs.peerPubBytes != null) return // duplicate; ignore
+                if (hs.peerPubBytes != null) {
+                    // Duplicate reveal: ignore the content (the first
+                    // verified reveal stands), but count it — an unbounded
+                    // stream of duplicates must hit the auth-failure cap
+                    // instead of being processed forever for free.
+                    recordAuthFailure()
+                    return
+                }
                 if (hs.peerKeyCommitment == null) {
                     fail(SessionError.PROTOCOL_ERROR, "KEY_EXCHANGE received before KEY_COMMIT")
                     return
@@ -1649,6 +1702,21 @@ class SessionManager(
                 }
                 try {
                     onKeyExchange(frame.payload)
+                    // Record only now that commitment, identity signature
+                    // and pin checks have all passed (onKeyExchange throws
+                    // otherwise), so unverified material cannot poison
+                    // the cross-session replay guard.
+                    val verifiedCommitment = hs.peerKeyCommitment
+                    val verifiedPub = hs.peerPubBytes
+                    val verifiedIdentity = hs.peerIdentityId
+                    val verifiedNonce = hs.peerNonce
+                    if (verifiedCommitment != null && verifiedPub != null &&
+                        verifiedIdentity != null && verifiedNonce != null
+                    ) {
+                        handshakeReplayGuard.recordVerifiedReveal(
+                            verifiedCommitment, verifiedPub, verifiedIdentity, verifiedNonce,
+                        )
+                    }
                     deriveAndConfirm()
                     AppLog.log(TAG, "KEY_EXCHANGE commitment verified; key derivation completed")
                 } catch (e: PeerIdentityMismatchException) {
@@ -1680,16 +1748,23 @@ class SessionManager(
                 if (pendingSasConfirmFrame == null) {
                     pendingSasConfirmFrame = frame.copy(payload = frame.payload.copyOf())
                 } else {
-                    _authFailures.value += 1
+                    recordAuthFailure()
                 }
             }
             MessageType.KEY_CONFIRM -> {
                 // May arrive before we finished deriving (both sides race).
                 if (hs.keys == null) {
-                    // Wipe the stashed payload before overwrite: it carries
-                    // key-confirmation material and must not linger.
-                    pendingKeyConfirmFrame?.payload?.fill(0)
-                    pendingKeyConfirmFrame = frame
+                    if (pendingKeyConfirmFrame == null) {
+                        pendingKeyConfirmFrame = frame
+                    } else {
+                        // Keep the FIRST stashed confirm (mirroring the
+                        // SAS_CONFIRM stash): a later frame must not
+                        // overwrite the legitimate one before derivation
+                        // and turn verification into an attacker-chosen
+                        // AUTH_MISMATCH. Duplicates count toward the cap.
+                        frame.payload.fill(0)
+                        recordAuthFailure()
+                    }
                 } else {
                     verifyPeerKeyConfirm(frame)
                 }
@@ -1708,7 +1783,7 @@ class SessionManager(
                     try {
                         openControl(frame, activeKeys)
                     } catch (e: Exception) {
-                        _authFailures.value += 1
+                        recordAuthFailure()
                         AppLog.log(
                             TAG,
                             "unauthenticated handshake DISCONNECT rejected (${e.javaClass.simpleName})",
@@ -1728,6 +1803,15 @@ class SessionManager(
                 if (activeKeys != null) payload.fill(0)
                 if (reason == null) {
                     fail(SessionError.PROTOCOL_ERROR, "invalid DISCONNECT reason during handshake")
+                    return
+                }
+                // Sealed DISCONNECT consumes replay-window state like any
+                // authenticated frame; the plaintext pre-key form cannot
+                // (nothing authenticates its sequence number, and letting
+                // it consume window state would let an injector poison
+                // the window against the legitimate peer).
+                if (activeKeys != null && !replay.accept(frame.seq)) {
+                    recordAuthFailure()
                     return
                 }
                 endSession(sessionErrorForDisconnect(reason), notifyPeer = false)
@@ -1896,6 +1980,29 @@ class SessionManager(
                 throw PeerIdentityMismatchException()
             }
 
+            // Reflection / self-connection guard: a peer presenting OUR
+            // identity id, identity key, or ephemeral share is either a
+            // reflected handshake or a loopback to ourselves. Either way
+            // role assignment and TOFU semantics break down, and a
+            // legitimate distinct peer can never collide (128-bit random
+            // identity id, fresh ephemeral key).
+            if (MessageDigest.isEqual(identityId, hs.myIdentityId) ||
+                MessageDigest.isEqual(identityPublicKey, hs.myIdentityPublicKey) ||
+                MessageDigest.isEqual(pub, hs.myPubBytes)
+            ) {
+                throw PeerIdentityMismatchException()
+            }
+
+            // Cross-session replay under a fresh commitment salt: the
+            // same ephemeral share, or the same (identity, nonce) pair,
+            // was already verified in an earlier attempt. Checked only
+            // after commitment/signature/pin verification above, and
+            // recorded by the caller only on success, so unverified
+            // material can neither trigger nor poison this guard.
+            if (handshakeReplayGuard.isReplayedReveal(pub, identityId, nonce)) {
+                throw PeerIdentityMismatchException()
+            }
+
             hs.peerIdentityWasTrusted = pinnedKey != null
             _peerIdentityTrusted.value = hs.peerIdentityWasTrusted
             hs.peerPubBytes = pub
@@ -1974,6 +2081,15 @@ class SessionManager(
                 disconnectReason = DisconnectReason.AUTH_MISMATCH)
             return
         }
+        // Authenticate first, then consume replay-window state (same
+        // order as in-session frames): a duplicate/replayed KEY_CONFIRM
+        // is dropped and counted, never re-verified, and its sequence
+        // stays consumed for the rest of the session.
+        if (!replay.accept(frame.seq)) {
+            opened.fill(0)
+            recordAuthFailure()
+            return
+        }
         val expected = hs.transcriptHash()
         try {
             verifyKeyConfirm(opened, expected)
@@ -1987,20 +2103,26 @@ class SessionManager(
         val k = hs.keys ?: return
         when (frame.type) {
             MessageType.KEY_CONFIRM -> {
-                // Late/duplicate confirm — verify again, harmless.
+                // Late/duplicate confirm: verifyPeerKeyConfirm drops it
+                // via the replay window (its sequence was consumed when
+                // the first confirm authenticated).
                 verifyPeerKeyConfirm(frame)
             }
             MessageType.SAS_CONFIRM -> {
                 val plaintext = try {
                     openControl(frame, k)
                 } catch (e: Exception) {
-                    _authFailures.value += 1
+                    recordAuthFailure()
                     AppLog.log(TAG, "unauthenticated SAS_CONFIRM rejected (" + e.javaClass.simpleName + ")")
                     return
                 }
                 try {
                     if (plaintext.isNotEmpty()) {
                         fail(SessionError.PROTOCOL_ERROR, "SAS_CONFIRM payload must be empty")
+                        return
+                    }
+                    if (!replay.accept(frame.seq)) {
+                        recordAuthFailure()
                         return
                     }
                     _peerSasConfirmed.value = true
@@ -2014,7 +2136,7 @@ class SessionManager(
                 val plaintext = try {
                     openControl(frame, k)
                 } catch (e: Exception) {
-                    _authFailures.value += 1
+                    recordAuthFailure()
                     AppLog.log(
                         TAG,
                         "unauthenticated SAS-phase DISCONNECT rejected (" + e.javaClass.simpleName + ")",
@@ -2025,6 +2147,10 @@ class SessionManager(
                     val reason = decodeDisconnectReason(plaintext)
                     if (reason == null) {
                         fail(SessionError.PROTOCOL_ERROR, "invalid authenticated DISCONNECT payload")
+                        return
+                    }
+                    if (!replay.accept(frame.seq)) {
+                        recordAuthFailure()
                         return
                     }
                     endSession(sessionErrorForDisconnect(reason), notifyPeer = false)
@@ -2245,7 +2371,12 @@ class SessionManager(
             return@synchronized
         }
         jitter.reset()
-        replay.reset()
+        // Deliberately NO replay.reset() on session entry (pass-3
+        // priority 1): the window already holds the authenticated
+        // KEY_CONFIRM/SAS_CONFIRM sequence numbers, and clearing it here
+        // would let those captured frames be replayed into the live
+        // session. The peer's sequence space is continuous across the
+        // handshake/session boundary, so one window serves both.
         lastPeerSeen = elapsedClock()
         receivedAudioSeq = 0
         resetAudioReceiveTiming()
@@ -2353,7 +2484,7 @@ class SessionManager(
         val k = hs.keys ?: return
         // 1. Session binding (no state mutation).
         if (!MessageDigest.isEqual(frame.sessionId, k.sessionId)) {
-            _authFailures.value += 1
+            recordAuthFailure()
             return
         }
         // 2. Authenticate FIRST — before replay, liveness, or floor state.
@@ -2368,7 +2499,7 @@ class SessionManager(
                 else -> openControl(frame, k)
             }
         } catch (e: Exception) {
-            _authFailures.value += 1
+            recordAuthFailure()
             return
         }
         try {
@@ -2380,7 +2511,7 @@ class SessionManager(
                 return
             }
             if (!replay.accept(frame.seq)) {
-                _authFailures.value += 1
+                recordAuthFailure()
                 return
             }
             lastPeerSeen = elapsedClock()
@@ -2517,9 +2648,11 @@ class SessionManager(
                 if (plaintext.size in (Protocol.MSG_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT) null
                 else "invalid MSG payload length"
             MessageType.CHUNK ->
+                // Total plaintext (header + bytes) is capped at
+                // MSG_CHUNK_PLAINTEXT, matching MessagingCodec.chunk() /
+                // decodeChunk() geometry exactly.
                 if (plaintext.size in
-                    (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..
-                    (Protocol.MSG_CHUNK_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
+                    (Protocol.MSG_CHUNK_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
                 ) null else "invalid CHUNK payload length"
             MessageType.REACTION ->
                 if (plaintext.size in Protocol.REACTION_MIN_PAYLOAD_BYTES..Protocol.REACTION_MAX_PAYLOAD_BYTES) null
@@ -2536,9 +2669,9 @@ class SessionManager(
                 else "invalid PROFILE payload length"
             // Profile photo chunks: photoId(16) + index(4) + total(4) + bytes.
             MessageType.PROFILE_PHOTO ->
+                // Same total-plaintext cap as MessagingCodec.chunkPhoto().
                 if (plaintext.size in
-                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..
-                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + Protocol.MSG_CHUNK_PLAINTEXT)
+                    (Protocol.PROFILE_PHOTO_HEADER_BYTES + 1)..Protocol.MSG_CHUNK_PLAINTEXT
                 ) null else "invalid PROFILE_PHOTO payload length"
             // Attachment frames are authenticated before this validation but
             // must pass basic geometry checks before replay/liveness state moves.
@@ -2734,6 +2867,28 @@ class SessionManager(
      * Use [endSession] with notifyPeer=true for user-initiated hangups where
      * the peer should be told.
      */
+    /**
+     * Counts one inbound authentication failure (bad AEAD tag, wrong
+     * session id, replayed sequence, malformed in-session envelope,
+     * duplicate handshake frame) and tears the attempt down when the
+     * per-attempt cap in [AuthFailureLimiter] is crossed, so a fake-frame
+     * flood cannot burn CPU indefinitely. The limiter resets on the next
+     * handshake attempt: this is a flood bound, not a peer ban, and a
+     * legitimate reconnect is never locked out by it.
+     */
+    private fun recordAuthFailure() {
+        _authFailures.value += 1
+        if (authFailureLimiter.recordFailure(elapsedClock())) {
+            AppLog.log(
+                TAG,
+                "auth failure cap exceeded " +
+                    "(${AuthFailureLimiter.MAX_FAILURES} in ${AuthFailureLimiter.WINDOW_MS} ms); " +
+                    "ending session attempt",
+            )
+            fail(SessionError.PROTOCOL_ERROR, "auth failure cap exceeded")
+        }
+    }
+
     private fun fail(error: SessionError, detail: String? = null) {
         // Mark ENDED synchronously before scheduling cleanup. A burst of bad
         // frames must not queue multiple teardowns that could affect a new session.

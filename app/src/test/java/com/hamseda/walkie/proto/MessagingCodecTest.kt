@@ -321,4 +321,33 @@ class MessagingCodecTest {
             first.copyOfRange(0, 16),
         )
     }
+
+    @Test
+    fun `encodeText rejects empty text its own decoder would refuse`() {
+        try {
+            MessagingCodec.encodeText(id, 1L, 0L, "")
+            throw AssertionError("expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+        }
+    }
+
+    @Test
+    fun `decodeText rejects payload over the single-frame cap`() {
+        val payload = MessagingCodec.encodeText(id, 1L, 0L, "ok") +
+            ByteArray(Protocol.MSG_CHUNK_PLAINTEXT)
+        try {
+            MessagingCodec.decodeText(payload)
+            throw AssertionError("expected MsgCodecException")
+        } catch (e: MsgCodecException) {
+        }
+    }
+
+    @Test
+    fun `decodeMessageText rejects reassembled text over the message cap`() {
+        try {
+            MessagingCodec.decodeMessageText(ByteArray(Protocol.MSG_MAX_BYTES + 1) { 'a'.code.toByte() })
+            throw AssertionError("expected MsgCodecException")
+        } catch (e: MsgCodecException) {
+        }
+    }
 }

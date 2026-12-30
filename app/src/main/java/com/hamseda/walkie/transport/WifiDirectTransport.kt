@@ -110,9 +110,12 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     override val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
 
-    private var manager: WifiP2pManager? = null
-    private var channel: WifiP2pManager.Channel? = null
-    private var receiverRegistered = false
+    // Volatile: read from receiver/framework callbacks and operation
+    // coroutines on different threads; replaced on channel loss.
+    @Volatile private var manager: WifiP2pManager? = null
+    @Volatile private var channel: WifiP2pManager.Channel? = null
+    @Volatile private var receiverRegistered = false
+    private val receiverLock = Any()
 
     @Volatile private var p2pEnabled = false
     @Volatile private var p2pListenModeActive = false
@@ -164,8 +167,19 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             wifiLock = null
         }
     }
-    private var socketJob: Job? = null
-    private var connectWatchdog: Job? = null
+    @Volatile private var socketJob: Job? = null
+    @Volatile private var connectWatchdog: Job? = null
+    /** Async radio cleanup launched by disconnect(); joined only by close(). */
+    @Volatile private var radioCleanupJob: Job? = null
+    /**
+     * Address of the peer the user selected for the in-flight outgoing
+     * connect, or null when listening/idle. A formed group is only adopted
+     * for this peer (see P2pGroupAdoptionPolicy); cleared once the socket
+     * is established or the attempt ends.
+     */
+    @Volatile private var pendingConnectPeerAddress: String? = null
+    /** Generation currently verifying a formed group, to dedupe broadcasts. */
+    private val groupCheckInFlight = java.util.concurrent.atomic.AtomicReference<Long?>()
     // Invalidates framework callbacks/socket jobs that complete after Stop/disconnect.
     private val operationGeneration = AtomicLong(0L)
     private val discoveryGeneration = AtomicLong(0L)
@@ -184,15 +198,22 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             // ChannelListener: if the framework kills the channel (wifi
             // toggle, service restart…), drop the cached handles so the
             // next operation re-initializes instead of failing silently.
-            channel = m.initialize(context, Looper.getMainLooper()) {
+            // Identity-checked: a late channel-lost callback for an old
+            // channel must not null out a replacement channel.
+            val createdHolder = java.util.concurrent.atomic.AtomicReference<WifiP2pManager.Channel?>()
+            val created = m.initialize(context, Looper.getMainLooper()) {
                 AppLog.log(TAG, "p2p channel lost; will re-initialize on next use")
                 scope.launch {
                     mutex.withLock {
-                        channel = null
-                        manager = null
+                        if (channel != null && channel === createdHolder.get()) {
+                            channel = null
+                            manager = null
+                        }
                     }
                 }
             }
+            createdHolder.set(created)
+            channel = created
             channel != null
         } catch (e: Exception) {
             Log.w(TAG, "wifi p2p init failed", e)
@@ -219,6 +240,16 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // the top of this function; lint cannot follow the early return.
     @SuppressLint("MissingPermission")
     override suspend fun startDiscovery() {
+        // Never let a stale scan request overwrite a live/connecting
+        // session state with UNAVAILABLE/FAILED from the preflight below.
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING ||
+            _state.value == TransportState.AUTHENTICATING ||
+            listeningRequested
+        ) {
+            AppLog.log(TAG, "p2p discovery ignored: connection active or listening")
+            return
+        }
         val scanAttempt = discoveryGeneration.incrementAndGet()
         _peers.value = emptyList()
         _error.value = null
@@ -393,6 +424,13 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // return.
     @SuppressLint("MissingPermission")
     override suspend fun connect(peer: PeerDevice) {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING ||
+            _state.value == TransportState.AUTHENTICATING
+        ) {
+            AppLog.log(TAG, "p2p connect ignored: state=${_state.value}")
+            return
+        }
         // Discovery permission AND local-network access (API 37+) — the P2P
         // group socket is a local-network connection and would otherwise be
         // silently blocked on Android 17.
@@ -402,14 +440,24 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             _state.value = TransportState.FAILED
             return
         }
-        mutex.withLock {
+        // Claim the attempt under the mutex, then run the long framework
+        // operations (radio-mode stop, connection-info query, connect
+        // callback — up to ~18s combined) WITHOUT holding it. Previously
+        // the whole connect held the mutex, so disconnect()/reconnect
+        // queued behind it for 10-20s. Every await below is followed by a
+        // generation check: disconnect() bumps the generation first, so a
+        // superseded attempt aborts without touching state.
+        val attempt = mutex.withLock {
             if (_state.value == TransportState.CONNECTED ||
-                _state.value == TransportState.CONNECTING
+                _state.value == TransportState.CONNECTING ||
+                _state.value == TransportState.AUTHENTICATING
             ) return
             discoveryGeneration.incrementAndGet()
             listeningRequested = false
-            val attempt = operationGeneration.incrementAndGet()
+            pendingConnectPeerAddress = peer.id
+            val claimed = operationGeneration.incrementAndGet()
             if (!ensureInit() || !p2pEnabled) {
+                pendingConnectPeerAddress = null
                 _error.value = TransportError.RadioDisabled(TransportType.WIFI_DIRECT)
                 _state.value = TransportState.FAILED
                 return
@@ -417,81 +465,141 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             registerReceiver()
             _state.value = TransportState.CONNECTING
             _error.value = null
-            val wifiEnabled = try {
-                (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
-                    ?.isWifiEnabled
-            } catch (_: SecurityException) {
-                null
+            claimed
+        }
+        val wifiEnabled = try {
+            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+                ?.isWifiEnabled
+        } catch (_: SecurityException) {
+            null
+        }
+        AppLog.log(
+            TAG,
+            "p2p connect preflight: sdk=${Build.VERSION.SDK_INT}, wifiEnabled=$wifiEnabled, " +
+                "p2pEnabled=$p2pEnabled, channelReady=${channel != null}, " +
+                "peerAddressValid=${isUsablePeerAddress(peer.id)}, " +
+                "listenModeActive=$p2pListenModeActive, discoveryActive=$p2pDiscoveryActive",
+        )
+        if (p2pListenModeActive) {
+            val stopFailure = stopP2pRadioModeAndAwait()
+            if (operationGeneration.get() != attempt) return
+            if (stopFailure != null) {
+                AppLog.log(TAG, "connect aborted: could not exit P2P listen mode: $stopFailure")
+                failConnectAttempt(
+                    attempt,
+                    TransportError.ConnectFailed(
+                        "Wi-Fi Direct could not exit listen mode: $stopFailure",
+                    ),
+                )
+                return
             }
+        }
+        if (!isUsablePeerAddress(peer.id)) {
+            AppLog.log(TAG, "connect aborted: selected P2P peer address is missing or masked")
+            failConnectAttempt(attempt, TransportError.PeerNotFound("peer address unavailable"))
+            return
+        }
+        // Do not call stopPeerDiscovery() immediately before connect().
+        // The P2P framework ends discovery as part of connection setup;
+        // issuing an asynchronous stop right before connect can race on
+        // some vendor stacks. First check whether a group already exists,
+        // then submit the connect request directly.
+        val existing = requestConnectionInfoSync()
+        if (operationGeneration.get() != attempt) return
+        if (existing != null && existing.groupFormed) {
+            // A pre-existing group is adopted ONLY if it provably contains
+            // exactly the selected peer. Previously any formed group was
+            // adopted, so a leftover group with a different device (or an
+            // extra member) silently became the session transport.
+            when (verifyGroupMatchesPeer(peer.id, existing)) {
+                P2pGroupMatch.MATCH -> {
+                    if (operationGeneration.get() != attempt) return
+                    AppLog.log(TAG, "reusing existing p2p group with the selected peer; skipping invitation")
+                    onConnectionInfo(existing, attempt, groupVerified = true)
+                    return
+                }
+                P2pGroupMatch.MISMATCH, P2pGroupMatch.UNKNOWN -> {
+                    if (operationGeneration.get() != attempt) return
+                    AppLog.log(
+                        TAG,
+                        "existing p2p group does not provably contain only the selected peer; " +
+                            "removing it before inviting the selected peer",
+                    )
+                    val removeFailure = removeGroupAndAwait()
+                    if (operationGeneration.get() != attempt) return
+                    if (removeFailure != null) {
+                        failConnectAttempt(
+                            attempt,
+                            TransportError.ConnectFailed(
+                                "an existing Wi-Fi Direct group with another device " +
+                                    "could not be removed: $removeFailure",
+                            ),
+                        )
+                        return
+                    }
+                    // Group removed: fall through and invite the selected peer.
+                }
+            }
+        }
+
+        val config = try {
+            buildP2pConfig(peer)
+        } catch (e: Exception) {
+            AppLog.log(TAG, "could not build P2P connect config: ${e.javaClass.simpleName}: ${e.message}")
+            failConnectAttempt(attempt, TransportError.PeerNotFound("peer address unavailable"))
+            return
+        }
+        val connectResult = p2pConnect(config)
+        if (operationGeneration.get() != attempt) return
+        if (!connectResult.accepted) {
+            val afterFailure = requestConnectionInfoSync()
+            if (operationGeneration.get() != attempt) return
+            if (afterFailure?.groupFormed == true) {
+                // The framework rejected the invitation yet a group exists:
+                // that is exactly the pre-existing-group case, so require
+                // the same strict identity proof before adopting it.
+                if (verifyGroupMatchesPeer(peer.id, afterFailure) == P2pGroupMatch.MATCH) {
+                    if (operationGeneration.get() != attempt) return
+                    AppLog.log(TAG, "connect callback failed but group with selected peer formed; adopting it")
+                    onConnectionInfo(afterFailure, attempt, groupVerified = true)
+                    return
+                }
+                if (operationGeneration.get() != attempt) return
+                AppLog.log(TAG, "connect callback failed and formed group is not provably the selected peer; removing it")
+                removeGroupAndAwait()
+                failConnectAttempt(
+                    attempt,
+                    TransportError.ConnectFailed(
+                        "Wi-Fi Direct group was formed with a different device; " +
+                            "it was removed, please retry",
+                    ),
+                )
+                return
+            }
+            val stopFailure = stopP2pRadioModeAndAwait()
+            if (operationGeneration.get() != attempt) return
+            val detail = connectResult.detail.ifBlank { "unknown framework failure" }
             AppLog.log(
                 TAG,
-                "p2p connect preflight: sdk=${Build.VERSION.SDK_INT}, wifiEnabled=$wifiEnabled, " +
-                    "p2pEnabled=$p2pEnabled, channelReady=${channel != null}, " +
-                    "peerAddressValid=${isUsablePeerAddress(peer.id)}, " +
-                    "listenModeActive=$p2pListenModeActive, discoveryActive=$p2pDiscoveryActive",
+                "p2p connect rejected: $detail; peerAddressValid=${isUsablePeerAddress(peer.id)}" +
+                    (stopFailure?.let { "; radioCleanup=$it" } ?: ""),
             )
-            if (p2pListenModeActive) {
-                val stopFailure = stopP2pRadioModeAndAwait()
-                if (stopFailure != null) {
-                    AppLog.log(TAG, "connect aborted: could not exit P2P listen mode: $stopFailure")
-                    _error.value = TransportError.ConnectFailed("Wi-Fi Direct could not exit listen mode: $stopFailure")
-                    _state.value = TransportState.FAILED
-                    return
-                }
-            }
-            if (!isUsablePeerAddress(peer.id)) {
-                AppLog.log(TAG, "connect aborted: selected P2P peer address is missing or masked")
-                _error.value = TransportError.PeerNotFound("peer address unavailable")
-                _state.value = TransportState.FAILED
-                return
-            }
-            // Do not call stopPeerDiscovery() immediately before connect().
-            // The P2P framework ends discovery as part of connection setup;
-            // issuing an asynchronous stop right before connect can race on
-            // some vendor stacks. First check whether a group already exists,
-            // then submit the connect request directly.
-            val existing = requestConnectionInfoSync()
-            if (operationGeneration.get() != attempt) return
-            if (existing != null && existing.groupFormed) {
-                AppLog.log(TAG, "reusing existing p2p group; skipping invitation")
-                onConnectionInfo(existing, attempt)
-                return
-            }
-
-            val config = try {
-                buildP2pConfig(peer)
-            } catch (e: Exception) {
-                AppLog.log(TAG, "could not build P2P connect config: ${e.javaClass.simpleName}: ${e.message}")
-                _error.value = TransportError.PeerNotFound("peer address unavailable")
-                _state.value = TransportState.FAILED
-                return
-            }
-            val connectResult = p2pConnect(config)
-            if (operationGeneration.get() != attempt) return
-            if (!connectResult.accepted) {
-                val afterFailure = requestConnectionInfoSync()
-                if (operationGeneration.get() != attempt) return
-                if (afterFailure?.groupFormed == true) {
-                    AppLog.log(TAG, "connect callback failed but group formed; adopting connection")
-                    onConnectionInfo(afterFailure, attempt)
-                    return
-                }
-                val stopFailure = stopP2pRadioModeAndAwait()
-                val detail = connectResult.detail.ifBlank { "unknown framework failure" }
-                AppLog.log(
-                    TAG,
-                    "p2p connect rejected: $detail; peerAddressValid=${isUsablePeerAddress(peer.id)}" +
-                        (stopFailure?.let { "; radioCleanup=$it" } ?: ""),
-                )
-                _error.value = TransportError.ConnectFailed("wi-fi direct connect rejected by framework: $detail")
-                _state.value = TransportState.FAILED
-                return
-            }
-            p2pListenModeActive = false
-            AppLog.log(TAG, "p2p connect initiated; waiting for peer to accept the system invitation")
-            // Watchdog: the framework reports nothing when the peer ignores
-            // the system invitation prompt — fail visibly instead of hanging
-            // in CONNECTING forever.
+            failConnectAttempt(
+                attempt,
+                TransportError.ConnectFailed("wi-fi direct connect rejected by framework: $detail"),
+            )
+            return
+        }
+        p2pListenModeActive = false
+        AppLog.log(TAG, "p2p connect initiated; waiting for peer to accept the system invitation")
+        // Watchdog: the framework reports nothing when the peer ignores
+        // the system invitation prompt — fail visibly instead of hanging
+        // in CONNECTING forever. Armed under the mutex so a disconnect
+        // that already landed cannot leave a live watchdog behind.
+        mutex.withLock {
+            if (operationGeneration.get() != attempt ||
+                _state.value != TransportState.CONNECTING
+            ) return@withLock
             connectWatchdog?.cancel()
             connectWatchdog = scope.launch {
                 delay(Protocol.P2P_INVITE_TIMEOUT_MS)
@@ -500,20 +608,41 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 // broadcast. Re-query the authoritative state before declaring
                 // that the peer did not accept the invitation.
                 val latestInfo = requestConnectionInfoSync()
+                if (operationGeneration.get() != attempt ||
+                    _state.value != TransportState.CONNECTING
+                ) return@launch
+                if (latestInfo?.groupFormed == true) {
+                    // The invitation went to the selected peer, so an
+                    // unverifiable member list is not fatal here; a group
+                    // that provably contains someone else is.
+                    if (verifyGroupMatchesPeer(peer.id, latestInfo) == P2pGroupMatch.MISMATCH) {
+                        if (operationGeneration.get() != attempt) return@launch
+                        AppLog.log(TAG, "invitation watchdog found a group with a different device; removing it")
+                        removeGroupAndAwait()
+                        failConnectAttempt(
+                            attempt,
+                            TransportError.ConnectFailed(
+                                "Wi-Fi Direct group was formed with a different device; " +
+                                    "it was removed, please retry",
+                            ),
+                        )
+                        return@launch
+                    }
+                    if (operationGeneration.get() != attempt ||
+                        _state.value != TransportState.CONNECTING
+                    ) return@launch
+                    AppLog.log(
+                        TAG,
+                        "invitation watchdog recovered an already-formed P2P group; adopting it",
+                    )
+                    onConnectionInfo(latestInfo, attempt, groupVerified = true)
+                    return@launch
+                }
+
                 mutex.withLock {
                     if (operationGeneration.get() != attempt ||
                         _state.value != TransportState.CONNECTING
                     ) return@withLock
-
-                    if (latestInfo?.groupFormed == true) {
-                        AppLog.log(
-                            TAG,
-                            "invitation watchdog recovered an already-formed P2P group; adopting it",
-                        )
-                        onConnectionInfo(latestInfo, attempt)
-                        return@withLock
-                    }
-
                     AppLog.log(
                         TAG,
                         "p2p invitation timed out with no formed group " +
@@ -523,6 +652,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     // FAILED, so a stale response cannot resurrect this attempt.
                     operationGeneration.incrementAndGet()
                     listeningRequested = false
+                    pendingConnectPeerAddress = null
                     p2pDiscoveryActive = false
                     p2pListenModeActive = false
                     try {
@@ -534,6 +664,94 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                     _state.value = TransportState.FAILED
                 }
             }
+        }
+    }
+
+    /**
+     * Fail the outgoing attempt [attempt] if it is still current. Bumps the
+     * generation so delayed framework callbacks cannot resurrect it.
+     */
+    private suspend fun failConnectAttempt(attempt: Long, error: TransportError) {
+        mutex.withLock {
+            if (operationGeneration.get() != attempt) return@withLock
+            operationGeneration.incrementAndGet()
+            listeningRequested = false
+            pendingConnectPeerAddress = null
+            connectWatchdog?.cancel()
+            connectWatchdog = null
+            _error.value = error
+            _state.value = TransportState.FAILED
+        }
+    }
+
+    /**
+     * Poll the formed group's membership until it provably matches/mismatches
+     * the selected peer or the bounded window expires (UNKNOWN). Membership
+     * can lag group formation briefly on some stacks, hence the retries;
+     * a definitive MATCH/MISMATCH returns immediately.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun verifyGroupMatchesPeer(
+        selectedPeerAddress: String,
+        info: WifiP2pInfo,
+    ): P2pGroupMatch {
+        repeat(GROUP_VERIFY_ATTEMPTS) { index ->
+            val snapshot = requestGroupInfoSync()
+            val match = if (snapshot == null) {
+                P2pGroupMatch.UNKNOWN
+            } else {
+                P2pGroupAdoptionPolicy.evaluate(
+                    selectedPeerAddress = selectedPeerAddress,
+                    isGroupOwner = info.isGroupOwner,
+                    ownerAddress = snapshot.first,
+                    clientAddresses = snapshot.second,
+                )
+            }
+            if (match != P2pGroupMatch.UNKNOWN) return match
+            if (index < GROUP_VERIFY_ATTEMPTS - 1) delay(GROUP_VERIFY_RETRY_DELAY_MS)
+        }
+        return P2pGroupMatch.UNKNOWN
+    }
+
+    /**
+     * Snapshot of the current group's owner/client P2P addresses, or null
+     * when the framework does not answer. Addresses are compared only
+     * against the user-selected peer; they are never logged.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun requestGroupInfoSync(
+        timeoutMs: Long = 1_500L,
+    ): Pair<String?, List<String?>>? {
+        val mgr = manager ?: return null
+        val ch = channel ?: return null
+        if (PermissionHelper.missingWifiDirectPermissions(context).isNotEmpty()) return null
+        return try {
+            withTimeout(timeoutMs) {
+                val deferred = CompletableDeferred<Pair<String?, List<String?>>?>()
+                try {
+                    mgr.requestGroupInfo(ch) { group ->
+                        deferred.complete(
+                            if (group == null) {
+                                null
+                            } else {
+                                group.owner?.deviceAddress to
+                                    group.clientList.map { it?.deviceAddress }
+                            },
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    deferred.complete(null)
+                }
+                deferred.await()
+            }
+        } catch (e: TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -641,6 +859,27 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override suspend fun listen() {
+        // Idempotent: a second listen() while already listening must not
+        // bump the generation or restart the radio (would drop an inbound
+        // connection racing the redundant call).
+        if (listeningRequested) {
+            AppLog.log(TAG, "listen() ignored: already listening")
+            return
+        }
+        // A listen() during a live session must not bump the generation:
+        // that would make isReaderActive() false forever for the live
+        // reader, which then exits silently with the state still CONNECTED
+        // (a zombie transport reporting itself healthy). Refuse with a log
+        // instead of killing the session invisibly; the state is untouched.
+        // These guards run before the permission checks so a redundant
+        // listen() cannot overwrite a live session's state with FAILED.
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.AUTHENTICATING ||
+            _state.value == TransportState.CONNECTING
+        ) {
+            AppLog.log(TAG, "listen() ignored: session already active")
+            return
+        }
         // Waiting for an incoming peer supersedes every outstanding discovery
         // request, including one still waiting for a framework radio callback.
         discoveryGeneration.incrementAndGet()
@@ -655,31 +894,26 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             _state.value = TransportState.FAILED
             return
         }
-        // Idempotent: a second listen() while already listening must not
-        // bump the generation or restart the radio (would drop an inbound
-        // connection racing the redundant call).
-        if (listeningRequested) {
-            AppLog.log(TAG, "listen() ignored: already listening")
-            return
+        // Claim under the mutex (short); the framework awaits below run
+        // outside it so disconnect() never queues behind listen setup.
+        val attempt = mutex.withLock {
+            if (listeningRequested ||
+                _state.value == TransportState.CONNECTED ||
+                _state.value == TransportState.AUTHENTICATING ||
+                _state.value == TransportState.CONNECTING
+            ) return
+            val claimed = operationGeneration.incrementAndGet()
+            listeningRequested = true
+            pendingConnectPeerAddress = null
+            registerReceiver()
+            claimed
         }
-        // A listen() during a live session must not bump the generation:
-        // that would make isReaderActive() false forever for the live
-        // reader, which then exits silently with the state still CONNECTED
-        // (a zombie transport reporting itself healthy). Refuse with a log
-        // instead of killing the session invisibly; the state is untouched.
-        if (_state.value == TransportState.CONNECTED ||
-            _state.value == TransportState.AUTHENTICATING
-        ) {
-            AppLog.log(TAG, "listen() ignored: session already active")
-            return
-        }
-        val attempt = operationGeneration.incrementAndGet()
-        listeningRequested = true
-        registerReceiver()
 
         // First pick up a group that may already have formed while the user
         // moved from Search to Wait. Only initiate radio listening if no group
-        // already exists.
+        // already exists. Listening has no selected peer, so any group peer
+        // is acceptable here; identity is established by the session
+        // handshake (ECDH + SAS), never by the P2P address.
         val existing = requestConnectionInfoSync()
         if (attempt != operationGeneration.get() || !listeningRequested) return
         if (existing != null && existing.groupFormed) {
@@ -691,10 +925,13 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         val listenFailure = startP2pListenMode(attempt)
         if (attempt != operationGeneration.get() || !listeningRequested) return
         if (listenFailure != null) {
-            listeningRequested = false
-            AppLog.log(TAG, "p2p wait/listen mode failed: $listenFailure")
-            _error.value = TransportError.ConnectFailed("p2p listen failed: $listenFailure")
-            _state.value = TransportState.FAILED
+            mutex.withLock {
+                if (attempt != operationGeneration.get()) return@withLock
+                listeningRequested = false
+                AppLog.log(TAG, "p2p wait/listen mode failed: $listenFailure")
+                _error.value = TransportError.ConnectFailed("p2p listen failed: $listenFailure")
+                _state.value = TransportState.FAILED
+            }
             return
         }
         AppLog.log(
@@ -1038,7 +1275,17 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         }
     }
 
-    private fun onConnectionInfo(info: WifiP2pInfo, expectedGeneration: Long) {
+    /**
+     * [groupVerified] is set by callers that already proved the group
+     * contains exactly the selected peer (or deliberately accepted an
+     * unverifiable member list after inviting that peer). Broadcast-driven
+     * calls leave it false and are verified here.
+     */
+    private fun onConnectionInfo(
+        info: WifiP2pInfo,
+        expectedGeneration: Long,
+        groupVerified: Boolean = false,
+    ) {
         if (expectedGeneration != operationGeneration.get()) return
 
         val transportState = _state.value
@@ -1091,25 +1338,55 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         p2pDiscoveryActive = false
         AppLog.log(TAG, "p2p group formed (owner=${info.isGroupOwner})")
         scope.launch {
-            mutex.withLock {
-                if (expectedGeneration != operationGeneration.get()) return@withLock
-                if (!listeningRequested &&
-                    _state.value != TransportState.CONNECTING &&
-                    _state.value != TransportState.AUTHENTICATING &&
-                    _state.value != TransportState.CONNECTED
-                ) return@withLock
-                if (framed != null) return@withLock // already have a socket
+            // Dedupe duplicate group-formed broadcasts for this generation
+            // while verification runs outside the mutex. A newer generation
+            // may take the slot from a stale check.
+            while (true) {
+                val inFlight = groupCheckInFlight.get()
+                if (inFlight != null && inFlight >= expectedGeneration) {
+                    AppLog.log(TAG, "duplicate group-formed event ignored; verification already running")
+                    return@launch
+                }
+                if (groupCheckInFlight.compareAndSet(inFlight, expectedGeneration)) break
+            }
+            try {
+                if (expectedGeneration != operationGeneration.get()) return@launch
+                if (framed != null) return@launch // already have a socket
+
+                // Outgoing connect: the formed group must not provably
+                // contain a different/additional device than the peer the
+                // user selected. (Listening has no selected peer; identity
+                // there is the session handshake's job.)
+                val selectedPeer = pendingConnectPeerAddress
+                if (!groupVerified && selectedPeer != null &&
+                    _state.value == TransportState.CONNECTING
+                ) {
+                    val match = verifyGroupMatchesPeer(selectedPeer, info)
+                    if (expectedGeneration != operationGeneration.get()) return@launch
+                    if (match == P2pGroupMatch.MISMATCH) {
+                        AppLog.log(TAG, "formed p2p group contains a different device than selected; removing it")
+                        removeGroupAndAwait()
+                        failConnectAttempt(
+                            expectedGeneration,
+                            TransportError.ConnectFailed(
+                                "Wi-Fi Direct group was formed with a different device; " +
+                                    "it was removed, please retry",
+                            ),
+                        )
+                        return@launch
+                    }
+                }
+
+                // Frequency verification and any group removal run outside
+                // the mutex (up to ~10s combined previously blocked
+                // disconnect behind this section).
                 val negotiatedFrequencyMhz = requestGroupFrequencySync()
-                if (expectedGeneration != operationGeneration.get()) return@withLock
+                if (expectedGeneration != operationGeneration.get()) return@launch
                 if (!LongRangeRadioPolicy.acceptsWifiDirectGroupFrequency(
                         apiLevel = Build.VERSION.SDK_INT,
                         frequencyMhz = negotiatedFrequencyMhz,
                     )
                 ) {
-                    listeningRequested = false
-                    p2pListenModeActive = false
-                    p2pDiscoveryActive = false
-                    operationGeneration.incrementAndGet()
                     val cleanup = removeGroupAndAwait()
                     val reason = if (negotiatedFrequencyMhz == null) {
                         "could not verify the negotiated Wi-Fi Direct frequency; Android 10+ requires a verified 2.4 GHz group"
@@ -1117,9 +1394,17 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                         "Wi-Fi Direct negotiated ${negotiatedFrequencyMhz} MHz; Android 10+ permits only 2.4 GHz (2400–2500 MHz)"
                     }
                     AppLog.log(TAG, "$reason" + (cleanup?.let { "; group cleanup: $it" } ?: ""))
-                    _error.value = TransportError.Unsupported(reason)
-                    _state.value = TransportState.FAILED
-                    return@withLock
+                    mutex.withLock {
+                        if (expectedGeneration != operationGeneration.get()) return@withLock
+                        listeningRequested = false
+                        pendingConnectPeerAddress = null
+                        p2pListenModeActive = false
+                        p2pDiscoveryActive = false
+                        operationGeneration.incrementAndGet()
+                        _error.value = TransportError.Unsupported(reason)
+                        _state.value = TransportState.FAILED
+                    }
+                    return@launch
                 }
                 if (LongRangeRadioPolicy.canEnforceWifiDirect24Ghz(Build.VERSION.SDK_INT)) {
                     AppLog.log(TAG, "Wi-Fi Direct group frequency verified: ${negotiatedFrequencyMhz} MHz (2.4 GHz)")
@@ -1131,90 +1416,106 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                             "the public API before Android 10",
                     )
                 }
-                // Connection-changed broadcasts may be duplicated while the
-                // group is forming. Do not cancel/restart an active TCP
-                // accept/connect job for the same group.
-                if (_state.value == TransportState.AUTHENTICATING &&
-                    socketJob?.isActive == true
-                ) {
-                    AppLog.log(TAG, "duplicate group-formed event ignored; socket setup is already running")
-                    return@withLock
-                }
-                connectWatchdog?.cancel()
-                connectWatchdog = null
-                // The P2P group socket is a local-network connection: on
-                // API 37+ it is silently blocked without ACCESS_LOCAL_NETWORK.
-                val missing = PermissionHelper.missingLocalNetworkPermission(context)
-                if (missing.isNotEmpty()) {
-                    AppLog.log(TAG, "p2p socket blocked: missing $missing (API 37+)")
-                    _error.value = TransportError.PermissionDenied(missing)
-                    _state.value = TransportState.FAILED
-                    return@withLock
-                }
-                _state.value = TransportState.AUTHENTICATING
-                // The group formed from a user-selected incoming peer or
-                // outgoing connect; neither discovery nor listen is needed
-                // while this socket is being established.
-                listeningRequested = false
-                socketJob?.cancel()
-                socketJob = scope.launch {
-                    try {
-                        val socket = withTimeout(Protocol.CONNECT_TIMEOUT_MS.toLong()) {
-                            // Android can announce groupFormed=true before it has
-                            // populated groupOwnerAddress. Do not fail the whole
-                            // transport on that short-lived framework race: query
-                            // the authoritative connection info for a bounded window.
-                            val readyInfo = awaitGroupOwnerAddress(expectedGeneration)
-                            if (readyInfo.isGroupOwner) acceptAsOwner(readyInfo, expectedGeneration)
-                            else connectAsClient(readyInfo, expectedGeneration)
-                        }
-                        AppLog.log(TAG, "p2p socket established")
-                        onSocketReady(socket, expectedGeneration)
-                    } catch (e: TimeoutCancellationException) {
-                        // The bounded socket setup actually timed out. A
-                        // concurrent disconnect/group-loss may already have
-                        // moved the transport to IDLE, so only publish failure
-                        // while this socket setup is still the active state.
-                        AppLog.log(TAG, "p2p socket setup timed out")
-                        mutex.withLock {
-                            if (operationGeneration.get() == expectedGeneration &&
-                                _state.value == TransportState.AUTHENTICATING
-                            ) {
-                                // A timed-out socket setup must not be restarted
-                                // by a duplicate group-formed broadcast.
-                                operationGeneration.incrementAndGet()
-                                listeningRequested = false
-                                closeSocketLocked()
-                                _error.value = TransportError.ConnectFailed(
-                                    "socket setup timed out",
-                                )
-                                _state.value = TransportState.FAILED
+
+                // Short claim: re-validate everything the verification
+                // window could have invalidated, then start socket setup.
+                mutex.withLock {
+                    if (expectedGeneration != operationGeneration.get()) return@withLock
+                    if (!listeningRequested &&
+                        _state.value != TransportState.CONNECTING &&
+                        _state.value != TransportState.AUTHENTICATING &&
+                        _state.value != TransportState.CONNECTED
+                    ) return@withLock
+                    if (framed != null) return@withLock // already have a socket
+                    // Connection-changed broadcasts may be duplicated while the
+                    // group is forming. Do not cancel/restart an active TCP
+                    // accept/connect job for the same group.
+                    if (_state.value == TransportState.AUTHENTICATING &&
+                        socketJob?.isActive == true
+                    ) {
+                        AppLog.log(TAG, "duplicate group-formed event ignored; socket setup is already running")
+                        return@withLock
+                    }
+                    connectWatchdog?.cancel()
+                    connectWatchdog = null
+                    // The P2P group socket is a local-network connection: on
+                    // API 37+ it is silently blocked without ACCESS_LOCAL_NETWORK.
+                    val missing = PermissionHelper.missingLocalNetworkPermission(context)
+                    if (missing.isNotEmpty()) {
+                        AppLog.log(TAG, "p2p socket blocked: missing $missing (API 37+)")
+                        _error.value = TransportError.PermissionDenied(missing)
+                        _state.value = TransportState.FAILED
+                        return@withLock
+                    }
+                    _state.value = TransportState.AUTHENTICATING
+                    // The group formed from a user-selected incoming peer or
+                    // outgoing connect; neither discovery nor listen is needed
+                    // while this socket is being established.
+                    listeningRequested = false
+                    socketJob?.cancel()
+                    socketJob = scope.launch {
+                        try {
+                            val socket = withTimeout(Protocol.CONNECT_TIMEOUT_MS.toLong()) {
+                                // Android can announce groupFormed=true before it has
+                                // populated groupOwnerAddress. Do not fail the whole
+                                // transport on that short-lived framework race: query
+                                // the authoritative connection info for a bounded window.
+                                val readyInfo = awaitGroupOwnerAddress(expectedGeneration)
+                                if (readyInfo.isGroupOwner) acceptAsOwner(readyInfo, expectedGeneration)
+                                else connectAsClient(readyInfo, expectedGeneration)
                             }
-                        }
-                    } catch (e: CancellationException) {
-                        // closeSocketLocked() intentionally cancels this job
-                        // during disconnect/group loss. Propagate it so the
-                        // cancelled operation cannot resurrect FAILED state.
-                        throw e
-                    } catch (e: Exception) {
-                        AppLog.log(TAG, "p2p socket failed: ${e.javaClass.simpleName}: ${e.message}")
-                        mutex.withLock {
-                            if (operationGeneration.get() == expectedGeneration &&
-                                _state.value == TransportState.AUTHENTICATING
-                            ) {
-                                // A failed socket setup ends this attempt. Ignore
-                                // delayed callbacks until the user starts a new one.
-                                operationGeneration.incrementAndGet()
-                                listeningRequested = false
-                                closeSocketLocked()
-                                _error.value = TransportError.ConnectFailed(
-                                    "socket failed: ${e.message}",
-                                )
-                                _state.value = TransportState.FAILED
+                            AppLog.log(TAG, "p2p socket established")
+                            onSocketReady(socket, expectedGeneration)
+                        } catch (e: TimeoutCancellationException) {
+                            // The bounded socket setup actually timed out. A
+                            // concurrent disconnect/group-loss may already have
+                            // moved the transport to IDLE, so only publish failure
+                            // while this socket setup is still the active state.
+                            AppLog.log(TAG, "p2p socket setup timed out")
+                            mutex.withLock {
+                                if (operationGeneration.get() == expectedGeneration &&
+                                    _state.value == TransportState.AUTHENTICATING
+                                ) {
+                                    // A timed-out socket setup must not be restarted
+                                    // by a duplicate group-formed broadcast.
+                                    operationGeneration.incrementAndGet()
+                                    listeningRequested = false
+                                    pendingConnectPeerAddress = null
+                                    closeSocketLocked()
+                                    _error.value = TransportError.ConnectFailed(
+                                        "socket setup timed out",
+                                    )
+                                    _state.value = TransportState.FAILED
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            // closeSocketLocked() intentionally cancels this job
+                            // during disconnect/group loss. Propagate it so the
+                            // cancelled operation cannot resurrect FAILED state.
+                            throw e
+                        } catch (e: Exception) {
+                            AppLog.log(TAG, "p2p socket failed: ${e.javaClass.simpleName}: ${e.message}")
+                            mutex.withLock {
+                                if (operationGeneration.get() == expectedGeneration &&
+                                    _state.value == TransportState.AUTHENTICATING
+                                ) {
+                                    // A failed socket setup ends this attempt. Ignore
+                                    // delayed callbacks until the user starts a new one.
+                                    operationGeneration.incrementAndGet()
+                                    listeningRequested = false
+                                    pendingConnectPeerAddress = null
+                                    closeSocketLocked()
+                                    _error.value = TransportError.ConnectFailed(
+                                        "socket failed: ${e.message}",
+                                    )
+                                    _state.value = TransportState.FAILED
+                                }
                             }
                         }
                     }
                 }
+            } finally {
+                groupCheckInFlight.compareAndSet(expectedGeneration, null)
             }
         }
     }
@@ -1401,6 +1702,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
                 }
             }
             framed = newFramed
+            pendingConnectPeerAddress = null
             connectedSocket = socket
             _state.value = TransportState.CONNECTED
             _error.value = null
@@ -1497,6 +1799,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
             // socket after SessionManager has started teardown.
             operationGeneration.incrementAndGet()
             listeningRequested = false
+            pendingConnectPeerAddress = null
             closeSocketLocked()
             releaseWifiLock()
             _state.value = TransportState.IDLE
@@ -1574,43 +1877,59 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     }
 
     override suspend fun disconnect() {
-        // Invalidate first, before waiting for the mutex held by connect/socket
-        // setup. Those callbacks must not publish CONNECTED after user Stop.
-        // Note: the mutex below can be held for up to ~10s in the worst case
-        // (stopP2pRadioModeAndAwait ~3s + removeGroupAndAwait ~6.5s: 3s
-        // timeout x 2 attempts + 500ms backoff). This is acceptable:
-        // disconnect() is suspending and never called from the UI thread,
-        // and holding the mutex guarantees no connect/listen callback
-        // interleaves with the teardown.
-        operationGeneration.incrementAndGet()
+        // Invalidate first, before waiting for the mutex. The mutex is now
+        // only held for short claim/teardown sections (long framework
+        // operations run outside it), so local teardown below is prompt
+        // even mid-connect/listen-setup, and callbacks from the old attempt
+        // cannot publish CONNECTED after user Stop.
+        val disconnectGeneration = operationGeneration.incrementAndGet()
         discoveryGeneration.incrementAndGet()
         listeningRequested = false
-        // Close the blocking connect() immediately instead of waiting for its
-        // per-attempt timeout while Stop waits to acquire the transport mutex.
+        pendingConnectPeerAddress = null
+        // Close the blocking client connect() immediately instead of waiting
+        // for its per-attempt timeout.
         try { inFlightClientSocket?.close() } catch (_: IOException) {}
         mutex.withLock {
-            val stopFailure = stopP2pRadioModeAndAwait()
-            if (stopFailure != null) {
-                AppLog.log(TAG, "P2P mode cleanup during disconnect returned: $stopFailure")
-            }
             closeSocketLocked()
             releaseWifiLock()
-            val removeFailure = removeGroupAndAwait()
-            if (removeFailure != null) {
-                AppLog.log(TAG, "P2P group removal during disconnect: $removeFailure")
-            }
-            try {
-                manager?.cancelConnect(channel, null)
-            } catch (_: Exception) {}
             _state.value = TransportState.IDLE
             // Preserve terminal errors for the screen after SessionManager
             // tears down a failed connection. stopDiscovery clears them next time.
             _peers.value = emptyList()
         }
+        // Radio cleanup (cancel invitation, stop listen/discovery mode,
+        // remove group) can take ~10s of framework callbacks; it runs
+        // asynchronously so disconnect()/reconnect are not blocked behind
+        // it. Each destructive step re-checks the generation: if the user
+        // already started a new attempt, cleanup is skipped entirely and
+        // the new attempt's existing-group verification deals with any
+        // lingering group — cleanup must never remove a new attempt's group
+        // or cancel its invitation.
+        radioCleanupJob?.cancel()
+        radioCleanupJob = scope.launch {
+            if (operationGeneration.get() != disconnectGeneration) return@launch
+            try {
+                manager?.cancelConnect(channel, null)
+            } catch (_: Exception) {}
+            if (operationGeneration.get() != disconnectGeneration) return@launch
+            val stopFailure = stopP2pRadioModeAndAwait()
+            if (stopFailure != null) {
+                AppLog.log(TAG, "P2P mode cleanup during disconnect returned: $stopFailure")
+            }
+            if (operationGeneration.get() != disconnectGeneration) return@launch
+            val removeFailure = removeGroupAndAwait()
+            if (removeFailure != null) {
+                AppLog.log(TAG, "P2P group removal during disconnect: $removeFailure")
+            }
+        }
     }
 
     override fun close() {
-        scope.launch { disconnect() }.invokeOnCompletion {
+        scope.launch {
+            disconnect()
+            // close() is permanent teardown: wait for the async radio
+            // cleanup disconnect() launched before cancelling the scope.
+            radioCleanupJob?.join()
             unregisterReceiver()
             scope.cancel()
         }
@@ -1901,8 +2220,8 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
     // the privileged Wi-Fi module sends these events, and the legacy overload
     // only on API <33 where those newer actions cannot be added at runtime.
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
-    private fun registerReceiver() {
-        if (receiverRegistered) return
+    private fun registerReceiver() = synchronized(receiverLock) {
+        if (receiverRegistered) return@synchronized
         val filter = IntentFilter().apply {
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
@@ -1934,8 +2253,8 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         }
     }
 
-    private fun unregisterReceiver() {
-        if (!receiverRegistered) return
+    private fun unregisterReceiver() = synchronized(receiverLock) {
+        if (!receiverRegistered) return@synchronized
         try {
             context.unregisterReceiver(receiver)
         } catch (_: IllegalArgumentException) {}
@@ -1958,5 +2277,7 @@ class WifiDirectTransport(private val context: Context) : AbstractFramedStreamTr
         private const val GROUP_OWNER_ADDRESS_WAIT_MS = 2_500L
         private const val GROUP_OWNER_ADDRESS_RETRY_DELAY_MS = 200L
         private const val TCP_WRITE_STALL_TIMEOUT_MS = 12_000L
+        private const val GROUP_VERIFY_ATTEMPTS = 3
+        private const val GROUP_VERIFY_RETRY_DELAY_MS = 400L
     }
 }

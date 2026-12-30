@@ -3,6 +3,7 @@ package com.hamseda.walkie.data.msg
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hamseda.walkie.data.security.DecryptCache
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -381,5 +382,146 @@ class MessageDaoTest {
         assertEquals("/p/2.jpg", dao.getPeer(fp)?.photoPath)
         // Unknown peer: no-op.
         assertEquals(0, dao.updatePeerPhoto("zz", "/p/3.jpg", 4000L, h1))
+    }
+
+    /**
+     * Pass-3 tombstone regression: deleting a received message must not
+     * punch a gap in the HELLO watermark. Before v6 the watermark was
+     * derived from surviving message rows, so the sender resent the
+     * deleted message on every reconnect and the watermark never
+     * advanced past the gap.
+     */
+    @Test
+    fun watermark_survivesLocalDeletion() = runTest {
+        for (seq in 1L..3L) {
+            assertTrue(dao.insertIncomingDedup(msg("in-$seq", fromMe = false, seq = seq)))
+        }
+        assertEquals(3L, dao.receivedWatermark("peer1"))
+
+        assertEquals(1, dao.deleteMessageLocally("peer1", "in-2"))
+        // Message row gone, tombstone (and watermark) intact.
+        assertNull(dao.getMessageMeta("in-2"))
+        assertEquals(listOf(1L, 2L, 3L), dao.receivedSeqs("peer1"))
+        assertEquals(3L, dao.receivedWatermark("peer1"))
+
+        // Redelivery of the deleted message is deduped, not re-stored.
+        assertFalse(dao.insertIncomingDedup(msg("in-2", fromMe = false, seq = 2L)))
+        assertNull(dao.getMessageMeta("in-2"))
+        assertEquals(3L, dao.receivedWatermark("peer1"))
+    }
+
+    @Test
+    fun watermark_gapAndMissingAnchor() = runTest {
+        dao.insertIncomingDedup(msg("g2", fromMe = false, seq = 2L))
+        dao.insertIncomingDedup(msg("g3", fromMe = false, seq = 3L))
+        // No seq 1: nothing may be advertised.
+        assertEquals(0L, dao.receivedWatermark("peer1"))
+        dao.insertIncomingDedup(msg("g1", fromMe = false, seq = 1L))
+        dao.insertIncomingDedup(msg("g5", fromMe = false, seq = 5L))
+        // Gap at 4 stops the watermark at 3.
+        assertEquals(3L, dao.receivedWatermark("peer1"))
+        assertEquals(0L, dao.receivedWatermark("unknown-peer"))
+    }
+
+    /**
+     * A duplicate frame must not fabricate tombstone progress for a
+     * peer/seq that does not match the original receipt (UUID collision
+     * from another peer), while a legacy (pre-v6) inbox row heals.
+     */
+    @Test
+    fun duplicateHeal_requiresMatchingOrigin() = runTest {
+        dao.insertIncomingDedup(msg("dup", fromMe = false, seq = 1L))
+        dao.deleteMessageLocally("peer1", "dup")
+        // Same id claimed by another peer at seq 9: no tombstone.
+        assertFalse(dao.healReceivedTombstone("dup", "peer2", 9L))
+        assertEquals(0L, dao.receivedWatermark("peer2"))
+        // Matching origin heals (already recorded here, still true).
+        assertTrue(dao.healReceivedTombstone("dup", "peer1", 1L))
+        assertEquals(1L, dao.receivedWatermark("peer1"))
+        // Unknown id: nothing to heal.
+        assertFalse(dao.healReceivedTombstone("nope", "peer1", 2L))
+    }
+
+    /**
+     * Pass-3 corruption isolation: one undecryptable row must not kill
+     * the conversation Flow or block metadata actions (including
+     * deleting the corrupt row itself).
+     */
+    @Test
+    fun corruptRow_isIsolatedInRawReads() = runTest {
+        dao.insertIncomingDedup(msg("good", fromMe = false, seq = 1L))
+        dao.insertIncomingDedup(msg("bad", fromMe = false, seq = 2L))
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE messages SET body = 'hsenc1:not-real-ciphertext' WHERE id = 'bad'",
+        )
+
+        val rows = dao.observeConversationWindowRaw("peer1", 100).first()
+        assertEquals(listOf("good", "bad"), rows.map { it.id })
+        assertEquals("hello good", DecryptCache.shared.decryptOrNull(rows[0].bodyCipher))
+        assertNull(DecryptCache.shared.decryptOrNull(rows[1].bodyCipher))
+
+        // Metadata path never decrypts: the corrupt row stays deletable.
+        assertEquals("peer1", dao.getMessageMeta("bad")?.peerId)
+        assertEquals(1, dao.deleteMessageLocally("peer1", "bad"))
+        // Latest-per-peer raw read also survives.
+        assertEquals(1, dao.observeLatestPerPeerRaw().first().size)
+    }
+
+    @Test
+    fun conversationWindow_returnsNewestOldestFirst() = runTest {
+        for (i in 1..10) {
+            dao.insertIncomingDedup(
+                msg("w$i", fromMe = false, seq = i.toLong()).copy(createdAt = i.toLong()),
+            )
+        }
+        val window = dao.observeConversationWindowRaw("peer1", 3).first()
+        assertEquals(listOf("w8", "w9", "w10"), window.map { it.id })
+        // A window above the history size returns everything.
+        assertEquals(10, dao.observeConversationWindowRaw("peer1", 1_000).first().size)
+    }
+
+    @Test
+    fun unreadIncomingIds_isCappedOldestFirst() = runTest {
+        for (i in 1..5) {
+            dao.insertIncomingDedup(
+                msg("u$i", fromMe = false, seq = i.toLong()).copy(createdAt = i.toLong()),
+            )
+        }
+        assertEquals(listOf("u1", "u2"), dao.unreadIncomingIds("peer1", limit = 2))
+        assertEquals(5, dao.unreadIncomingIds("peer1").size)
+    }
+
+    @Test
+    fun attachmentAndPhotoPaths_feedOrphanGc() = runTest {
+        dao.insertOutgoing(
+            msg("att").copy(attachmentPath = "/files/attachments/outgoing/att.bin"),
+            OutboxEntity("att"),
+        )
+        dao.insertOutgoing(msg("plain", seq = 2L), OutboxEntity("plain"))
+        assertEquals(
+            listOf("/files/attachments/outgoing/att.bin"),
+            dao.attachmentPaths(),
+        )
+        val fp = "cc".repeat(32)
+        dao.upsertPeer(
+            PeerEntity(
+                fingerprint = fp,
+                displayName = SecureText("Ali"),
+                photoPath = "/files/profile/peers/$fp.jpg",
+            ),
+        )
+        assertEquals(listOf("/files/profile/peers/$fp.jpg"), dao.peerPhotoPaths())
+    }
+
+    @Test
+    fun updatePeerPhotoState_preservesNameCiphertext() = runTest {
+        val fp = "dd".repeat(32)
+        dao.upsertPeer(PeerEntity(fingerprint = fp, displayName = SecureText("Ali")))
+        val before = dao.getPeerRaw(fp)?.displayNameCipher
+        assertEquals(1, dao.updatePeerPhotoState(fp, ByteArray(32) { 7 }, null, 42L))
+        val after = dao.getPeerRaw(fp)
+        assertEquals(before, after?.displayNameCipher)
+        assertEquals("Ali", dao.getPeer(fp)?.displayName?.value)
+        assertEquals(42L, after?.lastSeen)
     }
 }

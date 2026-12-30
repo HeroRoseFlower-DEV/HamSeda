@@ -40,6 +40,36 @@ object LocalContentCipher {
         existing != null
     }
 
+    /**
+     * Like [hasExistingKey] but bypasses the in-process cache, so key
+     * loss that happens while the process is alive is still detected
+     * (the cache would otherwise report a deleted key as present).
+     * Also drops a stale cached key when the alias is gone, so later
+     * encrypt/decrypt attempts fail closed instead of using a key the
+     * Keystore no longer holds.
+     */
+    fun hasExistingKeyUncached(): Boolean = synchronized(this) {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
+        cachedKey = existing
+        existing != null
+    }
+
+    /**
+     * Prepares for a fresh encrypted store after the old one was
+     * quarantined (see MessageDatabase.quarantineEncryptedStore):
+     * forgets the cached key and re-allows key creation. Must ONLY be
+     * called once no live database references ciphertext under the old
+     * key — otherwise new writes would be encrypted under a replacement
+     * key and mixed with unreadable old rows.
+     */
+    fun resetAfterQuarantine() {
+        synchronized(this) {
+            cachedKey = null
+            keyCreationLocked = false
+        }
+    }
+
     /** Creates the key only when no persisted ciphertext is known to depend on it. */
     fun ensureKeyForMigration() {
         key()

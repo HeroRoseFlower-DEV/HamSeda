@@ -6,12 +6,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.hamseda.walkie.data.ProfilePhotoStore
 import com.hamseda.walkie.messaging.MessagingEngine
+import com.hamseda.walkie.ui.nextMessageWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -23,6 +27,12 @@ data class ChatSendUiState(
     val isSending: Boolean = false,
     val succeeded: Boolean = false,
     val failed: Boolean = false,
+)
+
+/** One failed manual retry; [tick] lets the screen toast each failure once. */
+data class ChatRetryFailure(
+    val messageId: String,
+    val tick: Long,
 )
 
 /** Conversations list: recency-ordered threads with unread badges. */
@@ -46,9 +56,46 @@ class ChatViewModel(
 ) : ViewModel() {
     private val engine: MessagingEngine = deps.messaging
 
+    /**
+     * How many of the newest messages are loaded. Starts at the engine's
+     * default window; [loadOlderMessages] raises it a page at a time so
+     * arbitrarily long histories stay reachable without paying the full
+     * query/mapping cost up front.
+     */
+    private val _messageWindow = MutableStateFlow(MessagingEngine.DEFAULT_MESSAGE_WINDOW)
+    val messageWindow: StateFlow<Int> = _messageWindow.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val messages: StateFlow<List<MessagingEngine.MessageView>> =
-        engine.observeMessages(peerId)
+        _messageWindow
+            .flatMapLatest { limit -> engine.observeMessages(peerId, limit) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * True while older history may exist beyond the loaded window: the
+     * window came back full. A short window means everything is loaded.
+     * Also false while a page is in flight (loaded count still belongs
+     * to the previous, smaller window), which keeps the screen's scroll
+     * trigger and load-older button from double-paging.
+     */
+    val canLoadOlderMessages: StateFlow<Boolean> =
+        combine(messages, _messageWindow) { loaded, window -> loaded.size >= window }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /**
+     * Pages one more chunk of older history in. No-op when the whole
+     * history is already loaded or a page is still in flight (see
+     * [nextMessageWindow]). Existing items keep their indices in the
+     * reversed list — older messages append past the oldest end — so
+     * the scroll position is preserved.
+     */
+    fun loadOlderMessages() {
+        _messageWindow.value = nextMessageWindow(
+            currentWindow = _messageWindow.value,
+            loadedCount = messages.value.size,
+            pageSize = OLDER_MESSAGES_PAGE,
+        ) ?: return
+    }
     val peerTyping: StateFlow<Boolean> = engine.peerTyping
     val online: StateFlow<Boolean> = engine.online
 
@@ -153,6 +200,44 @@ class ChatViewModel(
         }
     }
 
+    private val _retryingMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    /** Failed messages whose manual retry is currently being re-queued. */
+    val retryingMessageIds: StateFlow<Set<String>> = _retryingMessageIds.asStateFlow()
+    private val _retryFailure = MutableStateFlow<ChatRetryFailure?>(null)
+    val retryFailure: StateFlow<ChatRetryFailure?> = _retryFailure.asStateFlow()
+    private var nextRetryFailureTick = 0L
+
+    /**
+     * Manual retry for a FAILED message. The engine resets it to QUEUED
+     * with a fresh attempt budget (the label then flips to "Queued" via
+     * the message flow) or returns false when it can never succeed —
+     * e.g. the attachment file is gone — which the screen surfaces
+     * instead of leaving a dead "Not delivered" label. Double-taps are
+     * ignored while a retry for the same message is in flight.
+     */
+    fun retryFailed(messageId: String) {
+        if (messageId in _retryingMessageIds.value) return
+        _retryingMessageIds.value = _retryingMessageIds.value + messageId
+        viewModelScope.launch {
+            try {
+                if (!engine.retryFailedMessage(peerId, messageId)) {
+                    _retryFailure.value = ChatRetryFailure(messageId, ++nextRetryFailureTick)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatViewModel", "retry failed", error)
+                _retryFailure.value = ChatRetryFailure(messageId, ++nextRetryFailureTick)
+            } finally {
+                _retryingMessageIds.value = _retryingMessageIds.value - messageId
+            }
+        }
+    }
+
+    fun clearAttachmentSendFailed() {
+        _attachmentSendFailed.value = false
+    }
+
     fun setPinned(messageId: String, pinned: Boolean) =
         launchMessageAction("pin update") { engine.setPinned(peerId, messageId, pinned) }
 
@@ -188,6 +273,11 @@ class ChatViewModel(
     override fun onCleared() {
         engine.setActivePeer(null)
         super.onCleared()
+    }
+
+    private companion object {
+        /** Older-history page size; matches the engine's default window. */
+        const val OLDER_MESSAGES_PAGE = 1_000
     }
 }
 

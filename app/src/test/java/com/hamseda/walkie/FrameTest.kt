@@ -137,4 +137,18 @@ class FrameTest {
             assertTrue(!MessageType.isPlaintext(it))
         }
     }
+
+    @Test
+    fun `headerBytes matches the encoded frame header exactly`() {
+        val frame = sampleFrame()
+        assertArrayEquals(
+            frame.encode().copyOf(Protocol.HEADER_SIZE),
+            frame.headerBytes(),
+        )
+        val empty = frame.copy(payload = ByteArray(0))
+        assertArrayEquals(
+            empty.encode().copyOf(Protocol.HEADER_SIZE),
+            empty.headerBytes(),
+        )
+    }
 }

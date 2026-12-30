@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +60,7 @@ import com.hamseda.walkie.session.SessionManager
 import com.hamseda.walkie.transport.TransportPreference
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.SettingsViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -75,15 +78,24 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     vm: SettingsViewModel = viewModel(factory = VmFactory(deps)),
 ) {
-    val transportPref by vm.transportPreference.collectAsStateWithLifecycle()
+    // Null until DataStore's first emit: show a loading indicator rather
+    // than default values that are not the user's choices.
+    val settings by vm.uiState.collectAsStateWithLifecycle()
     val phase by vm.phase.collectAsStateWithLifecycle()
-    val transportSelectionEnabled = phase == SessionManager.Phase.IDLE
-    val speakerphone by vm.speakerphone.collectAsStateWithLifecycle()
-    val vibration by vm.vibration.collectAsStateWithLifecycle()
-    val readReceipts by vm.readReceipts.collectAsStateWithLifecycle()
-    val theme by vm.theme.collectAsStateWithLifecycle()
-    val language by vm.language.collectAsStateWithLifecycle()
-    val downloadTreeUri by vm.downloadTreeUri.collectAsStateWithLifecycle()
+    val sessionStarting by vm.sessionStarting.collectAsStateWithLifecycle()
+    val transportSelectionEnabled = transportSwitchEnabled(
+        phaseIsIdle = phase == SessionManager.Phase.IDLE,
+        sessionStarting = sessionStarting,
+    )
+    // Fallbacks below are never rendered or tappable: the content is
+    // gated on settings != null. They only satisfy the non-null types.
+    val transportPref = settings?.transportPreference
+    val speakerphone = settings?.speakerphone ?: false
+    val vibration = settings?.vibration ?: false
+    val readReceipts = settings?.readReceipts ?: false
+    val theme = settings?.theme ?: SettingsRepository.ThemeMode.SYSTEM
+    val language = settings?.language ?: ""
+    val downloadTreeUri = settings?.downloadTreeUri
     val context = LocalContext.current
     val folderAccessFailedMessage = stringResource(R.string.settings_folder_access_failed)
     var previousFolderUriToRelease by rememberSaveable { mutableStateOf<String?>(null) }
@@ -108,7 +120,7 @@ fun SettingsScreen(
         }
     }
     val trustedPeers by vm.trustedPeers.collectAsStateWithLifecycle()
-    val profileName by vm.profileName.collectAsStateWithLifecycle()
+    val profileName = settings?.profileName ?: ""
     val profilePhotoPath by vm.profilePhotoPath.collectAsStateWithLifecycle()
     val profilePhotoRevision by vm.profilePhotoRevision.collectAsStateWithLifecycle()
 
@@ -152,6 +164,17 @@ fun SettingsScreen(
             HamSedaTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
         },
     ) { padding ->
+        if (settings == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -339,14 +362,24 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
-                if (trustedPeers.isEmpty()) {
+                if (trustedPeers == null) {
+                    // Still loading: do not claim the list is empty.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.height(24.dp))
+                    }
+                } else if (trustedPeers.isEmpty()) {
                     Text(
                         text = stringResource(R.string.settings_trusted_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                trustedPeers.forEach { peer ->
+                trustedPeers.orEmpty().forEach { peer ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -372,7 +405,9 @@ fun SettingsScreen(
                             )
                         }
                         OutlinedButton(
-                            enabled = phase == SessionManager.Phase.IDLE,
+                            // Not while a session is starting either: the
+                            // handshake may be pinning this very identity.
+                            enabled = transportSelectionEnabled,
                             onClick = {
                                 pendingForgetPeerId = peer.identityIdHex
                             },

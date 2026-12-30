@@ -207,6 +207,9 @@
     <string name="msg_action_unstar">Remove saved status</string>
     <string name="msg_action_delete_local">Delete on this device</string>
     <string name="msg_action_cancel">Cancel</string>
+    <string name="msg_action_retry">Retry sending</string>
+    <string name="msg_action_react">React</string>
+    <string name="msg_retry_failed">This message could not be queued again. Its attachment may no longer exist on this phone.</string>
     <string name="msg_replying_to">Replying to</string>
     <string name="msg_reply_unavailable">Original message is no longer available</string>
     <string name="msg_pinned">Pinned</string>
@@ -308,4 +311,20 @@
     <string name="msg_delete_local_confirm">Delete</string>
     <string name="file_transfer_picker_permission_failed">Android did not grant lasting access to every selected file. Please choose the files again.</string>
     <string name="settings_folder_access_failed">The selected folder could not be saved for future access. Please choose another folder.</string>
+
+    <string name="content_key_title">Messages can\'t be opened</string>
+    <string name="content_key_missing_message">The encryption key for the messages stored on this phone is missing, so your saved messages can\'t be read. This usually happens after restoring a backup on another phone, or when the system deletes the key.</string>
+    <string name="content_key_mismatch_message">The encryption key on this phone does not match your saved messages, so they can\'t be read. This usually happens when the app data was moved from another phone or another installation.</string>
+    <string name="content_key_recovery_message">You can move the unreadable data into a quarantine folder and start again with a fresh, empty message store. Nothing is deleted, but the old messages stay unreadable without the original key.</string>
+    <string name="content_key_recover_action">Start recovery…</string>
+    <string name="content_key_later">Later</string>
+    <string name="content_key_confirm_title">Quarantine unreadable data?</string>
+    <string name="content_key_confirm_message">The message database and its attachments will be moved — not deleted — into a quarantine folder inside the app\'s storage, and HamSeda will restart with an empty message store. The quarantined messages still can\'t be read without the original key. Continue?</string>
+    <string name="content_key_confirm_action">Quarantine &amp; restart</string>
+    <string name="content_key_recovering">Quarantining…</string>
+    <string name="content_key_recovery_failed">The data could not be moved. Nothing was changed; please try again.</string>
+    <string name="msg_corrupt_label">Unreadable message</string>
+    <string name="msg_corrupt_body">This message can\'t be decrypted on this phone.</string>
+    <string name="msg_corrupt_preview">⚠️ Unreadable message</string>
+    <string name="msg_load_older">Load older messages</string>
 </resources>

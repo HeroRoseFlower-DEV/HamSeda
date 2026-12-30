@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +35,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +48,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamseda.walkie.R
 import com.hamseda.walkie.transfer.FileTransferNotification
@@ -56,6 +63,7 @@ import com.hamseda.walkie.transfer.LocalSendTransferEngine
 import com.hamseda.walkie.transfer.TransferDirection
 import com.hamseda.walkie.transfer.FileTransferUiState
 import com.hamseda.walkie.transfer.TransferStatus
+import com.hamseda.walkie.ui.OneShotClaim
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.responsiveContentPadding
 import com.hamseda.walkie.ui.vm.VmDeps
@@ -107,6 +115,46 @@ fun FileTransferScreen(
         mutableStateOf<Pair<String, Set<String>>?>(null)
     }
 
+    // One-shot claim per offer: a double-tap on Accept (or Accept then
+    // Reject before the card leaves) must not invoke the engine twice —
+    // the second call reported a false "offer expired" even though the
+    // first tap had accepted. Released only on a genuine failure so the
+    // user can retry; reset when a different offer shows.
+    val offerClaim = remember { OneShotClaim() }
+    var claimedOfferId by remember { mutableStateOf<String?>(null) }
+    fun claimOffer(offerId: String): Boolean {
+        if (!offerClaim.tryClaim(offerId)) return false
+        claimedOfferId = offerId
+        return true
+    }
+    fun releaseOffer(offerId: String) {
+        offerClaim.release(offerId)
+        if (claimedOfferId == offerId) claimedOfferId = null
+    }
+    LaunchedEffect(pendingOffer?.id) {
+        offerClaim.resetUnless(pendingOffer?.id)
+        if (claimedOfferId != pendingOffer?.id) claimedOfferId = null
+    }
+
+    // Notification permission can be granted/revoked in system Settings
+    // while this screen is composed; re-check on resume instead of
+    // showing the enable-card (or hiding it) based on a stale value.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = PermissionHelper
+                    .missingNotificationPermission(context).isEmpty()
+                if (granted && !notificationsGranted) {
+                    pendingOffer?.let { FileTransferNotification.show(context, it) }
+                }
+                notificationsGranted = granted
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -116,6 +164,7 @@ fun FileTransferScreen(
             when {
                 granted -> {
                     if (!engine.approveIncomingOffer(request.first, request.second)) {
+                        releaseOffer(request.first)
                         android.widget.Toast.makeText(
                             context,
                             expiredOfferMessage,
@@ -123,11 +172,15 @@ fun FileTransferScreen(
                         ).show()
                     }
                 }
-                else -> android.widget.Toast.makeText(
-                    context,
-                    legacyStorageDeniedMessage,
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
+                else -> {
+                    // Permission denied: the offer is still actionable.
+                    releaseOffer(request.first)
+                    android.widget.Toast.makeText(
+                        context,
+                        legacyStorageDeniedMessage,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
@@ -136,7 +189,7 @@ fun FileTransferScreen(
     // destination. Defer that request until the receiver explicitly accepts
     // an offer; a user-selected SAF folder does not need broad storage access.
     val acceptIncomingOffer: (String, Set<String>) -> Unit = { offerId, selectedIds ->
-        scope.launch {
+        if (claimOffer(offerId)) scope.launch {
             val customFolder = runCatching {
                 deps.settings.downloadTreeUriFlow.first()
             }.getOrNull()
@@ -149,6 +202,7 @@ fun FileTransferScreen(
                 pendingLegacyStorageApproval = offerId to selectedIds
                 legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else if (!engine.approveIncomingOffer(offerId, selectedIds)) {
+                releaseOffer(offerId)
                 android.widget.Toast.makeText(
                     context,
                     expiredOfferMessage,
@@ -271,11 +325,15 @@ fun FileTransferScreen(
                 item(key = "incoming-offer-" + offer.id) {
                     IncomingFileOfferCard(
                         offer = offer,
+                        actionInFlight = claimedOfferId == offer.id,
                         onAccept = { selectedFileIds ->
                             acceptIncomingOffer(offer.id, selectedFileIds)
                         },
                         onReject = {
-                            if (!engine.rejectIncomingOffer(offer.id)) {
+                            if (claimOffer(offer.id) &&
+                                !engine.rejectIncomingOffer(offer.id)
+                            ) {
+                                releaseOffer(offer.id)
                                 android.widget.Toast.makeText(
                                     context,
                                     expiredOfferMessage,
@@ -360,6 +418,7 @@ fun FileTransferScreen(
 @Composable
 private fun IncomingFileOfferCard(
     offer: IncomingFileOffer,
+    actionInFlight: Boolean,
     onAccept: (Set<String>) -> Unit,
     onReject: () -> Unit,
 ) {
@@ -433,16 +492,31 @@ private fun IncomingFileOfferCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             offer.files.forEachIndexed { index, file ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Whole row toggles (bigger touch target, one TalkBack
+                // checkbox node with the file name) instead of only the
+                // small checkbox being operable.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = file.id in selectedFileIds,
+                            enabled = !actionInFlight,
+                            role = Role.Checkbox,
+                            onValueChange = { checked ->
+                                selectedFileIds = if (checked) {
+                                    selectedFileIds + file.id
+                                } else {
+                                    selectedFileIds - file.id
+                                }
+                            },
+                        )
+                        .padding(vertical = 4.dp),
+                ) {
                     Checkbox(
                         checked = file.id in selectedFileIds,
-                        onCheckedChange = { checked ->
-                            selectedFileIds = if (checked) {
-                                selectedFileIds + file.id
-                            } else {
-                                selectedFileIds - file.id
-                            }
-                        },
+                        onCheckedChange = null,
+                        enabled = !actionInFlight,
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -479,13 +553,14 @@ private fun IncomingFileOfferCard(
             ) {
                 OutlinedButton(
                     onClick = onReject,
+                    enabled = !actionInFlight,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.file_transfer_offer_reject))
                 }
                 Button(
                     onClick = { onAccept(selectedFileIds) },
-                    enabled = selectedFileIds.isNotEmpty(),
+                    enabled = selectedFileIds.isNotEmpty() && !actionInFlight,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.file_transfer_offer_accept_selected, selectedFileIds.size))

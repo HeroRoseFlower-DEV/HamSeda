@@ -34,12 +34,51 @@ class AttachmentStore(private val context: Context) {
         // A process death may bypass the in-session cleanup callback. Remove
         // only abandoned staging files at startup; completed outgoing/incoming
         // .bin files remain referenced by message rows until local deletion.
+        // Age-guarded: a second store instance created while a transfer is
+        // live must not delete that transfer's staging file underneath it.
+        // Anything younger is collected later by collectOrphans().
+        val cutoff = System.currentTimeMillis() - STAGING_MAX_AGE_MS
         runCatching {
             File(context.filesDir, ROOT_NAME).resolve("incoming")
-                .listFiles()?.filter { it.isFile && it.extension == "part" }?.forEach { it.delete() }
+                .listFiles()
+                ?.filter { it.isFile && it.extension == "part" && it.lastModified() < cutoff }
+                ?.forEach { it.delete() }
             File(context.filesDir, ROOT_NAME).resolve("outgoing")
-                .listFiles()?.filter { it.isFile && it.extension == "tmp" }?.forEach { it.delete() }
+                .listFiles()
+                ?.filter { it.isFile && it.extension == "tmp" && it.lastModified() < cutoff }
+                ?.forEach { it.delete() }
         }
+    }
+
+    /**
+     * Deletes attachment files no message row references anymore
+     * (crash between file commit and DB insert, or between DB delete
+     * and file unlink). [referencedPaths] must come from a successful
+     * DAO query — see OrphanFileGc for the safety rules. Completed
+     * .bin files get a long grace period; staging .part/.tmp a shorter
+     * one (transfers time out in minutes). Returns files deleted.
+     */
+    fun collectOrphans(
+        referencedPaths: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val dirs = listOf(
+            File(root, "incoming"),
+            File(root, "outgoing"),
+        )
+        return OrphanFileGc.collect(
+            directories = dirs,
+            referencedPaths = referencedPaths,
+            extensions = setOf("bin"),
+            nowMs = nowMs,
+            minAgeMs = ORPHAN_MIN_AGE_MS,
+        ) + OrphanFileGc.collect(
+            directories = dirs,
+            referencedPaths = referencedPaths,
+            extensions = setOf("part", "tmp"),
+            nowMs = nowMs,
+            minAgeMs = STAGING_MAX_AGE_MS,
+        )
     }
 
     private val root get() = File(context.filesDir, ROOT_NAME)
@@ -204,6 +243,12 @@ class AttachmentStore(private val context: Context) {
 
     companion object {
         private const val ROOT_NAME = "attachments"
+
+        /** Staging files older than this are abandoned (transfer timeout is 10 min). */
+        private const val STAGING_MAX_AGE_MS = 60L * 60 * 1000
+
+        /** Grace period before an unreferenced completed file is collected. */
+        private const val ORPHAN_MIN_AGE_MS = 24L * 60 * 60 * 1000
         private const val COPY_BUFFER_BYTES = 16 * 1024
         private const val SHA256_BYTES = 32
 

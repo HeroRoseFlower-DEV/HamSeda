@@ -54,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
 import com.hamseda.walkie.session.FloorController
 import com.hamseda.walkie.session.SessionManager
+import com.hamseda.walkie.ui.components.ContentKeyHealthGate
 import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PttButton
@@ -228,6 +229,9 @@ fun HomeScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+    // Lost/wrong content key: surface the quarantine recovery on the
+    // first screen too, not only once the user opens Messages.
+    ContentKeyHealthGate()
 }
 
 

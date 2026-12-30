@@ -207,6 +207,9 @@
     <string name="msg_action_unstar">حذف از ذخیره‌ها</string>
     <string name="msg_action_delete_local">حذف از این گوشی</string>
     <string name="msg_action_cancel">لغو</string>
+    <string name="msg_action_retry">ارسال دوباره</string>
+    <string name="msg_action_react">واکنش</string>
+    <string name="msg_retry_failed">این پیام دوباره در صف ارسال قرار نگرفت؛ شاید فایل پیوستش دیگر روی این گوشی نباشد.</string>
     <string name="msg_replying_to">در حال پاسخ به</string>
     <string name="msg_reply_unavailable">پیام اصلی دیگر در دسترس نیست</string>
     <string name="msg_pinned">سنجاق‌شده</string>
@@ -308,4 +311,20 @@
     <string name="msg_delete_local_confirm">حذف پیام</string>
     <string name="file_transfer_picker_permission_failed">اندروید نتوانست دسترسی ماندگار به همهٔ فایل‌های انتخاب‌شده بدهد. لطفاً فایل‌ها را دوباره انتخاب کنید.</string>
     <string name="settings_folder_access_failed">دسترسی ماندگار به پوشهٔ انتخاب‌شده ذخیره نشد. لطفاً پوشهٔ دیگری انتخاب کنید.</string>
+
+    <string name="content_key_title">پیام‌ها باز نمی‌شوند</string>
+    <string name="content_key_missing_message">کلید رمزنگاری پیام‌های ذخیره‌شده روی این گوشی پیدا نشد؛ برای همین پیام‌های قبلی‌ات خوانده نمی‌شوند. این اتفاق معمولاً بعد از بازیابی نسخهٔ پشتیبان روی گوشی دیگر، یا وقتی سیستم کلید را پاک می‌کند، می‌افتد.</string>
+    <string name="content_key_mismatch_message">کلید رمزنگاری این گوشی با پیام‌های ذخیره‌شده‌ات جور نیست؛ برای همین آن پیام‌ها خوانده نمی‌شوند. این اتفاق معمولاً وقتی می‌افتد که داده‌های برنامه از گوشی یا نصب دیگری منتقل شده باشند.</string>
+    <string name="content_key_recovery_message">می‌توانی داده‌های خوانده‌نشدنی را به یک پوشهٔ قرنطینه منتقل کنی و با یک صندوق پیام خالی و تازه دوباره شروع کنی. هیچ‌چیز حذف نمی‌شود، اما پیام‌های قدیمی بدون کلید اصلی همچنان خوانده نمی‌شوند.</string>
+    <string name="content_key_recover_action">شروع بازیابی…</string>
+    <string name="content_key_later">بعداً</string>
+    <string name="content_key_confirm_title">داده‌های خوانده‌نشدنی قرنطینه شوند؟</string>
+    <string name="content_key_confirm_message">پایگاه‌دادهٔ پیام‌ها و پیوست‌هایش حذف نمی‌شوند؛ فقط به یک پوشهٔ قرنطینه داخل حافظهٔ برنامه منتقل می‌شوند و هم‌صدا با یک صندوق پیام خالی دوباره راه می‌افتد. پیام‌های قرنطینه‌شده بدون کلید اصلی همچنان خوانده نمی‌شوند. ادامه می‌دهی؟</string>
+    <string name="content_key_confirm_action">قرنطینه و راه‌اندازی دوباره</string>
+    <string name="content_key_recovering">در حال انتقال به قرنطینه…</string>
+    <string name="content_key_recovery_failed">انتقال داده‌ها انجام نشد و هیچ‌چیز تغییر نکرد؛ لطفاً دوباره تلاش کن.</string>
+    <string name="msg_corrupt_label">پیام خوانده‌نشدنی</string>
+    <string name="msg_corrupt_body">این پیام روی این گوشی قابل رمزگشایی نیست.</string>
+    <string name="msg_corrupt_preview">⚠️ پیام قابل خواندن نیست</string>
+    <string name="msg_load_older">نمایش پیام‌های قدیمی‌تر</string>
 </resources>

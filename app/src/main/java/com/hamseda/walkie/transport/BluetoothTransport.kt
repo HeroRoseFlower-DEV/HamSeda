@@ -95,16 +95,17 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
     }
 
     private var framed: FramedSocket? = null
-    private var btSocket: BluetoothSocket? = null
-    private var serverSocket: BluetoothServerSocket? = null
-    private var acceptThread: Thread? = null
+    // Volatile: read/closed from accept/connect threads and disconnect.
+    @Volatile private var btSocket: BluetoothSocket? = null
+    @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
 
     // Outgoing RFCOMM connect() is a blocking platform call. Keep its job and
     // socket reference so disconnect() can close it immediately instead of
     // allowing a delayed connection to resurrect CONNECTED afterwards.
     private val connectionGeneration = AtomicLong(0L)
-    private var connectJob: Job? = null
-    private var pendingConnectSocket: AtomicReference<BluetoothSocket?>? = null
+    @Volatile private var connectJob: Job? = null
+    @Volatile private var pendingConnectSocket: AtomicReference<BluetoothSocket?>? = null
     private var receiverRegistered = false
     // Receiver callbacks and scan coroutines can touch these maps on different
     // dispatchers. Bound the cache even though ACTION_FOUND is a protected
@@ -510,6 +511,12 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun connect(peer: PeerDevice) {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING
+        ) {
+            AppLog.log(TAG, "connect ignored: already ${_state.value}")
+            return
+        }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
         if (missing.isNotEmpty()) {
             AppLog.log(TAG, "connect blocked: missing permissions $missing")
@@ -675,6 +682,12 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
 
     @SuppressLint("MissingPermission")
     override suspend fun listen() {
+        if (_state.value == TransportState.CONNECTED ||
+            _state.value == TransportState.CONNECTING
+        ) {
+            AppLog.log(TAG, "listen() ignored: state=${_state.value}")
+            return
+        }
         val missing = PermissionHelper.missingBluetoothPermissions(context, forDiscovery = false)
         if (missing.isNotEmpty()) {
             _error.value = TransportError.PermissionDenied(missing)
@@ -814,10 +827,16 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
                 AppLog.log(TAG, "discarding stale RFCOMM socket after disconnect/retry")
                 return@withLock
             }
-            if (!requireConnectingState && framed != null) {
-                // An incoming socket must never displace a live connection.
+            if (!requireConnectingState &&
+                (framed != null || _state.value == TransportState.CONNECTING)
+            ) {
+                // An incoming socket must never displace a live connection
+                // or an outgoing attempt: in a glare (both sides connect
+                // and accept simultaneously) installing the incoming socket
+                // here let the outgoing socket replace it moments later,
+                // silently swapping the session peer mid-handshake.
                 try { socket.close() } catch (_: IOException) {}
-                AppLog.log(TAG, "discarding incoming RFCOMM socket: already connected")
+                AppLog.log(TAG, "discarding incoming RFCOMM socket: already connected/connecting")
                 return@withLock
             }
             closeSocketLocked()
@@ -1060,6 +1079,13 @@ class BluetoothTransport(private val context: Context) : AbstractFramedStreamTra
     }
 
     override suspend fun disconnect() {
+        // Invalidate and unblock a pending outgoing connect before waiting
+        // for the mutex, so Stop is prompt and no delayed connect can
+        // install a socket while teardown is queued.
+        connectionGeneration.incrementAndGet()
+        pendingConnectSocket?.getAndSet(null)?.let { socket ->
+            try { socket.close() } catch (_: IOException) {}
+        }
         invalidateDiscovery()
         mutex.withLock {
             cancelPendingConnectLocked()

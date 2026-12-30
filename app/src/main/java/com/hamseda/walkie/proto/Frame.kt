@@ -57,7 +57,28 @@ data class Frame(
     }
 
     /** The 29-byte header, used as AES-GCM associated data. */
-    fun headerBytes(): ByteArray = encode().copyOf(Protocol.HEADER_SIZE)
+    fun headerBytes(): ByteArray {
+        // Built directly instead of encode().copyOf(HEADER_SIZE): the
+        // header is computed for every sealed/opened frame, and copying
+        // the (up to 4 KiB) payload just to discard it is wasted work on
+        // the audio hot path. Byte-for-byte identical to encode()'s
+        // first HEADER_SIZE bytes, including the payload bound check.
+        require(payload.size <= Protocol.MAX_PAYLOAD) {
+            "payload ${payload.size} exceeds MAX_PAYLOAD ${Protocol.MAX_PAYLOAD}"
+        }
+        val buf = ByteBuffer.allocate(Protocol.HEADER_SIZE)
+            .order(ByteOrder.BIG_ENDIAN)
+        buf.put(Protocol.MAGIC_0)
+        buf.put(Protocol.MAGIC_1)
+        buf.put(Protocol.VERSION)
+        buf.put(type)
+        buf.put(sessionId)
+        buf.putInt(seq.toInt())
+        buf.putLong(timestamp)
+        buf.put(codecId)
+        buf.putInt(payload.size)
+        return buf.array()
+    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

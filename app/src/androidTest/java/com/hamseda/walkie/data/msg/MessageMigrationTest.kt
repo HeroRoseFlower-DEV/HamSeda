@@ -85,7 +85,7 @@ class MessageMigrationTest {
     }
 
     @Test
-    fun migrate1To5_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
+    fun migrate1To6_viaRoomOpenPath_preservesDataEncryptsContentAndSeedsSequences() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(TEST_DB)
 
@@ -104,6 +104,18 @@ class MessageMigrationTest {
                 "INSERT INTO `outbox` (`msgId`, `attempts`, `nextRetryAt`) " +
                     "VALUES ('m1', 1, 1700000000002)",
             )
+            // Incoming message (seq 1 from peer1) + its dedup inbox row:
+            // v5->v6 must backfill the received-seq tombstone and the
+            // inbox origin columns from these.
+            execSQL(
+                "INSERT INTO `messages` " +
+                    "(`id`, `peerId`, `peerName`, `isFromMe`, `senderSeq`, `body`, " +
+                    "`timestamp`, `state`, `createdAt`) VALUES " +
+                    "('m-in', 'peer1', 'Peer', 0, 1, 'incoming v1', 1700000000000, 2, 1700000000003)",
+            )
+            execSQL(
+                "INSERT INTO `inbox` (`msgId`, `seenAt`) VALUES ('m-in', 1700000000003)",
+            )
         }
         v1.close()
 
@@ -118,6 +130,7 @@ class MessageMigrationTest {
                 MessageDatabase.MIGRATION_2_3,
                 MessageDatabase.MIGRATION_3_4,
                 MessageDatabase.MIGRATION_4_5,
+                MessageDatabase.MIGRATION_5_6,
             )
             .addCallback(MessageDatabase.SECURE_CONTENT_CALLBACK)
             .build()
@@ -125,7 +138,7 @@ class MessageMigrationTest {
 
         // v1 message row survived with all columns intact.
         val conv = dao.observeConversation("peer1").first()
-        assertEquals(2, conv.size)
+        assertEquals(3, conv.size)
         val m1 = conv.single { it.id == "m1" }
         val emptyMessage = conv.single { it.id == "m-empty" }
         assertEquals("", emptyMessage.body.value)
@@ -184,6 +197,35 @@ class MessageMigrationTest {
         ).use { cursor ->
             check(cursor.moveToFirst())
             assertEquals(8L, cursor.getLong(0))
+        }
+        // v6: received-seq tombstone backfilled from the incoming row,
+        // inbox origin backfilled, watermark covers seq 1.
+        v2.openHelper.writableDatabase.query(
+            "SELECT senderSeq FROM received_seqs WHERE peerId = 'peer1'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals(1L, cursor.getLong(0))
+            assertTrue(!cursor.moveToNext())
+        }
+        v2.openHelper.writableDatabase.query(
+            "SELECT peerId, senderSeq FROM inbox WHERE msgId = 'm-in'",
+        ).use { cursor ->
+            check(cursor.moveToFirst())
+            assertEquals("peer1", cursor.getString(0))
+            assertEquals(1L, cursor.getLong(1))
+        }
+        assertEquals(1L, dao.receivedWatermark("peer1"))
+        // Composite indices replaced the single-column ones.
+        v2.openHelper.writableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'",
+        ).use { cursor ->
+            val names = ArrayList<String>()
+            while (cursor.moveToNext()) names.add(cursor.getString(0))
+            assertTrue(names.contains("index_messages_peerId_createdAt_id"))
+            assertTrue(names.contains("index_messages_peerId_isFromMe_senderSeq"))
+            assertTrue(names.contains("index_messages_isFromMe_state_peerId"))
+            assertTrue(!names.contains("index_messages_peerId"))
+            assertTrue(!names.contains("index_messages_senderSeq"))
         }
         // And it is fully usable through the production DAO.
         dao.upsertPeer(PeerEntity(fingerprint = "peer1", displayName = SecureText("Peer")))

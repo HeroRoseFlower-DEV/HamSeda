@@ -171,6 +171,10 @@ class HybridBluetoothTransport(context: Context) : Transport {
     }
 
     override suspend fun connect(peer: PeerDevice) {
+        if (hasActiveConnectionAttempt()) {
+            AppLog.log(TAG, "connect ignored: a Bluetooth connection is active or starting")
+            return
+        }
         val attempt = connectionGeneration.incrementAndGet()
         // Snapshot the RFCOMM discovery result before selectChild() shuts down
         // the unused scanner. It is the automatic compatibility fallback if
@@ -250,7 +254,7 @@ class HybridBluetoothTransport(context: Context) : Transport {
             AppLog.log(TAG, "listen ignored: a Bluetooth connection is active or starting")
             return
         }
-        connectionGeneration.incrementAndGet()
+        val attempt = connectionGeneration.incrementAndGet()
         waitingForLeFallback = false
         switchingToClassicFallback = false
         selectedChild = null
@@ -269,6 +273,9 @@ class HybridBluetoothTransport(context: Context) : Transport {
             runChildOperation("Classic listen") { classic.listen() }
         val leStarted = leSupported &&
             runChildOperation("LE listen") { leLongRange.listen() }
+        // A disconnect/reconnect during child listen setup supersedes this
+        // call; do not overwrite the newer state with this attempt's result.
+        if (connectionGeneration.get() != attempt) return
 
         val classicReady = classicSupported && classicStarted &&
             classic.state.value != TransportState.FAILED &&
@@ -339,7 +346,15 @@ class HybridBluetoothTransport(context: Context) : Transport {
             ) return
             selectedChild = child
         }
-        scope.launch { runChildOperation("inactive Bluetooth transport disconnect") { other.disconnect() } }
+        // Guard the async disconnect with the connection generation: if the
+        // user disconnects and reconnects via the other child before this
+        // job runs, it must not tear down the new attempt.
+        val selectionGeneration = connectionGeneration.get()
+        scope.launch {
+            if (connectionGeneration.get() == selectionGeneration) {
+                runChildOperation("inactive Bluetooth transport disconnect") { other.disconnect() }
+            }
+        }
         _state.value = child.state.value
         _error.value = child.error.value
     }

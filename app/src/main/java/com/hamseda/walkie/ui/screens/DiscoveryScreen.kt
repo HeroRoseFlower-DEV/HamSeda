@@ -2,8 +2,13 @@
 
 package com.hamseda.walkie.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.location.LocationManager
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -53,6 +59,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hamseda.walkie.R
@@ -65,6 +75,8 @@ import com.hamseda.walkie.ui.components.ErrorBanner
 import com.hamseda.walkie.ui.components.HamSedaTopBar
 import com.hamseda.walkie.ui.components.PeerCard
 import com.hamseda.walkie.ui.components.responsiveContentPadding
+import com.hamseda.walkie.ui.shouldAutoRequestNotificationPermission
+import com.hamseda.walkie.ui.transportSwitchEnabled
 import com.hamseda.walkie.ui.vm.DiscoveryViewModel
 import com.hamseda.walkie.ui.vm.VmDeps
 import com.hamseda.walkie.ui.vm.VmFactory
@@ -152,6 +164,64 @@ fun DiscoveryScreen(
             ).show()
             vm.cancelSession()
         }
+    }
+
+    // POST_NOTIFICATIONS for the session foreground-service notification.
+    // Asked here — the user is about to start a session — instead of only
+    // on the Files screen, where most users never went before their first
+    // call. Fire-and-forget: the result never blocks connecting, and the
+    // policy (once per process, never after a denial) prevents nagging;
+    // the Files card remains the explicit opt-in after a denial.
+    var notificationAsked by rememberSaveable { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* granted or not, session flow is unaffected */ }
+    LaunchedEffect(Unit) {
+        val activity = findActivity(context)
+        val rationale = activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                it,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        } ?: false
+        if (shouldAutoRequestNotificationPermission(
+                sdkInt = Build.VERSION.SDK_INT,
+                granted = PermissionHelper.missingNotificationPermission(context).isEmpty(),
+                rationale = rationale,
+                askedThisProcess = notificationAsked,
+            )
+        ) {
+            notificationAsked = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Permissions and radio/location state can change in system Settings
+    // while this screen is composed (e.g. the location-services card
+    // sends the user there). Re-evaluate on resume: bump a refresh key so
+    // the rationale card recomputes, refresh availability, and drop the
+    // location error once location is actually back on.
+    var permissionRefreshKey by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_VARIABLE")
+    val permissionRefresh = permissionRefreshKey
+    val currentTransportError by rememberUpdatedState(transportError)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshKey++
+                vm.refreshAvailability()
+                val error = currentTransportError
+                if (error is com.hamseda.walkie.transport.TransportError.ConnectFailed &&
+                    error.reason.contains("location services disabled", ignoreCase = true) &&
+                    isLocationEnabled(context)
+                ) {
+                    vm.clearTransportError()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun requestDiscoverable() {
@@ -304,10 +374,16 @@ fun DiscoveryScreen(
                 ModeSelector(
                     preference = preference,
                     onSelect = vm::setPreference,
-                    enabled = phase == SessionManager.Phase.IDLE,
+                    // Also locked while a session is starting: the phase
+                    // is still IDLE then, and switching would move the
+                    // pending session to another radio.
+                    enabled = transportSwitchEnabled(
+                        phaseIsIdle = phase == SessionManager.Phase.IDLE,
+                        sessionStarting = starting,
+                    ),
                 )
             }
-            if (phase != SessionManager.Phase.IDLE) {
+            if (phase != SessionManager.Phase.IDLE || starting) {
                 item {
                     Text(
                         text = stringResource(R.string.transport_locked_hint),
@@ -874,5 +950,29 @@ private fun DiscoverabilityCard(
                 }
             }
         }
+    }
+}
+
+/** Finds the hosting Activity without assuming ContextWrapper nesting depth. */
+private fun findActivity(context: Context): Activity? {
+    var current: Context = context
+    while (true) {
+        if (current is Activity) return current
+        if (current !is ContextWrapper) return null
+        val next = current.baseContext
+        if (next === current) return null
+        current = next
+    }
+}
+
+/** Whether device location services are on (Wi-Fi Direct scan needs them). */
+private fun isLocationEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(LocationManager::class.java) ?: return false
+    return if (Build.VERSION.SDK_INT >= 28) {
+        manager.isLocationEnabled
+    } else {
+        @Suppress("DEPRECATION")
+        manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
     }
 }

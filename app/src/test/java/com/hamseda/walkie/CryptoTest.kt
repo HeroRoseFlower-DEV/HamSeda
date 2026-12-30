@@ -1,5 +1,6 @@
 package com.hamseda.walkie
 
+import com.hamseda.walkie.crypto.HandshakeReplayGuard
 import com.hamseda.walkie.crypto.Hkdf
 import com.hamseda.walkie.crypto.ReplayProtection
 import com.hamseda.walkie.crypto.SessionCrypto
@@ -248,6 +249,40 @@ class CryptoTest {
     }
 
     @Test
+    fun `off-curve public key point is rejected`() {
+        // Take a valid P-256 X.509 encoding and perturb the last byte of
+        // the Y coordinate: the encoding still parses as EC, but the
+        // point no longer satisfies the curve equation.
+        val valid = SessionCrypto.encodePublicKey(
+            SessionCrypto.generateEphemeralKeyPair().public,
+        )
+        SessionCrypto.decodePublicKey(valid) // sanity: unmodified key accepted
+        val offCurve = valid.copyOf()
+        offCurve[offCurve.lastIndex] = (offCurve[offCurve.lastIndex] + 1).toByte()
+        assertThrows(java.security.InvalidKeyException::class.java) {
+            SessionCrypto.decodePublicKey(offCurve)
+        }
+    }
+
+    @Test
+    fun `degenerate all-zero shared secret is rejected`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            SessionCrypto.deriveKeys(
+                ByteArray(32),
+                SessionCrypto.newNonce16(),
+                SessionCrypto.newNonce16(),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SessionCrypto.deriveKeys(
+                ByteArray(0),
+                SessionCrypto.newNonce16(),
+                SessionCrypto.newNonce16(),
+            )
+        }
+    }
+
+    @Test
     fun `wipe zeroes key material`() {
         val (a, _, _) = ecdhPair()
         a.keys.wipe()
@@ -339,5 +374,73 @@ class ReplayProtectionTest {
         assertTrue(r.accept(7))
         r.reset()
         assertTrue(r.accept(7))
+    }
+}
+
+class HandshakeReplayGuardTest {
+
+    private fun material(seed: Int): Array<ByteArray> = arrayOf(
+        ByteArray(32) { (seed + it).toByte() }, // commitment
+        ByteArray(91) { (seed * 3 + it).toByte() }, // ephemeral public key
+        ByteArray(16) { (seed * 5 + it).toByte() }, // identity id
+        ByteArray(16) { (seed * 7 + it).toByte() }, // handshake nonce
+    )
+
+    @Test
+    fun `fresh material is not a replay`() {
+        val guard = HandshakeReplayGuard()
+        val (commitment, pub, identity, nonce) = material(1)
+        assertFalse(guard.isReplayedCommitment(commitment))
+        assertFalse(guard.isReplayedReveal(pub, identity, nonce))
+    }
+
+    @Test
+    fun `verified material is rejected on a later attempt`() {
+        val guard = HandshakeReplayGuard()
+        val (commitment, pub, identity, nonce) = material(2)
+        guard.recordVerifiedReveal(commitment, pub, identity, nonce)
+        assertTrue(guard.isReplayedCommitment(commitment))
+        assertTrue(guard.isReplayedReveal(pub, identity, nonce))
+    }
+
+    @Test
+    fun `same ephemeral key under a fresh commitment is still a replay`() {
+        val guard = HandshakeReplayGuard()
+        val (commitment, pub, identity, nonce) = material(3)
+        guard.recordVerifiedReveal(commitment, pub, identity, nonce)
+        val (freshCommitment, _, _, freshNonce) = material(40)
+        assertFalse(guard.isReplayedCommitment(freshCommitment))
+        assertTrue(guard.isReplayedReveal(pub, identity, freshNonce))
+    }
+
+    @Test
+    fun `same identity and nonce with a fresh key is still a replay`() {
+        val guard = HandshakeReplayGuard()
+        val (commitment, pub, identity, nonce) = material(4)
+        guard.recordVerifiedReveal(commitment, pub, identity, nonce)
+        val (_, freshPub, _, _) = material(50)
+        assertTrue(guard.isReplayedReveal(freshPub, identity, nonce))
+    }
+
+    @Test
+    fun `legitimate reconnect with fresh material is accepted`() {
+        val guard = HandshakeReplayGuard()
+        val first = material(5)
+        guard.recordVerifiedReveal(first[0], first[1], first[2], first[3])
+        // Same identity id (stable across sessions), everything else fresh:
+        // this is exactly a legitimate reconnect and must not be blocked.
+        val second = material(60)
+        assertFalse(guard.isReplayedCommitment(second[0]))
+        assertFalse(guard.isReplayedReveal(second[1], first[2], second[3]))
+    }
+
+    @Test
+    fun `cache is bounded and evicts oldest first`() {
+        val guard = HandshakeReplayGuard(capacity = 2)
+        val attempts = (0 until 3).map { material(10 + it * 17) }
+        attempts.forEach { guard.recordVerifiedReveal(it[0], it[1], it[2], it[3]) }
+        assertFalse(guard.isReplayedCommitment(attempts[0][0]))
+        assertTrue(guard.isReplayedCommitment(attempts[1][0]))
+        assertTrue(guard.isReplayedCommitment(attempts[2][0]))
     }
 }
